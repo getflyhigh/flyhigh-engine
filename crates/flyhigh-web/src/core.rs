@@ -651,8 +651,8 @@ impl FhStream {
         self.inner.borrow().real_replaced()
     }
 
-    /// Phase `t` of the current interval into output slot `out`; false = nothing written (t = 0 without re-timing:
-    /// the source frame is enough).
+    /// Phase `t` of the current interval into output slot `out`; false = nothing written (t = 0 without re-timing,
+    /// or a held frame in video mode: the source frame is enough).
     pub fn generate(&self, t: f32, out: u32) -> Result<bool, JsValue> {
         let mut s = self.inner.borrow_mut();
         if out as usize >= s.outputs() {

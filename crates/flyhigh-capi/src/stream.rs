@@ -367,7 +367,7 @@ pub unsafe extern "C" fn fh_stream_real_replaced(s: *const Stream) -> i32 {
 }
 
 /// Phase `t` of the current interval into output slot `out`: 1 written, 0 the source frame is enough (t = 0 without
-/// re-timing), -1 error.
+/// re-timing, or a held frame in video mode), -1 error.
 /// # Safety
 /// `s` is a live handle created on `e`.
 #[no_mangle]

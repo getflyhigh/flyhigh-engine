@@ -500,7 +500,7 @@ class Stream:
         return bool(_check(_load().fh_stream_real_replaced(self._h)))
 
     def generate(self, t: float, out: int) -> bool:
-        """True when the output slot holds the frame, False when the source frame is enough (t 0, no re-timing)."""
+        """True when the output slot holds the frame, False when the source frame is enough (t 0 with no re-timing, or a held frame in video mode)."""
         return _check(_load().fh_stream_generate(self._h, self._e._h, t, out)) == 1
 
     def read(self, out: int) -> bytes:

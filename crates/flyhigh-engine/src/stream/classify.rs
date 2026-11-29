@@ -7,8 +7,8 @@ use crate::gpu::readback::Readback;
 use crate::Gpu;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// Cells sampled per frame.
@@ -121,6 +121,10 @@ pub struct Classifier {
     /// The mean difference of the last pair that was not a hold, as its readback landed.
     last_moving: Rc<Cell<Option<f32>>>,
     last_held: Rc<Cell<bool>>,
+    /// Whether the pair that ends at an input slot was a held frame, as its readback landed.
+    held: Rc<RefCell<HashMap<usize, bool>>>,
+    /// Slots whose current frame a classification was begun for.
+    classified: HashSet<usize>,
 }
 
 impl Classifier {
@@ -162,6 +166,8 @@ impl Classifier {
             thresholds,
             last_moving: Rc::new(Cell::new(None)),
             last_held: Rc::new(Cell::new(false)),
+            held: Rc::new(RefCell::new(HashMap::new())),
+            classified: HashSet::new(),
         }
     }
 
@@ -209,6 +215,9 @@ impl Classifier {
         let cells = GRID.0 * GRID.1;
         let last_moving = self.last_moving.clone();
         let last_held = self.last_held.clone();
+        let (held_by_slot, slot) = (self.held.clone(), b.0);
+        held_by_slot.borrow_mut().remove(&slot);
+        self.classified.insert(slot);
         Some(Readback::tracked(
             &stage,
             Box::new(move |d: &[u8]| {
@@ -220,6 +229,7 @@ impl Classifier {
                 }
                 let c = c.after_hold(last_held.get(), &th);
                 last_held.set(held);
+                held_by_slot.borrow_mut().insert(slot, held);
                 c
             }),
             Some(Box::new(move || busy.set(false))),
@@ -235,5 +245,19 @@ impl Classifier {
     pub fn forget_history(&self) {
         self.last_held.set(false);
         self.last_moving.set(None);
+        self.held.borrow_mut().clear();
+    }
+
+    /// A new frame was pushed into `slot`. Without a classification of its pair (the host did not ask, or every
+    /// readback was in flight) what the slot's earlier frame was no longer holds.
+    pub fn pushed(&mut self, slot: usize) {
+        if !self.classified.remove(&slot) {
+            self.held.borrow_mut().remove(&slot);
+        }
+    }
+
+    /// Whether the pair that ends at input slot `slot` was classified as a held frame.
+    pub fn held(&self, slot: usize) -> bool {
+        self.held.borrow().get(&slot).copied().unwrap_or(false)
     }
 }

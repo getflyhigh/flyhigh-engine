@@ -275,6 +275,9 @@ pub fn active_interval_cost(factor: u32, mid_ms: f64, present_ms: f64, pair_ms: 
     pair_gpu_cost(mids, 1.0 + mids as f64, mid_ms, present_ms, pair_ms)
 }
 
+/// The largest factor: seven in-betweens per source frame, 30 fps on a 240 Hz display.
+pub const MAX_FACTOR: u32 = 8;
+
 pub struct AutoInputs {
     pub max_factor: u32,
     pub mid_cost_ms: f64,
@@ -328,7 +331,7 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
     let pair = i.pair_cost_ms.max(0.0);
     let active_interval = if i.source_hz > 0.0 { 1000.0 / i.source_hz } else { i.wall_interval_ms };
     let unique = i.unique_interval_ms;
-    let mut factor = i.max_factor.clamp(1, 6);
+    let mut factor = i.max_factor.clamp(1, MAX_FACTOR);
     while factor > 2
         && (unique_interval_cost(factor, mid, 0.0, i.source_hz, pair, unique) > unique * 0.85
             || active_interval_cost(factor, mid, 0.0, pair) > active_interval * 0.85)
@@ -350,7 +353,7 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
     // fewer mids on fast scenes: interpolation artefacts show most there (the rate swing it causes, x6 to x2 within
     // a second on anime action, is itself visible, hence the switch)
     let motion_ceiling = if !i.motion_adaptive {
-        6
+        MAX_FACTOR
     } else if i.motion_avg > 45.0 {
         2
     } else if i.motion_avg > 28.0 {
@@ -358,7 +361,7 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
     } else if i.motion_avg > 16.0 {
         4
     } else {
-        6
+        MAX_FACTOR
     };
     factor = factor.min(motion_ceiling);
     // An output rate that does not divide the display's lands on the ticks unevenly: x3 of a 60 fps video on a 240 Hz
@@ -373,8 +376,8 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
     let mut even_of = None;
     if i.even_cadence && i.limit_to_display {
         if let Some(n) = display_multiple(i.cadence_hz, i.display_hz) {
-            let motion_even = (motion_ceiling..=6).find(|f| n % f == 0).unwrap_or(motion_ceiling);
-            let ceiling = gpu_factor.min(motion_even).min(6);
+            let motion_even = (motion_ceiling..=MAX_FACTOR).find(|f| n % f == 0).unwrap_or(motion_ceiling);
+            let ceiling = gpu_factor.min(motion_even).min(MAX_FACTOR);
             let fits = |f: u32| f as f64 * i.cadence_hz <= i.display_capacity_hz * (1.0 + CADENCE_TOLERANCE);
             // x1 is never the even choice: no in-betweens at all is worse than any uneven rate (24 fps on 120 Hz before
             // the GPU can afford x5 would otherwise stop generating)

@@ -516,6 +516,12 @@ impl GenTex {
         }
         cadence_retime(&self.hist, &self.order, t)
     }
+    /// Cadence: the current pair is a held drawing, by its statistics.
+    pub fn held(&self) -> bool {
+        self.scratch.is_some()
+            && self.hist.len() >= 2
+            && self.hist.get(self.hist.len() - 2).is_some_and(|s| !s.cut && s.changed < STEP_MIN)
+    }
     /// Whether the real slot of the current interval is replaced by a synthesised frame (Video + cadence).
     pub fn real_replaced(&self) -> bool {
         self.retime_for(0.0).is_some()

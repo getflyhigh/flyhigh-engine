@@ -66,7 +66,7 @@ if (fh_stream_generate(st, engine, 0.5f, out) == 1) present_output(out); else pr
 
 `FhStreamOptions`: `mode` (0 realtime, 1 video with one frame of lookahead), `cadence`, `scene_cut` (the threshold;
 0 = never), `held_frames` with `held_mean` / `held_max`, `inputs` / `outputs` created up front. `fh_stream_generate`
-returns 1 written, 0 the source frame is enough (t = 0 without re-timing). `fh_stream_read_rgba`, `fh_stream_warm_up`,
+returns 1 written, 0 the source frame is enough (t = 0 without re-timing, or a held frame in video mode). `fh_stream_read_rgba`, `fh_stream_warm_up`,
 `fh_stream_reset` (seek, decoder gap), `fh_stream_report_json`. Details: [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 Camera warp (games): `fh_stream_mouse(st, engine, t_ms, dx, dy)` per mouse event, on the clock of `pts` (arrival

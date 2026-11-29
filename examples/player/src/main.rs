@@ -2,7 +2,7 @@
 // the engine's Stream and Pacer, the shape of "plug the engine in and it works". No CPU readback: source frames go into
 // the Stream's input ring, synthesised frames land in its output slots, and the window blits whichever slot the Pacer
 // names on each display tick. Everything a native host has to do is in this file, and nothing else.
-//   flyhigh-player <input> [mode=auto|2..6|hz|target:N] [hz=<display rate>] [realtime|video] [cadence] [repair=1]
+//   flyhigh-player <input> [mode=auto|2..8|hz|target:N] [hz=<display rate>] [realtime|video] [cadence] [repair=1]
 //                  [k=1] [IWxIH] [fps=<source rate>] [seconds=N] [trace=<file>]
 // Decoding runs on a thread (ffmpeg pipe, paced to the source rate); the main thread writes frames into slots,
 // classifies pairs, feeds the Pacer and ticks it at the display rate (a timer at `hz`, default the monitor's refresh
@@ -550,7 +550,7 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     anyhow::ensure!(
         args.len() >= 2,
-        "usage: flyhigh-player <input> [mode=auto|2..6|hz|target:N] [hz=N] [realtime|video] [cadence] [repair=1] [k=1] [IWxIH] [fps=N] [seconds=N] [trace=file]"
+        "usage: flyhigh-player <input> [mode=auto|2..8|hz|target:N] [hz=N] [realtime|video] [cadence] [repair=1] [k=1] [IWxIH] [fps=N] [seconds=N] [trace=file]"
     );
     let mut cfg = parse_args(&args)?;
     let probe = std::process::Command::new("ffprobe")

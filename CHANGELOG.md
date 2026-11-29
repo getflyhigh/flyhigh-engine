@@ -5,6 +5,29 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-29
+
+### Changed
+
+- Factors go up to 8 (`max_factor` and `Factor(n)` took 1 to 6), and `max_factor` is 8 by default. A 30 fps video
+  on a 240 Hz display stopped at x4, the largest factor up to 6 that lands evenly on the display: 120 pictures a
+  second. Auto now takes x8 there. Measured with the browser extension on a 720p30 film clip: the median second
+  shows 240 pictures instead of 120; the Pacer dropped 12 frames in 20 s, 9 of them at a stall, where it dropped
+  none at x4. 24 fps on 240 Hz stays at x5 and 60 fps at x4. A host that wants the old ceiling sets `max_factor`
+  to 6.
+
+### Fixed
+
+- Cadence re-timing with held frames detected (`cadence` with `held_frames`, the Pacer with `lookahead`): the Pacer
+  asked for in-betweens only in the interval where a drawing changes, never in the frames it is held for, so the
+  re-timed path was shown in pieces. A drawing on threes went a third of the way at once, moved through the middle
+  third for one frame time and jumped the rest, then stood for two frame times. The Pacer now asks for a held
+  interval next to a moving one as well, and the Stream answers that the source frame is enough (`generate` returns
+  "not written" for a phase above 0 too) where nothing is re-timed across such an interval. Measured with the
+  browser extension on two 24 fps anime clips on a 240 Hz display: the median second shows 109 pictures instead of
+  56, and 72 instead of 44; no drops in either. In video mode without `cadence` such a request is answered the same
+  way, so what is shown does not change.
+
 ## [0.5.2] - 2026-11-26
 
 ### Changed

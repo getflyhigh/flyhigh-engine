@@ -179,7 +179,7 @@ fn options_validate_and_round_trip() {
     let back: PacerOptions = serde_json::from_str(&text).unwrap();
     assert_eq!(back, PacerOptions::default());
     let partial: PacerOptions = serde_json::from_str(r#"{ "mode": { "factor": 3 }, "settle_ms": 500 }"#).unwrap();
-    assert_eq!((partial.mode, partial.settle_ms, partial.max_factor), (RateMode::Factor(3), 500.0, 6));
+    assert_eq!((partial.mode, partial.settle_ms, partial.max_factor), (RateMode::Factor(3), 500.0, 8));
 }
 
 /// A session: ticks spaced by `gap(t)`, a source at `source_fps` with exact timestamps, GPU costs every 250 ms.
@@ -243,6 +243,56 @@ fn auto_keeps_its_factor_through_a_run_of_camera_moves() {
     let r = run(&fast, &PacerOptions::default());
     let factors: Vec<u32> = r.seconds[8..13].iter().map(|s| s.factor).collect();
     assert!(factors.iter().all(|f| *f == 2), "lasting fast motion keeps the low factor: {factors:?}");
+}
+
+/// Requests per second of a 24 fps source on a 120 Hz display at a fixed x5 with lookahead, its pairs of the kinds
+/// `pattern` repeats.
+fn lookahead_requests(pattern: &[IntervalKind]) -> f64 {
+    let opts = PacerOptions { mode: RateMode::Factor(5), lookahead: true, ..PacerOptions::default() };
+    let mut p = Pacer::new(&opts).unwrap();
+    let (mut t, mut requests, mut outputs) = (0.0, 0u32, 0u32);
+    let seconds = 6.0;
+    for i in 0..(seconds * 120.0) as u32 {
+        t += 1000.0 / 120.0;
+        let mut reqs = Vec::new();
+        if i % 5 == 0 {
+            let n = i / 5;
+            let frame = SourceFrame {
+                id: n % 8,
+                pts_ms: n as f64 * 1000.0 / 24.0,
+                kind: pattern[n as usize % pattern.len()],
+                motion: Some(10.0),
+                skipped: 0,
+            };
+            reqs.extend(p.source_frame(t, frame));
+        }
+        reqs.extend(p.display_tick(t).generate);
+        for r in reqs {
+            outputs += 1;
+            // the first second is the start
+            if t > 1000.0 {
+                requests += 1;
+            }
+            p.generated(t, r.id, Frame::Output(outputs));
+        }
+    }
+    requests as f64 / (seconds - 1.0)
+}
+
+#[test]
+fn lookahead_asks_for_the_held_frames_next_to_a_change() {
+    use IntervalKind::{Hold, Motion};
+    let ones = lookahead_requests(&[Motion]);
+    assert!(ones > 90.0, "every interval of continuous motion: {ones}");
+    // drawn on threes: all three intervals of each drawing, for the cadence to spread the change over
+    let threes = lookahead_requests(&[Hold, Hold, Motion]);
+    assert!((threes - ones).abs() < 6.0, "on threes: {threes} of {ones}");
+    let twos = lookahead_requests(&[Hold, Motion]);
+    assert!((twos - ones).abs() < 6.0, "on twos: {twos} of {ones}");
+    // a drawing held for six frames: only the frames next to the change
+    let sixes = lookahead_requests(&[Hold, Hold, Hold, Hold, Hold, Motion]);
+    assert!((sixes - ones / 2.0).abs() < 6.0, "on sixes: {sixes} of {ones}");
+    assert_eq!(lookahead_requests(&[Hold]), 0.0, "a still picture");
 }
 
 fn run(trace: &Trace, opts: &PacerOptions) -> Replay {

@@ -5,7 +5,7 @@ use crate::{guard, set_err};
 use flyhigh_engine::pacer::{Frame, IntervalKind, Pacer, PacerOptions, RateMode, Request, SourceFrame, Stage};
 use std::ffi::c_char;
 
-/// Options for `fh_pacer_create`; start from `fh_pacer_options_default()`. `mode` 0 auto, 1 a fixed `factor` (1..6),
+/// Options for `fh_pacer_create`; start from `fh_pacer_options_default()`. `mode` 0 auto, 1 a fixed `factor` (1..8),
 /// 2 the display's rate, 3 `target_fps`; `fps_limit` 0 = none. Every other field is the Rust option of the same name
 /// (ARCHITECTURE.md), flags as 0 / 1.
 #[repr(C)]

@@ -116,7 +116,7 @@ pub struct PacerOptions {
     )]
     pub mode: RateMode,
     /// The ceiling of Auto.
-    #[option(values = "1 to 6")]
+    #[option(values = "1 to 8")]
     pub max_factor: u32,
     /// Auto capped at this many presentations per second: a strict ceiling, never raised to the 2x floor. Off = the
     /// display's rate.
@@ -199,7 +199,7 @@ impl Default for PacerOptions {
     fn default() -> Self {
         PacerOptions {
             mode: RateMode::Auto,
-            max_factor: 6,
+            max_factor: 8,
             fps_limit: None,
             lookahead: false,
             limit_to_display: true,
@@ -246,14 +246,14 @@ impl PacerOptions {
     pub fn validate(&self) -> Result<(), OptionsError> {
         let err = |field, reason: String| Err(OptionsError { field, reason });
         match self.mode {
-            RateMode::Factor(f) if !(1..=6).contains(&f) => return err("mode", format!("factor {f} is not 1..=6")),
+            RateMode::Factor(f) if !(1..=8).contains(&f) => return err("mode", format!("factor {f} is not 1..=8")),
             RateMode::Target(fps) if rate::target_fps(fps).is_none() => {
                 return err("mode", format!("target {fps} is not a positive rate"))
             }
             _ => {}
         }
-        if !(1..=6).contains(&self.max_factor) {
-            return err("max_factor", format!("{} is not 1..=6", self.max_factor));
+        if !(1..=8).contains(&self.max_factor) {
+            return err("max_factor", format!("{} is not 1..=8", self.max_factor));
         }
         if let Some(l) = self.fps_limit {
             if rate::target_fps(l).is_none() {
@@ -428,6 +428,8 @@ struct Prev {
     id: u32,
     /// Whether the interval ending at this frame may be interpolated.
     interpolate: bool,
+    /// The interval ending at this frame is a held frame.
+    held: bool,
     /// How long the interval ending at this frame is on the schedule clock.
     span_ms: f64,
 }
@@ -1323,7 +1325,12 @@ impl Pacer {
             IntervalKind::Hold => self.counters.holds += 1,
             IntervalKind::Motion => self.source.note_unique(now),
         }
-        let cur = Prev { id: frame.id, interpolate: frame.kind == IntervalKind::Motion, span_ms: interval };
+        let cur = Prev {
+            id: frame.id,
+            interpolate: frame.kind == IntervalKind::Motion,
+            held: frame.kind == IntervalKind::Hold,
+            span_ms: interval,
+        };
         let Some(prev) = self.prev else {
             if cadence_mode {
                 self.enqueue_source(frame.id, src_at);
@@ -1403,7 +1410,10 @@ impl Pacer {
                 // the generatable interval is the one before: (prev2, prev). Its real slot (t 0) may be re-timed by
                 // the Stream's cadence logic and then replaces the queued source frame.
                 if let Some(p2) = self.prev2 {
-                    if prev.interpolate {
+                    // a held interval next to a moving one is asked for as well: cadence re-timing spreads the change
+                    // over the frames the drawing is held for. Left out, a drawing on threes moved for one frame time
+                    // out of three and stood for two (40 in-betweens a second where 96 fit)
+                    if prev.interpolate || (prev.held && (cur.interpolate || p2.interpolate)) {
                         // the pair is as long as the clock's step was when its second frame came, not as the step now:
                         // spread over the current one, its in-betweens sat 7.2 to 9.5 ms apart at x5 and off their
                         // frames (8 % of the pictures off pace on a pan)

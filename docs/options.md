@@ -64,7 +64,7 @@ Every heuristic of the Pacer (ARCHITECTURE.md) with its default: what to present
 | Option | Default | Values | What it does, when to change it | C |
 |---|---|---|---|---|
 | `mode` | Auto | Auto, Factor(n), DisplayHz, Target(fps) | How many frames to generate per source frame: a fixed factor (benchmarks and players that want exactly 2x), Auto (as many as the display and the GPU allow, capped by motion: whole factors where the display runs at a whole multiple of the source rate, else every tick or every nth tick of the display at its own media time, so 24 fps on a 60 Hz display is 60 even pictures and not 48 uneven ones), the display's rate, or a target rate. | `mode (0 auto, 1 factor, 2 display Hz, 3 target), factor, target_fps` |
-| `max_factor` | 6 | 1 to 6 | The ceiling of Auto. | `max_factor` |
+| `max_factor` | 8 | 1 to 8 | The ceiling of Auto. | `max_factor` |
 | `fps_limit` | off | off, or a rate | Auto capped at this many presentations per second: a strict ceiling, never raised to the 2x floor. Off = the display's rate. | `fps_limit (0 = off)` |
 | `lookahead` | off | on, off | The generated interval is one source frame back: the Stream's video mode with its lookahead, where the real slot may still be re-timed. | `lookahead (0, 1)` |
 | `limit_to_display` | on | on, off | The measured refresh rate is a ceiling on the output rate. Off lets the GPU generate above it; the extra frames are superseded, not dropped. | `limit_to_display (0, 1)` |

@@ -147,8 +147,8 @@ pub enum Shown {
 pub enum Generated {
     /// The output slot holds the frame.
     Written,
-    /// Nothing was written: `t` is 0 and the cadence did not re-time the real slot, so the host presents its own
-    /// source frame.
+    /// Nothing was written: `t` is 0 and the cadence did not re-time the real slot, or (video mode) the interval is a
+    /// held frame with nothing to re-time across it, so the host presents its own source frame.
     SourceIsEnough,
 }
 
@@ -385,6 +385,9 @@ impl Stream {
         if self.pushed.back().is_some() {
             self.counters.pairs += 1;
         }
+        if let Some(c) = self.classifier.as_mut() {
+            c.pushed(slot);
+        }
         self.pushed.push_back((slot, pts));
         while self.pushed.len() > 3 {
             self.pushed.pop_front();
@@ -439,9 +442,30 @@ impl Stream {
         self.generate_ex(gpu, t, out, true)
     }
 
+    /// The current interval is a held frame: by the classifier, or by the cadence statistics of its pair.
+    fn interval_is_held(&self) -> bool {
+        let end = self.interval.and_then(|i| {
+            let at = self.pushed.iter().position(|(s, _)| *s == i.base)?;
+            self.pushed.get(at + 1).map(|(s, _)| *s)
+        });
+        let classified = match (&self.classifier, end) {
+            (Some(c), Some(end)) => c.held(end),
+            _ => false,
+        };
+        classified || self.gen.held()
+    }
+
     fn generate_ex(&mut self, gpu: &Gpu, t: f32, out: usize, timed: bool) -> Result<(Generated, Option<TimedRun>)> {
-        let (written, run) =
-            if timed { self.gen.generate_timed(gpu, t, out)? } else { (self.gen.generate(gpu, t, out)?, None) };
+        // the Pacer asks for a held interval next to a moving one, for the cadence to re-time the change across it;
+        // where the cadence does not, its in-betweens would be copies of the frame the host already has
+        let copy = t > 0.0 && self.opts.mode == Mode::Video && self.interval_is_held() && self.gen.retime(t).is_none();
+        let (written, run) = if copy {
+            (false, None)
+        } else if timed {
+            self.gen.generate_timed(gpu, t, out)?
+        } else {
+            (self.gen.generate(gpu, t, out)?, None)
+        };
         if written {
             if let Some(i) = self.interval {
                 self.out_pts.insert(out, i.start_pts + t as f64 * (i.end_pts - i.start_pts));

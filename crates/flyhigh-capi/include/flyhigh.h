@@ -158,9 +158,9 @@ int          fh_stream_report_json(const FhStream* stream, char* buf, size_t cap
  * requests it returns, then push the frame. Frames are the host's own ids (slot indices). */
 typedef struct FhPacerOptions {
     uint32_t mode;              /* 0 auto (default), 1 a fixed factor, 2 the display's rate, 3 target_fps */
-    uint32_t factor;            /* mode 1: presentations per source frame, 1..6 */
+    uint32_t factor;            /* mode 1: presentations per source frame, 1..8 */
     double   target_fps;        /* mode 3 */
-    uint32_t max_factor;        /* ceiling of auto, 1..6 (default 6) */
+    uint32_t max_factor;        /* ceiling of auto, 1..8 (default 8) */
     double   fps_limit;         /* auto capped at this rate, 0 = none */
     uint32_t lookahead;         /* 1 = the generated interval is one frame back (video mode of the stream) */
     uint32_t limit_to_display;  /* 1 (default) = the refresh rate is a ceiling; 0 = generate above it */

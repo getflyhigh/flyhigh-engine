@@ -202,7 +202,7 @@ public:
     }
     void resolveStats() { detail::check(fh_stream_resolve_stats(h_.get(), e_), "fh_stream_resolve_stats"); }
     bool realReplaced() const { return detail::check(fh_stream_real_replaced(h_.get()), "fh_stream_real_replaced") != 0; }
-    /// true when the output slot holds the frame; false when the source frame is enough (t 0, no re-timing).
+    /// true when the output slot holds the frame; false when the source frame is enough (t 0 with no re-timing, or a held frame in video mode).
     bool generate(float t, uint32_t out) { return detail::check(fh_stream_generate(h_.get(), e_, t, out), "fh_stream_generate") == 1; }
     std::vector<uint8_t> read(uint32_t out) const {
         std::vector<uint8_t> v(static_cast<size_t>(w_) * hgt_ * 4);

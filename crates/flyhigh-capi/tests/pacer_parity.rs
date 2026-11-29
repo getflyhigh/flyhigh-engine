@@ -11,7 +11,7 @@ use flyhigh_engine::pacer::{Frame, IntervalKind, Pacer, PacerOptions, RateMode};
 fn options_round_trip_through_the_c_struct() {
     let c = fh_pacer_options_default();
     assert_eq!(c.to_rust().unwrap(), PacerOptions::default());
-    assert_eq!((c.mode, c.max_factor, c.queue_capacity, c.limit_to_display), (0, 6, 24, 1));
+    assert_eq!((c.mode, c.max_factor, c.queue_capacity, c.limit_to_display), (0, 8, 24, 1));
     for o in [
         PacerOptions { mode: RateMode::Factor(3), ..PacerOptions::default() },
         PacerOptions { mode: RateMode::Target(90.0), fps_limit: Some(72.0), ..PacerOptions::default() },

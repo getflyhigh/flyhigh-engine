@@ -87,7 +87,7 @@ if (p.statsPending) await stream.stats();                           // video + c
 
 Stream options: `{ mode: 'realtime' | 'video', cadence, scene_cut: { threshold } | null, held_frames: { mean, max }
 | null, inputs, outputs }` (defaults: realtime, scene cuts on at 0.08, held frames off, four slots each).
-`generate(t, out)` returns `false` when nothing was written (t = 0 without re-timing: the source frame is enough);
+`generate(t, out)` returns `false` when nothing was written (t = 0 without re-timing, or a held frame in video mode: the source frame is enough);
 `realReplaced()`, `reset()` (seek, decoder gap), `writeMask(bytes)`, `await readRgba(out)`, `report()`, `options()`.
 Camera warp on a pointer-locked page: `mouse(performance.now(), e.movementX, e.movementY)` per `pointermove`,
 `setMouseCaptured(document.pointerLockElement !== null)` on `pointerlockchange`, and at present time
