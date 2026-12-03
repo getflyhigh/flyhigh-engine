@@ -43,6 +43,28 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   sample toward a median of 16, so after a game or a heavy tab the samples taken under load held admission down for
   20 to 30 seconds with a host timing one frame in 30. Three samples in a row under a third of the cost now end the
   spike; fast samples between slow ones (a GPU still shared) do not.
+
+## [0.7.1] - 2026-12-03
+
+### Fixed
+
+- The Pacer no longer loses the frames in its queue when the source's rate changes. A change of the decoded cadence
+  (four frames in a row more than 12% off it) cleared the queue and restarted the clock and the delay, and the frames
+  cleared were counted nowhere. A source whose rate wanders did that all the time: on a recorded desktop capture (a
+  window dragged on a 240 Hz display, a frame every 4 to 17 ms, low latency, nothing generated) the cadence changed 7
+  times in 8.4 s, 18 of 979 frames were never shown with `drops` at 0, and the screen stood for 33 to 37 ms each time.
+  Source frames now stay in the queue and are shown in their turn, and the clock and the delay carry on; on that
+  recording every frame is shown and none stays up longer than the source's own gaps (17 ms). In-betweens placed at
+  k / n of a pair are still taken out at a change (they were planned for the old rate, and n times the new one may be
+  more than the display shows); on the exact grid they stay. A change from 60 to 120 fps or back at x1 showed the last
+  frame for 62 ms and now shows every frame.
+- A fixed factor no longer asks for more frames than the Pacer's queue holds. Past that each new frame pushed out the
+  oldest, the one about to be shown, and little reached its tick: x4 of a 120 fps source (480 frames a second against
+  a queue of 24 at a 68 ms delay) showed 44 to 54 pictures a second on a 240 Hz display, and after a change from 120
+  to 60 fps a 60 Hz display stood still for 2.9 s. The factor now steps down to what the queue holds at the current
+  delay, as Auto's does (x2 in that session: 232 pictures a second); `queue_capacity` raises the limit.
+- Frames the Pacer gives up unshown are counted: the new `discarded` counter of `report()` takes the queue cleared by
+  a reset or a new mode and the in-betweens taken out at a rate change.
 - The reference hosts (`examples/web`, `examples/player`) no longer show frames out of order. They wrote generated
   frames round-robin into 8 output slots, and the Pacer's queue holds more than that once the display runs well above
   the source rate: at 60 fps to 240 Hz a frame still waiting for its tick was overwritten by a later one, shown early,

@@ -154,7 +154,8 @@ pub struct PacerOptions {
     pub delay_max_ms: f64,
     /// How late a frame may still be shown, in output intervals; later ones are dropped for the newest due one.
     pub lateness_intervals: f64,
-    /// Pending presentations the queue holds.
+    /// Pending presentations the queue holds. The capacity over the delay is the most frames a second in flight (24
+    /// at 68 ms: 353); a factor that asks for more steps down.
     pub queue_capacity: usize,
     /// Memory of the drop pressure integrator: how long a drop keeps weighing.
     pub pressure_tau_ms: f64,
@@ -369,6 +370,9 @@ pub struct Counters {
     pub superseded: u64,
     /// Entries pushed out of a full queue.
     pub evicted: u64,
+    /// Queued frames given up unshown: at a reset, at a new mode, or behind a newer frame after a source rate change.
+    #[serde(default)]
+    pub discarded: u64,
     /// Generated frames that were not there in time (the anchor was shown).
     pub late_fallbacks: u64,
     /// Presents held back by the host's present spacing limit.
@@ -490,6 +494,8 @@ pub struct Pacer {
     job: Option<Job>,
     next_request: u64,
     pending: HashMap<u64, Pending>,
+    /// Output frames in the queue that stand for a source frame (its re-timed slot), not in-betweens.
+    stand_ins: std::collections::HashSet<Frame>,
     counters: Counters,
 }
 
@@ -538,6 +544,7 @@ impl Pacer {
             job: None,
             next_request: 1,
             pending: HashMap::new(),
+            stand_ins: std::collections::HashSet::new(),
             counters: Counters::default(),
         })
     }
@@ -624,13 +631,17 @@ impl Pacer {
 
     /// The host generated (submitted) the frame of a request.
     pub fn generated(&mut self, _now: f64, request: u64, frame: Frame) {
+        self.stand_ins.remove(&frame);
         match self.pending.remove(&request) {
             Some(Pending::Mid) => {
                 self.queue.fill(request, frame);
             }
             Some(Pending::Retime { source }) => {
                 // the source entry may be gone already (presented late): then it stays what it was
-                self.queue.replace_source(source, frame);
+                let replaced = self.queue.replace_source(source, frame);
+                if replaced {
+                    self.stand_ins.insert(frame);
+                }
             }
             None => {}
         }
@@ -756,8 +767,9 @@ impl Pacer {
         self.last_plan = None;
         self.job = None;
         if clear_queue {
-            self.queue.clear();
+            self.counters.discarded += self.queue.clear() as u64;
             self.pending.clear();
+            self.stand_ins.clear();
         }
     }
 
@@ -1231,13 +1243,16 @@ impl Pacer {
                 self.source.reset_clock();
             }
         }
-        if self.source.push_decoded(decoded) {
+        let rate_changed = self.source.push_decoded(decoded);
+        if rate_changed {
+            // The frames in the queue stay and are shown in their turn, and the clock and the delay carry on: with the
+            // queue cleared and both restarted, a source whose rate wanders (a desktop capture: a window dragged at
+            // 60 fps between updates 4 ms apart) lost the three or four frames queued at every change, counted
+            // nowhere, and the screen stood for 33 ms.
             self.counters.rate_transitions += 1;
-            self.reset_output_cadence(true);
-            self.delay_ms = self.opts.start_delay_ms();
+            self.reset_output_cadence(false);
             self.prev = None;
             self.prev2 = None;
-            self.source.reset_clock();
         }
         let tick_ms = if self.display.ready() { self.display.floor_ms() } else { 0.0 };
         self.source.advance_clock(now, pts_step, tick_ms);
@@ -1248,6 +1263,14 @@ impl Pacer {
         let wall_pair = self.source.wall_pair_ms();
         self.vote_auto_grid();
         let exact = self.exact();
+        if rate_changed && !exact {
+            // in-betweens at k / n of a pair were planned for the old rate, and n times the new one may be more than
+            // the display shows: after a change from 24 to 60 fps the surplus stood in the queue as lateness for good,
+            // or was dropped and charged to the GPU. On the exact grid they sit on the display's own slots and stay
+            let stand_ins = &self.stand_ins;
+            let gone = self.queue.discard(|e| e.mid && !e.frame.is_some_and(|f| stand_ins.contains(&f)));
+            self.counters.discarded += gone as u64;
+        }
         let burst_pad = ((self.late_avg - 4.0) * 2.0).max((self.late_tail_ms - 8.0) * 2.0).clamp(0.0, 60.0);
         let lookahead = if self.opts.lookahead { wall_pair.min(120.0) } else { 0.0 };
         let measured_mid = self.mid_cost.value();
@@ -1294,6 +1317,9 @@ impl Pacer {
 
         let sched_t = self.source.sched_t();
         let src_at = sched_t + self.delay_ms;
+        if rate_changed {
+            self.counters.discarded += self.queue.discard_after(src_at) as u64;
+        }
         // in-betweens are spread over the step the clock took, the spacing of the source frames around them: the
         // arrival average differs from it by up to a millisecond, and at x4 on 240 Hz that piled the frames up against
         // the ticks until one was dropped every second or two
@@ -1408,6 +1434,11 @@ impl Pacer {
                 (n, run, probe)
             }
             RateMode::Factor(f) => {
+                // no more frames in flight than the queue holds: past that each new one pushed out the oldest, the
+                // frame about to be shown, and nothing reached its tick (x4 of a 120 fps source: 44 to 54 pictures a
+                // second on a 240 Hz display, and a 60 Hz one stood still for seconds)
+                let by_queue = (self.queue.capacity_hz(self.delay_ms) / source_hz.max(1.0)).floor().max(1.0) as u32;
+                let f = f.min(by_queue);
                 let (n, run) = fixed_factor(f, mid, present, pair, source_hz, self.source.unique_ms(), wall_pair);
                 (n, run, false)
             }

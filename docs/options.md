@@ -75,7 +75,7 @@ Every heuristic of the Pacer (ARCHITECTURE.md) with its default: what to present
 | `low_latency` | off | on, off | For games and anything driven by a hand on a mouse: the presentation delay is the least that still lets the in-betweens be generated, (1 - 1/N) of a source interval at factor N plus the measured pair and frame cost, and the arrival jitter, instead of the video window (`delay_floor_ms`) with its 25 ms reserve. At 60 fps that is 10 to 15 ms instead of 60. Auto and a fixed factor; the exact modes keep their own delay. | `low_latency (0, 1)` |
 | `delay_max_ms` | 180 |  | The most presentation delay the controller may grow to (the exact modes may grow further, to 2500). | `delay_max_ms` |
 | `lateness_intervals` | 3 |  | How late a frame may still be shown, in output intervals; later ones are dropped for the newest due one. | `lateness_intervals` |
-| `queue_capacity` | 24 |  | Pending presentations the queue holds. | `queue_capacity` |
+| `queue_capacity` | 24 |  | Pending presentations the queue holds. The capacity over the delay is the most frames a second in flight (24 at 68 ms: 353); a factor that asks for more steps down. | `queue_capacity` |
 | `pressure_tau_ms` | 300 |  | Memory of the drop pressure integrator: how long a drop keeps weighing. | `pressure_tau_ms` |
 | `penalty_up` | 1.2 |  | Pressure that costs Auto one step of factor. | `penalty_up` |
 | `penalty_burst` | 3 |  | Pressure that costs two steps at once. | `penalty_burst` |

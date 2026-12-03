@@ -42,6 +42,7 @@
     "stale": 0,
     "superseded": 0,
     "evicted": 0,
+    "discarded": 0,
     "late_fallbacks": 0,
     "held_by_host_limit": 0,
     "cuts": 11,
