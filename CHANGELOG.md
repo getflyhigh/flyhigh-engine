@@ -5,6 +5,28 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-03
+
+### Fixed
+
+- The Pacer no longer loses the frames in its queue when the source's rate changes. A change of the decoded cadence
+  (four frames in a row more than 12% off it) cleared the queue and restarted the clock and the delay, and the frames
+  cleared were counted nowhere. A source whose rate wanders did that all the time: on a recorded desktop capture (a
+  window dragged on a 240 Hz display, a frame every 4 to 17 ms, low latency, nothing generated) the cadence changed 7
+  times in 8.4 s, 18 of 979 frames were never shown with `drops` at 0, and the screen stood for 33 to 37 ms each time.
+  Source frames now stay in the queue and are shown in their turn, and the clock and the delay carry on; on that
+  recording every frame is shown and none stays up longer than the source's own gaps (17 ms). In-betweens placed at
+  k / n of a pair are still taken out at a change (they were planned for the old rate, and n times the new one may be
+  more than the display shows); on the exact grid they stay. A change from 60 to 120 fps or back at x1 showed the last
+  frame for 62 ms and now shows every frame.
+- Frames the Pacer gives up unshown are counted: the new `discarded` counter of `report()` takes the queue cleared by
+  a reset or a new mode and the in-betweens taken out at a rate change.
+- The reference hosts (`examples/web`, `examples/player`) no longer show frames out of order. They wrote generated
+  frames round-robin into 8 output slots, and the Pacer's queue holds more than that once the display runs well above
+  the source rate: at 60 fps to 240 Hz a frame still waiting for its tick was overwritten by a later one, shown early,
+  and the picture stepped back on the next tick (480 of 4415 presented frames in a 24 s run; none of 5761 now). A slot
+  is now reused only after its frame was shown, and the hosts add slots when all are waiting.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

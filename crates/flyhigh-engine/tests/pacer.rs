@@ -832,3 +832,118 @@ fn wants_pair_follows_what_will_be_generated() {
     let video = PacerOptions { lookahead: true, ..fixed };
     assert!(feed(&video, 1000.0 / 120.0, 30.0, &kinds).0.iter().all(|w| *w));
 }
+
+/// A session replayed by hand: the source frames in the order they were shown, the longest time one stayed up after
+/// the first second, and the report.
+fn shown_sources(trace: &Trace, opts: &PacerOptions) -> (Vec<u32>, f64, flyhigh_engine::pacer::PacerReport) {
+    let mut p = Pacer::new(opts).unwrap();
+    let t0 = trace.events.first().map_or(0.0, TraceEvent::t);
+    let (mut shown, mut longest, mut last, mut outputs) = (Vec::new(), 0.0f64, None::<f64>, 0);
+    let mut generate = |p: &mut Pacer, t: f64, requests: Vec<Request>| {
+        for r in requests {
+            outputs += 1;
+            p.generated(t, r.id, Frame::Output(outputs));
+        }
+    };
+    for e in &trace.events {
+        match *e {
+            TraceEvent::Tick { t } => {
+                let tick = p.display_tick(t);
+                if let Some(present) = tick.present {
+                    if let Frame::Source(id) = present.frame {
+                        shown.push(id);
+                    }
+                    if let Some(l) = last.filter(|_| t - t0 > 1000.0) {
+                        longest = longest.max(t - l);
+                    }
+                    last = Some(t);
+                }
+                generate(&mut p, t, tick.generate);
+            }
+            TraceEvent::Source { t, id, pts, kind, motion, skipped } => {
+                let flush = p.source_frame(t, SourceFrame { id, pts_ms: pts, kind, motion, skipped });
+                generate(&mut p, t, flush);
+            }
+            TraceEvent::Cost { t, stage, ms } => {
+                p.cost_sample(t, stage, ms);
+            }
+            TraceEvent::Stall { t, ms } => p.host_stall(t, ms),
+            TraceEvent::ModeChange { t } => p.mode_change(t),
+            TraceEvent::Reset { t } => p.reset(t),
+            TraceEvent::Options { t, ref options } => p.set_options(t, options).unwrap(),
+        }
+    }
+    (shown, longest, p.report())
+}
+
+fn sources_of(trace: &Trace) -> Vec<u32> {
+    trace.events.iter().filter_map(|e| if let TraceEvent::Source { id, .. } = e { Some(*id) } else { None }).collect()
+}
+
+#[test]
+fn recorded_desktop_capture_shows_every_frame_through_its_rate_changes() {
+    // a window dragged across a desktop captured at 240 Hz, low latency, nothing generated: the window moves every
+    // 16 ms and two or three frames 4 ms apart come in between, so the decoded cadence changes seven times in 8 s.
+    // Each change cleared the queue: 18 frames never shown and counted nowhere, the screen standing 33 ms each time
+    let trace = recorded("desktop-drag-low-latency");
+    let opts = trace.options.clone().expect("the host recorded its options");
+    assert!(opts.low_latency && !opts.lookahead);
+    let (shown, longest, report) = shown_sources(&trace, &opts);
+    let c = &report.counters;
+    assert_eq!(c.rate_transitions, 7, "{c:?}");
+    assert_eq!((c.drops, c.stale, c.evicted, c.discarded), (0, 0, 0, 0), "{c:?}");
+    let sources = sources_of(&trace);
+    let newest = *shown.last().expect("frames were shown");
+    let due: Vec<u32> = sources.iter().copied().filter(|id| *id <= newest).collect();
+    assert_eq!(shown, due, "every frame that arrived is shown, in order");
+    assert!(sources.len() - due.len() <= 8, "the tail still waits in the queue: {} of {}", due.len(), sources.len());
+    assert!(longest < 21.0, "no frame stays up longer than the source's own 17 ms gaps: {longest}");
+}
+
+/// A source at `first_fps` for two seconds, then at `second_fps` for two, on a 240 Hz display.
+fn rate_change(first_fps: f64, second_fps: f64) -> Trace {
+    let mut events = Vec::new();
+    let mut t = 0.0;
+    while t < 4000.0 {
+        events.push(TraceEvent::Tick { t });
+        t += 1000.0 / 240.0;
+    }
+    let (mut t, mut id) = (5.0, 0);
+    while t < 4000.0 {
+        events.push(TraceEvent::Source { t, id, pts: t, kind: IntervalKind::Motion, motion: Some(10.0), skipped: 0 });
+        id += 1;
+        t += 1000.0 / if t < 2000.0 { first_fps } else { second_fps };
+    }
+    events.sort_by(|a, b| a.t().total_cmp(&b.t()));
+    Trace { version: 1, host: "synthetic".into(), notes: String::new(), options: None, events }
+}
+
+#[test]
+fn a_source_rate_change_keeps_the_frames_in_the_queue() {
+    for (first, second) in [(60.0, 120.0), (120.0, 60.0), (30.0, 60.0)] {
+        for low_latency in [false, true] {
+            let trace = rate_change(first, second);
+            let opts = PacerOptions { mode: RateMode::Factor(1), low_latency, ..PacerOptions::default() };
+            let (shown, longest, report) = shown_sources(&trace, &opts);
+            let c = &report.counters;
+            let case = format!("{first} to {second} fps, low latency {low_latency}: {c:?}");
+            assert_eq!(c.rate_transitions, 1, "{case}");
+            assert_eq!((c.drops, c.stale, c.discarded), (0, 0, 0), "{case}");
+            let newest = *shown.last().unwrap();
+            assert_eq!(shown, (0..=newest).collect::<Vec<u32>>(), "{case}");
+            assert!(longest < 1000.0 / first.min(second) + 9.0, "{case}: a frame stayed up {longest} ms");
+        }
+    }
+}
+
+#[test]
+fn frames_given_up_at_a_reset_are_counted() {
+    let mut p = Pacer::new(&PacerOptions { mode: RateMode::Factor(1), ..PacerOptions::default() }).unwrap();
+    for id in 0..3u32 {
+        let t = id as f64 * 10.0;
+        p.source_frame(t, SourceFrame { id, pts_ms: t, kind: IntervalKind::Motion, motion: None, skipped: 0 });
+    }
+    assert_eq!(p.report().queued, 3);
+    p.reset(25.0);
+    assert_eq!((p.report().queued, p.counters().discarded), (0, 3));
+}

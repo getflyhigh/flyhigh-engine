@@ -71,6 +71,22 @@ impl PresentationQueue {
         n
     }
 
+    /// Removes entries due after `at` (a newer frame goes there: shown after it they would step time backwards).
+    /// Returns how many.
+    pub fn discard_after(&mut self, at: f64) -> usize {
+        let keep = self.entries.partition_point(|e| e.due <= at);
+        let n = self.entries.len() - keep;
+        self.entries.truncate(keep);
+        n
+    }
+
+    /// Removes the entries `gone` names. Returns how many.
+    pub fn discard(&mut self, gone: impl Fn(&Entry) -> bool) -> usize {
+        let n = self.entries.len();
+        self.entries.retain(|e| !gone(e));
+        n - self.entries.len()
+    }
+
     /// One tick shows one frame. When the display can service the target, the oldest entry still inside the
     /// lateness contract is shown, so a display that merely matches the target absorbs a one-vsync backlog; entries
     /// older than the contract, and any target the display cannot service, show the newest due entry and drop the

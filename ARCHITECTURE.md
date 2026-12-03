@@ -182,7 +182,9 @@ Inside, in the order a tick runs:
    how fast frames really came against their pts over the last 2 s, and follows the arrivals at 2 %; without pts or with
    a delivery that wanders further it steps by the arrival EMA and follows at 8 %; it resyncs hard beyond 80 ms and
    carries on over a frame the decoder skipped. A reset (a seek, a change of speed) keeps the decoded cadence and drops
-   the clock. The source counts as regular while fewer than a quarter of the last 16 intervals are more than 15 % off
+   the clock. A transition restarts the cadence window and the output grid and nothing else: the source frames in the
+   queue are shown in their turn on the same clock and delay (a desktop capture changes its rate several times a
+   second), and only in-betweens placed at k / n of a pair are taken out, counted as `discarded`. The source counts as regular while fewer than a quarter of the last 16 intervals are more than 15 % off
    the cadence.
 3. **Output rate policy** (`rate.rs`). Modes: `Factor(n)`, `Auto` (as many as the display and GPU allow, capped by
    motion), `DisplayHz`, `Target(fps)`; Auto with `fps_limit` is a strict-ceiling target. Auto runs on factors where the

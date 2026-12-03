@@ -121,7 +121,7 @@ function onTick(now) {                                     // requestAnimationFr
   const tick = pacer.tick(now);
   if (tick.present) present(tick.present.frame);           // { source: slot } or { output: slot }
   for (const r of tick.generate) {                         // { id, previous, current, t, due_ms, retime, probe }
-    const out = nextOutput();
+    const out = nextOutput();                              // not a slot whose frame still waits in the queue
     if (stream.generate(r.t, out)) pacer.generated(now, r.id, out); else pacer.skipped(r.id);
   }
 }

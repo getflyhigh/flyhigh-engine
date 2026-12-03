@@ -132,7 +132,7 @@ FhTick tick; fh_pacer_tick(pacer, now_ms, &tick);
 if (tick.has_present) present(tick.frame_kind == 0 ? source_slot(tick.frame_id) : output_slot(tick.frame_id));
 FhRequest req[64]; int n = fh_pacer_requests(pacer, req, 64);
 for (int i = 0; i < n; i++) {
-    int out = next_output();
+    int out = next_output();                               // not a slot whose frame still waits in the queue
     if (fh_stream_generate(st, engine, req[i].t, out) == 1) fh_pacer_generated(pacer, now_ms, req[i].id, out);
     else fh_pacer_skipped(pacer, req[i].id);
 }
