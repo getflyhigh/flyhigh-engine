@@ -83,7 +83,8 @@ pub fn run(cmd: Args) -> Result<()> {
 }
 
 fn classify_all(cmd: &Args, mut src: impl Read, w: u32, h: u32, fps: f64) -> Result<()> {
-    let gpu = Gpu::new()?;
+    // without the capability report of `Gpu::new`: stdout carries only the JSON lines
+    let gpu = Gpu::new_with(&flyhigh_engine::api::EngineOptions::from_env())?;
     let held = HeldFrames::default();
     let mut classifier = Classifier::new(
         &gpu,
