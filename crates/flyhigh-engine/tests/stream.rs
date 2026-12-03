@@ -31,29 +31,48 @@ fn classification_thresholds_are_pure() {
     assert_eq!(noise.kind, IntervalKind::Hold, "codec noise on a held frame stays a hold");
     let off = Thresholds { cut_mean: None, hold_mean: None, hold_max: 0.0, step_after_hold: false, burst: false };
     assert_eq!(Classification::from_stats(cells * 765, 765, cells, &off).kind, IntervalKind::Motion);
-    // a large difference is a cut only when the tiles are found nowhere in the other frame and scatter all over it
-    let moved = |lost, astray| Movement { lost, astray, tile_luma: 80, gained: 12.0, darkened: 10.0 };
+    // a large difference is a cut when the textured tiles are found nowhere in the other frame, scatter all over it
+    // and the change stands out of the pairs before it
+    let moved = |lost, astray| Movement {
+        lost,
+        astray,
+        textured: 1.0,
+        lost_textured: lost,
+        astray_textured: astray,
+        tile_luma: 80,
+        gained: 12.0,
+        darkened: 10.0,
+    };
     let none = Before::default();
-    assert_eq!(cut.with_movement(&moved(0.2, 0.3), &none, &th).kind, IntervalKind::Motion, "fast action");
-    assert_eq!(cut.with_movement(&moved(0.7, 0.3), &none, &th).kind, IntervalKind::Motion, "a fast zoom");
-    assert_eq!(cut.with_movement(&moved(0.2, 0.65), &none, &th).kind, IntervalKind::Motion, "a turning background");
-    assert_eq!(cut.with_movement(&moved(0.6, 0.65), &none, &th).kind, IntervalKind::Cut);
-    assert_eq!(cut.with_movement(&moved(0.45, 0.65), &none, &th).kind, IntervalKind::Cut, "two dark shots");
-    let lines = moved(0.45, 0.6);
-    let run = none.then(&motion, &lines);
+    let action = none.then(&cut, &moved(0.2, 0.3));
     assert_eq!(
-        cut.with_movement(&moved(0.45, 0.65), &run, &th).kind,
+        cut.with_movement(&moved(0.2, 0.3), &none, &th).kind,
         IntervalKind::Motion,
-        "speed lines in every frame"
+        "action out of a still shot"
     );
-    assert_eq!(cut.with_movement(&moved(0.7, 0.75), &run, &th).kind, IntervalKind::Cut, "a cut out of speed lines");
-    let later = (0..3).fold(run, |b, _| b.then(&motion, &moved(0.0, 0.0)));
-    assert_eq!(cut.with_movement(&moved(0.45, 0.65), &later, &th).kind, IntervalKind::Cut, "the lines are over");
+    assert_eq!(cut.with_movement(&moved(0.7, 0.3), &action, &th).kind, IntervalKind::Motion, "a fast zoom");
+    assert_eq!(cut.with_movement(&moved(0.2, 0.6), &action, &th).kind, IntervalKind::Motion, "a turning background");
+    assert_eq!(cut.with_movement(&moved(0.6, 0.65), &action, &th).kind, IntervalKind::Cut, "a cut in the action");
+    assert_eq!(cut.with_movement(&moved(0.5, 0.35), &none, &th).kind, IntervalKind::Cut, "a cut out of a still shot");
+    assert_eq!(cut.with_movement(&moved(0.5, 0.35), &action, &th).kind, IntervalKind::Motion, "the same, mid action");
+    let later = (0..3).fold(action, |b, _| b.then(&motion, &moved(0.0, 0.0)));
+    assert_eq!(cut.with_movement(&moved(0.5, 0.35), &later, &th).kind, IntervalKind::Cut, "the action is over");
+    // two figures on black: the black tiles are found anywhere and do not count
+    let on_black = Movement {
+        lost: 0.1,
+        astray: 0.05,
+        textured: 0.1,
+        lost_textured: 1.0,
+        astray_textured: 0.5,
+        ..moved(0.0, 0.0)
+    };
+    assert_eq!(cut.with_movement(&on_black, &action, &th).kind, IntervalKind::Cut);
+    assert_eq!(cut.with_movement(&on_black, &action, &th).lost, 1.0, "the shares reported are those of textured tiles");
     assert_eq!(motion.with_movement(&moved(0.6, 0.65), &none, &th).kind, IntervalKind::Motion);
     assert_eq!(noise.with_movement(&moved(0.0, 0.0), &none, &th).kind, IntervalKind::Hold);
     // a flash goes one way and is found nowhere; a bright shape that moves darkens what it left
     let step = Classification::from_stats(cells * 765 / 20, 400, cells, &th);
-    let flash = Movement { lost: 0.2, astray: 0.0, tile_luma: 64, gained: 12.0, darkened: 0.0 };
+    let flash = Movement { lost: 0.2, tile_luma: 64, gained: 12.0, ..Movement::default() };
     let clear = Movement { gained: 0.0, darkened: 12.0, ..flash };
     assert_eq!(step.kind, IntervalKind::Motion, "a mean difference of 0.05 is under the cut threshold");
     let onset = step.with_movement(&flash, &none, &th);

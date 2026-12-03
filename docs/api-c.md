@@ -53,7 +53,7 @@ fh_session_read_rgba(s, out, rgba, 1920 * 1080 * 4);           // waits for the 
 ## Stream
 
 ```c
-FhStreamOptions sto = fh_stream_options_default();              // realtime, scene cuts at 0.08, 4 + 4 slots
+FhStreamOptions sto = fh_stream_options_default();              // realtime, scene cuts at 0.06, 4 + 4 slots
 FhStream* st = fh_stream_create(engine, model, &so, &sto);
 // per source frame, with its timestamp (media or capture time, milliseconds):
 int slot = fh_stream_next_input(st, still_shown, n_still_shown);
@@ -132,7 +132,7 @@ FhTick tick; fh_pacer_tick(pacer, now_ms, &tick);
 if (tick.has_present) present(tick.frame_kind == 0 ? source_slot(tick.frame_id) : output_slot(tick.frame_id));
 FhRequest req[64]; int n = fh_pacer_requests(pacer, req, 64);
 for (int i = 0; i < n; i++) {
-    int out = next_output();
+    int out = next_output();                               // not a slot whose frame still waits in the queue
     if (fh_stream_generate(st, engine, req[i].t, out) == 1) fh_pacer_generated(pacer, now_ms, req[i].id, out);
     else fh_pacer_skipped(pacer, req[i].id);
 }

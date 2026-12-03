@@ -8,7 +8,7 @@ use std::ffi::c_char;
 
 /// Options for `fh_stream_create`; start from `fh_stream_options_default()`. `mode` 0 realtime, 1 video (one frame
 /// of lookahead); `cadence` 1 = re-time elements animated on 2s (video); `scene_cut` the mean-difference threshold
-/// (0..1) above which a pair is a cut, 0 = never (default 0.08); `held_frames` 1 = detect repeated frames with
+/// (0..1) above which a pair is tested for a cut, 0 = never (default 0.06); `held_frames` 1 = detect repeated frames with
 /// `held_mean` / `held_max` (0 = the defaults 0.0033 / 0.06); `inputs` / `outputs` slots created up front.
 #[repr(C)]
 pub struct FhStreamOptions {

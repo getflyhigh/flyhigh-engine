@@ -68,7 +68,7 @@ match stream.generate(engine.gpu(), 0.5, out)? { Generated::Written => present(o
 ```
 
 `StreamOptions`: `mode` (`Realtime`, `Video` with one frame of lookahead), `cadence` (anime on twos, video mode),
-`scene_cut` (`Some(SceneCut { threshold })`, default 0.08), `held_frames` (`Some(HeldFrames { mean, max })`, default
+`scene_cut` (`Some(SceneCut { threshold })`, default 0.06), `held_frames` (`Some(HeldFrames { mean, max })`, default
 off), `inputs` / `outputs` created up front. `push_timed` and `generate_timed` submit the same work and
 return no `TimedRun` when timing is unavailable or all readback slots are busy. Await
 `TimedRun::finish` (or `block(gpu)` natively) for total GPU milliseconds, or `finish_parts` (`block_parts(gpu)`

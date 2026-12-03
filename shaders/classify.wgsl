@@ -1,11 +1,11 @@
 // Pair classification for the Stream (stream/classify.rs): the two source frames sampled on a gw x gh grid (one
 // bilinear sample at each cell centre), the sum over cells of the rgb absolute difference in 1/255 steps (0..765 per
 // cell), its maximum, and the strongest coherent brightness change in an 8 x 9 tile.
-struct Par { gw: u32, gh: u32, floor: u32, _b: u32 };
+struct Par { gw: u32, gh: u32, floor: u32, cut: u32, flash: u32, luma: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
-@group(0) @binding(3) var<storage, read_write> stats: array<atomic<u32>, 7>;
+@group(0) @binding(3) var<storage, read_write> stats: array<atomic<u32>, 10>;
 @group(0) @binding(4) var<uniform> pp: Par;
 
 var<workgroup> luma_change: array<f32, 72>;

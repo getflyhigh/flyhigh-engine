@@ -125,14 +125,18 @@ look like.
   asynchronously (`stats_pending`). Three rotating pair contexts.
 - **Classification.** The two frames are sampled on a 48 x 27 grid (`classify.wgsl`); a mean below `held_frames.mean`
   with every cell below `held_frames.max` is a hold. How much two frames differ does not tell a cut from fast motion, so
-  a pair that changed enough is searched for movement: both frames averaged on a 96 x 54 grid (`classify_cells.wgsl`),
-  each 8 x 6 tile of one found in the other within a sixth of the width and over a fifth of the height, both ways
-  (`classify_move.wgsl`), then the tiles found nowhere and the changed tiles that moved unlike every neighbour counted
-  (`classify_sum.wgsl`). A pair above `scene_cut.threshold` is a cut when many of its tiles are both lost and astray. A
+  a pair that can be a cut or a flash is searched for movement: both frames averaged on a 96 x 54 grid
+  (`classify_cells.wgsl`), each 8 x 6 tile of one found in the other within a sixth of the width and over a fifth of
+  the height, both ways (`classify_move.wgsl`), then the tiles found nowhere and the changed tiles that moved unlike
+  every neighbour counted, among all tiles and among those with a texture (`classify_sum.wgsl`): a flat tile is found
+  anywhere in a flat background and says nothing. A pair above `scene_cut.threshold` is a cut when the share of
+  textured tiles that are lost, twice the share that are astray and how far the change stands out of the moving pairs
+  before it add up: effects and debris drawn anew in every frame lose tiles all through a shot, a cut does it once. A
   step that takes the whole frame one way in brightness is a flash, shown without in-betweens, unless the step before
-  went the same way, which is a fade. In video mode, two or more separate runs of cuts and flashes within the last
-  eight pairs make a burst (effects redrawn in every frame), where only a pair that keeps almost nothing of the frame
-  before is still a cut. Anything else is motion. With held frames on and no cadence re-timing, a
+  went the same way, which is a fade. In video mode with `nearest_source`, two or more separate runs of cuts and
+  flashes within the last eight pairs make a burst (effects redrawn in every frame), where only a pair that keeps
+  almost nothing of the frame before is still a cut; without `nearest_source` the real cuts among them would be
+  blends, so every cut stays one. Anything else is motion. With held frames on and no cadence re-timing, a
   moving pair right after a held one is reported as a cut: a change after a held frame is animation on twos or threes,
   shown as drawn. The readback is asynchronous (three may be in flight; beyond that the pair counts as motion) and lands
   before the interval's first mid is due. The mean cell difference in 0..765 units is the motion statistic the Pacer's
@@ -154,7 +158,7 @@ look like.
   `warp(frame, out, now)` writes the frame about to be presented, turned by the mouse motion since, into an output
   slot (false: the warp is off, present the frame as it is). See [Camera warp](#camera-warp).
 
-Decisions: the scene-cut threshold defaults to 0.08 (20 / 255), what the CLI uses; a host may set its own preset.
+Decisions: the scene-cut threshold defaults to 0.06 (15 / 255), what the CLI uses; a host may set its own preset.
 No extrapolation (intervals that look ahead, `t` > 1): predicted frames fail exactly when the player acts. What the
 player feels of the delay is the camera, and the camera warp brings it up to date from the input instead.
 

@@ -102,7 +102,7 @@ int          fh_session_report_json(const FhSession* session, char* buf, size_t 
 typedef struct FhStreamOptions {
     uint32_t mode;              /* 0 realtime (default), 1 video (one frame of lookahead) */
     uint32_t cadence;           /* video: 1 = re-time elements animated on 2s (anime) */
-    double   scene_cut;         /* mean-difference threshold (0..1) above which a pair is a cut; 0 = never (default 0.08) */
+    double   scene_cut;         /* mean-difference threshold (0..1) above which a pair is tested for a cut; 0 = never (default 0.06) */
     uint32_t held_frames;       /* 1 = detect repeated frames (default 0) */
     double   held_mean, held_max;   /* their thresholds; 0 = the defaults 0.0033 / 0.06 */
     uint32_t inputs, outputs;   /* slots created up front (default 4 / 4) */

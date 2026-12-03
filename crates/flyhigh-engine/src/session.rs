@@ -118,8 +118,8 @@ pub struct SessionOptions {
     /// in-between takes the nearer source frame alone there: a short hold instead of the fog of two misplaced
     /// copies. Off by default: on captured 120 fps video it costs 0.53 dB and gains no sharpness; a host whose
     /// viewers prefer the hold on fast turns turns it on. Realtime and video mode alike: on anime, redrawn effects and
-    /// cuts taken as motion step cleanly instead of crossfading. The environment variable `FH_NEAR=1` sets the default
-    /// to on.
+    /// cuts taken as motion step cleanly instead of crossfading. The fast render (`fast_render`) has no such regions: the
+    /// option does nothing there. The environment variable `FH_NEAR=1` sets the default to on.
     #[option(default = "off", values = "on, off", c = "none (FH_NEAR=1 in the environment)")]
     pub nearest_source: bool,
     /// Frames above 1280 px on the long side: the motion is found on a 400-line picture and refined on an 800-line one (`internal`

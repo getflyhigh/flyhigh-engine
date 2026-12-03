@@ -9,7 +9,10 @@ import { pacerDefaults, ReadbackNudge, warmUp, VideoSource, CanvasPresenter, Tic
 const $ = (id) => document.getElementById(id);
 const video = $('video'), canvas = $('canvas'), status = $('status');
 const params = new URL(location.href).searchParams;
-const INPUTS = 12, OUTPUTS = 8, HISTORY = 8;
+const INPUTS = 12, OUTPUTS = 8, MAX_OUTPUTS = 24, HISTORY = 8;
+// A generated frame waits in the Pacer's queue for its tick: its slot is not written again before it was shown, or,
+// for a frame the Pacer dropped, this long after it was due.
+const OUTPUT_HOLD_MS = 250;
 
 let engine, model, device, nudge, pacer, running = false, stream = null;
 const stats = { presents: 0, mids: 0, drops: 0, ticks: 0, sources: 0, lastAt: 0, cuts: 0, holds: 0 };
@@ -36,7 +39,7 @@ async function start() {
   pacer = new fh.FhPacer(pacerOptions());
   pacer.record(`reference web host, ${navigator.userAgent}`);
   stream = {
-    obj, w, h, prev: -1, recent: [], nextOut: 0,
+    obj, w, h, prev: -1, recent: [], outputFreeAt: new Array(OUTPUTS).fill(0),
     source: new VideoSource(device, obj),
     presenter: new CanvasPresenter(device, canvas, obj),
     costs: new CostSampler(pacer, nudge),
@@ -60,12 +63,23 @@ function stop() {
   stream = null;
 }
 
+function acquireOutput(now, dueMs) {
+  const free = stream.outputFreeAt;
+  let out = free.findIndex(t => t <= now);
+  if (out < 0) {
+    if (free.length < MAX_OUTPUTS) { out = stream.obj.addOutput(); free.push(0); }
+    else out = free.indexOf(Math.min(...free));
+  }
+  free[out] = Math.max(now, dueMs) + OUTPUT_HOLD_MS;
+  return out;
+}
+
 function generate(now, requests) {
   for (const r of requests) {
-    const out = stream.nextOut; stream.nextOut = (out + 1) % OUTPUTS;
+    const out = acquireOutput(now, r.due_ms);
     let written = false;
     try { written = stream.costs.generate(stream.obj, r, out); } catch (e) { console.warn('generate', e); }
-    if (written) pacer.generated(now, r.id, out); else pacer.skipped(r.id);
+    if (written) pacer.generated(now, r.id, out); else { pacer.skipped(r.id); stream.outputFreeAt[out] = 0; }
   }
 }
 
@@ -101,7 +115,11 @@ async function onVideoFrame(_now, metadata) {
 function onTick(now, tick) {
   if (!running) return;
   stats.ticks++;
-  if (tick.present) { stream.presenter.present(tick.present.frame); stats.presents++; if (tick.present.mid) stats.mids++; }
+  if (tick.present) {
+    stream.presenter.present(tick.present.frame);
+    if ('output' in tick.present.frame) stream.outputFreeAt[tick.present.frame.output] = 0;
+    stats.presents++; if (tick.present.mid) stats.mids++;
+  }
   stats.drops += tick.dropped;
   generate(now, tick.generate);
   if (now - stats.lastAt > 500) {
@@ -118,7 +136,7 @@ function onTick(now, tick) {
 }
 
 document.addEventListener('fullscreenchange', () => { if (pacer) pacer.modeChange(performance.now()); });
-video.addEventListener('seeking', () => { if (pacer && running) { pacer.reset(performance.now()); stream.obj.reset(); stream.prev = -1; } });
+video.addEventListener('seeking', () => { if (pacer && running) { pacer.reset(performance.now()); stream.obj.reset(); stream.prev = -1; stream.outputFreeAt.fill(0); } });
 $('start').onclick = () => start().catch(e => { status.textContent = 'error: ' + (e.stack || e); console.error(e); });
 $('stop').onclick = stop;
 

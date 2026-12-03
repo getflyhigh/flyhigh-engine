@@ -49,7 +49,7 @@ fn session_options_round_trip_through_the_c_struct() {
 fn stream_options_round_trip_through_the_c_struct() {
     let d = fh_stream_options_default();
     assert_eq!((d.mode, d.cadence, d.held_frames, d.inputs, d.outputs), (0, 0, 0, 4, 4));
-    assert!((d.scene_cut - 0.08).abs() < 1e-6);
+    assert!((d.scene_cut - 0.06).abs() < 1e-6);
     assert_eq!(d.to_rust().unwrap(), StreamOptions::default());
     let o = StreamOptions {
         mode: Mode::Video,

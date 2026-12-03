@@ -42,7 +42,7 @@ pub enum Mode {
     Video,
 }
 
-/// A pair whose mean per-channel difference (0..1) is above `threshold` is a scene cut.
+/// A pair whose mean per-channel difference (0..1) is above `threshold` is tested for a scene cut.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SceneCut {
     pub threshold: f32,
@@ -50,7 +50,7 @@ pub struct SceneCut {
 
 impl Default for SceneCut {
     fn default() -> Self {
-        SceneCut { threshold: 0.08 }
+        SceneCut { threshold: 0.06 }
     }
 }
 
@@ -86,10 +86,11 @@ pub struct StreamOptions {
     #[option(values = "on, off", c = "cadence (0, 1)")]
     pub cadence: bool,
     /// A pair whose mean per-channel difference on a 48 x 27 grid is above the threshold is a cut when a movement search
-    /// does not find its tiles in the other frame, and a step of the whole frame's brightness is a flash. The player
-    /// shows source frames across these transitions, except inside a burst of them in video mode (effects redrawn in
-    /// every frame), where only a pair that keeps almost nothing of the frame before is still a cut: a real cut there is
-    /// interpolated, as a clean step with `nearest_source`, else as a blend. Off disables both checks.
+    /// does not find its textured tiles in the other frame and the change stands out of the pairs before it; a step of
+    /// the whole frame's brightness is a flash. The player shows source frames across these transitions. In video mode
+    /// with `nearest_source`, a burst of them (effects redrawn in every frame) is interpolated instead, except a pair
+    /// that keeps almost nothing of the frame before: what the network cannot follow there steps to the nearer frame.
+    /// Off disables both checks.
     #[option(values = "off, or a threshold 0 to 1", c = "scene_cut (threshold, 0 = off)")]
     pub scene_cut: Option<SceneCut>,
     /// A pair whose mean difference is below `mean` and whose most different cell is below `max` is a held frame: shown
@@ -225,6 +226,8 @@ impl Stream {
             Mode::Video => TexMode::Video,
         };
         tex.cadence = opts.cadence;
+        // the fast render has no nearest-source regions
+        let near = tex.near && !tex.fast_render;
         let mut gen = GenTex::new(gpu, blob, ops, tex, tune)?;
         for _ in 0..opts.inputs {
             gen.add_input(gpu);
@@ -241,7 +244,8 @@ impl Stream {
                     hold_max: opts.held_frames.map_or(0.0, |h| h.max),
                     // cadence re-timing spreads such a change over the frames it was held for, and needs it as motion
                     step_after_hold: opts.held_frames.is_some() && !opts.cadence,
-                    burst: opts.mode == Mode::Video,
+                    // the real cuts a burst lets through are ghosts as a blend and clean steps with nearest source
+                    burst: opts.mode == Mode::Video && near,
                 },
             )
         });

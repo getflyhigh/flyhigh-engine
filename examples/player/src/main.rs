@@ -33,6 +33,10 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
 const INPUTS: u32 = 12;
 const OUTPUTS: u32 = 8;
+const MAX_OUTPUTS: usize = 24;
+/// A generated frame waits in the Pacer's queue for its tick: its slot is not written again before it was shown, or,
+/// for a frame the Pacer dropped, this long after it was due.
+const OUTPUT_HOLD_MS: f64 = 250.0;
 /// Source slots kept out of the ring's way: frames the Pacer may still present.
 const HISTORY: usize = 8;
 
@@ -70,7 +74,7 @@ struct Player {
     tick_interval: Duration,
     prev_slot: Option<usize>,
     recent: VecDeque<usize>,
-    next_out: u32,
+    output_free_at: Vec<f64>,
     n_src: u64,
     costs_measured: bool,
     // the window of the last log line
@@ -211,21 +215,33 @@ impl Player {
         gpu.queue.present(out);
         Ok(())
     }
+    fn acquire_output(&mut self, now: f64, due_ms: f64) -> usize {
+        let free = &mut self.output_free_at;
+        let out = match free.iter().position(|&t| t <= now) {
+            Some(out) => out,
+            None if free.len() < MAX_OUTPUTS => {
+                free.push(0.0);
+                self.stream.add_output(self.engine.gpu())
+            }
+            None => (0..free.len()).min_by(|&a, &b| free[a].total_cmp(&free[b])).unwrap_or(0),
+        };
+        free[out] = now.max(due_ms) + OUTPUT_HOLD_MS;
+        out
+    }
     /// Generates the Pacer's requests through the Stream and reports each.
     fn generate(&mut self, now: f64, requests: Vec<flyhigh_engine::pacer::Request>) {
         for r in requests {
-            let out = self.next_out;
-            self.next_out = (out + 1) % OUTPUTS;
-            match self.stream.generate(self.engine.gpu(), r.t, out as usize) {
+            let out = self.acquire_output(now, r.due_ms);
+            match self.stream.generate(self.engine.gpu(), r.t, out) {
                 Ok(flyhigh_engine::stream::Generated::Written) => {
-                    self.pacer.generated(now, r.id, Frame::Output(out));
+                    self.pacer.generated(now, r.id, Frame::Output(out as u32));
+                    continue;
                 }
-                Ok(flyhigh_engine::stream::Generated::SourceIsEnough) => self.pacer.skipped(r.id),
-                Err(e) => {
-                    eprintln!("generate: {e}");
-                    self.pacer.skipped(r.id);
-                }
+                Ok(flyhigh_engine::stream::Generated::SourceIsEnough) => {}
+                Err(e) => eprintln!("generate: {e}"),
             }
+            self.pacer.skipped(r.id);
+            self.output_free_at[out] = 0.0;
         }
     }
     /// A decoded source frame: into a slot, classified, handed to the Pacer, pushed into the Stream.
@@ -321,6 +337,9 @@ impl Player {
         if let Some(p) = tick.present {
             if let Err(e) = self.present(p.frame) {
                 eprintln!("present: {e}");
+            }
+            if let Frame::Output(out) = p.frame {
+                self.output_free_at[out as usize] = 0.0;
             }
             self.presents += 1;
             self.mids += p.mid as u64;
@@ -671,7 +690,7 @@ fn main() -> Result<()> {
         tick_interval: Duration::from_secs_f64(1.0 / hz),
         prev_slot: None,
         recent: VecDeque::new(),
-        next_out: 0,
+        output_free_at: vec![0.0; OUTPUTS as usize],
         n_src: 0,
         costs_measured: false,
         presents: 0,
