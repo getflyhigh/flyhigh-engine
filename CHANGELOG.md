@@ -19,6 +19,11 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   k / n of a pair are still taken out at a change (they were planned for the old rate, and n times the new one may be
   more than the display shows); on the exact grid they stay. A change from 60 to 120 fps or back at x1 showed the last
   frame for 62 ms and now shows every frame.
+- A fixed factor no longer asks for more frames than the Pacer's queue holds. Past that each new frame pushed out the
+  oldest, the one about to be shown, and little reached its tick: x4 of a 120 fps source (480 frames a second against
+  a queue of 24 at a 68 ms delay) showed 44 to 54 pictures a second on a 240 Hz display, and after a change from 120
+  to 60 fps a 60 Hz display stood still for 2.9 s. The factor now steps down to what the queue holds at the current
+  delay, as Auto's does (x2 in that session: 232 pictures a second); `queue_capacity` raises the limit.
 - Frames the Pacer gives up unshown are counted: the new `discarded` counter of `report()` takes the queue cleared by
   a reset or a new mode and the in-betweens taken out at a rate change.
 - The reference hosts (`examples/web`, `examples/player`) no longer show frames out of order. They wrote generated

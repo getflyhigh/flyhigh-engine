@@ -154,7 +154,8 @@ pub struct PacerOptions {
     pub delay_max_ms: f64,
     /// How late a frame may still be shown, in output intervals; later ones are dropped for the newest due one.
     pub lateness_intervals: f64,
-    /// Pending presentations the queue holds.
+    /// Pending presentations the queue holds. The capacity over the delay is the most frames a second in flight (24
+    /// at 68 ms: 353); a factor that asks for more steps down.
     pub queue_capacity: usize,
     /// Memory of the drop pressure integrator: how long a drop keeps weighing.
     pub pressure_tau_ms: f64,
@@ -1433,6 +1434,11 @@ impl Pacer {
                 (n, run, probe)
             }
             RateMode::Factor(f) => {
+                // no more frames in flight than the queue holds: past that each new one pushed out the oldest, the
+                // frame about to be shown, and nothing reached its tick (x4 of a 120 fps source: 44 to 54 pictures a
+                // second on a 240 Hz display, and a 60 Hz one stood still for seconds)
+                let by_queue = (self.queue.capacity_hz(self.delay_ms) / source_hz.max(1.0)).floor().max(1.0) as u32;
+                let f = f.min(by_queue);
                 let (n, run) = fixed_factor(f, mid, present, pair, source_hz, self.source.unique_ms(), wall_pair);
                 (n, run, false)
             }

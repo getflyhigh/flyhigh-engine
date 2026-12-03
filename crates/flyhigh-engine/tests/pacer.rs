@@ -947,3 +947,23 @@ fn frames_given_up_at_a_reset_are_counted() {
     p.reset(25.0);
     assert_eq!((p.report().queued, p.counters().discarded), (0, 3));
 }
+
+#[test]
+fn a_factor_above_the_display_still_shows_a_frame_on_every_tick() {
+    // x4 of a 120 fps source is 480 frames a second, more waiting for their ticks than the queue holds. Each new one
+    // pushed out the oldest, the frame about to be shown: 44 to 54 presents a second on 240 Hz, and a 60 Hz display
+    // stood still for seconds. The factor steps down to what the queue holds (x2)
+    for hz in [60.0, 240.0] {
+        for lookahead in [false, true] {
+            let trace = synth(6_000.0, 120.0, 0.6, 2.0, |_| 1000.0 / hz);
+            let opts = PacerOptions { mode: RateMode::Factor(4), lookahead, ..PacerOptions::default() };
+            let r = run(&trace, &opts);
+            let presents = presents_per_second(&r, 2);
+            assert!(
+                presents.iter().all(|p| *p as f64 >= 0.9 * hz),
+                "{hz} Hz, lookahead {lookahead}: {presents:?}, {:?}",
+                r.report.counters
+            );
+        }
+    }
+}
