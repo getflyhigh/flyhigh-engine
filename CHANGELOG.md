@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-03
+
 ### Changed
 
 - Cuts and flashes are told from fast motion by movement. The classifier compared two frames cell by cell, and a thrown
