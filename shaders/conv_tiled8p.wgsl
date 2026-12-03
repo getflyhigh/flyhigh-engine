@@ -103,14 +103,17 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
             na0 = gather4(kb + ka0, px); na1 = gather4(kb + ka1, px);
             nb = vec4<f32>(Bw[((kb + kbb) * p.np) / 4u + bcol]);
         }
-        for (var kk: u32 = 0u; kk < KS; kk = kk + 1u) {
-            let a0 = As[kk * AW + tx];
-            let a1 = As[kk * AW + TX + tx];
-            let b = Bs[kk * TY + ty];
-            c00 = fma(a0, vec4<f32>(b.x), c00); c10 = fma(a1, vec4<f32>(b.x), c10);
-            c01 = fma(a0, vec4<f32>(b.y), c01); c11 = fma(a1, vec4<f32>(b.y), c11);
-            c02 = fma(a0, vec4<f32>(b.z), c02); c12 = fma(a1, vec4<f32>(b.z), c12);
-            c03 = fma(a0, vec4<f32>(b.w), c03); c13 = fma(a1, vec4<f32>(b.w), c13);
+        // a thread whose output channels are all padding stages its share but has nothing to accumulate
+        if (n0 + ty * 4u < p.n) {
+            for (var kk: u32 = 0u; kk < KS; kk = kk + 1u) {
+                let a0 = As[kk * AW + tx];
+                let a1 = As[kk * AW + TX + tx];
+                let b = Bs[kk * TY + ty];
+                c00 = fma(a0, vec4<f32>(b.x), c00); c10 = fma(a1, vec4<f32>(b.x), c10);
+                c01 = fma(a0, vec4<f32>(b.y), c01); c11 = fma(a1, vec4<f32>(b.y), c11);
+                c02 = fma(a0, vec4<f32>(b.z), c02); c12 = fma(a1, vec4<f32>(b.z), c12);
+                c03 = fma(a0, vec4<f32>(b.w), c03); c13 = fma(a1, vec4<f32>(b.w), c13);
+            }
         }
         workgroupBarrier();
         if (more) { As[e0] = na0; As[e1] = na1; Bs[lid.x] = nb; }

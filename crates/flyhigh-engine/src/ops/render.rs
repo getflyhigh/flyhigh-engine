@@ -18,15 +18,18 @@ pub struct RenderInputs<'a> {
 /// How it renders: `fsx` / `fsy` scale the flow's x / y channels (the view scale times the output / internal
 /// resolution ratio when the network ran at a smaller internal size); `cubic` = bicubic source sampling (else
 /// bilinear); `static_age` = static protection (`NetOpts::keep_static`): the age buffer and the age that protects,
-/// warp sources on protected pixels are not used.
+/// warp sources on protected pixels are not used; `age_tiles` = that plane's tile maxima (`age_tiles.wgsl`), which
+/// spare the render the age reads where nothing is protected.
 #[derive(Clone, Copy)]
 pub struct RenderOpts<'a> {
     pub fsx: f32,
     pub fsy: f32,
     pub cubic: bool,
-    /// render.wgsl's mode word: bit 0 decisive blend, bit 1 still test (`NetOpts::render_flags`)
+    /// render.wgsl's mode word as `NetOpts::render_flags` gives it (bits 0 to 2); bit 3 is set here when `age_tiles`
+    /// is given
     pub flags: u32,
     pub static_age: Option<(&'a Buffer, u32)>,
+    pub age_tiles: Option<&'a Buffer>,
 }
 
 impl Gpu {
@@ -34,7 +37,7 @@ impl Gpu {
     pub fn render(&self, a: &Tensor, b: &Tensor, ftq: &Tensor, vtq: &Tensor, rt: &Tensor, cubic: bool) -> OpOutput {
         self.render_ex(
             &RenderInputs { a, b, flow: ftq, vis: vtq, residual: rt },
-            &RenderOpts { fsx: ftq.scale, fsy: ftq.scale, cubic, flags: 0, static_age: None },
+            &RenderOpts { fsx: ftq.scale, fsy: ftq.scale, cubic, flags: 0, static_age: None, age_tiles: None },
         )
     }
     pub fn render_ex(&self, i: &RenderInputs, o: &RenderOpts) -> OpOutput {
@@ -56,7 +59,7 @@ impl Gpu {
             vs: vtq.scale,
             cubic: o.cubic as u32,
             min_age: o.static_age.map_or(0, |s| s.1),
-            decisive: o.flags,
+            decisive: o.flags | (o.age_tiles.is_some() as u32) << 3,
         };
         let ins = [&*a.buf, &*b.buf, &*ftq.buf, &*vtq.buf, &*rt.buf];
         let s = match o.static_age {
@@ -65,7 +68,7 @@ impl Gpu {
                 &ins,
                 bytemuck::bytes_of(&p),
                 &out,
-                &[age],
+                &[age, o.age_tiles.unwrap_or(&self.zero)],
                 workgroups_2d(a.w, a.h, 1),
             ),
             None => self.compute_step("render", &ins, bytemuck::bytes_of(&p), &out, workgroups_2d(a.w, a.h, 1)),

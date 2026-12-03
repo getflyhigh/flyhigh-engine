@@ -25,6 +25,9 @@ pub struct Args {
     /// static protection on
     #[arg(long = "static")]
     pub keep_static: bool,
+    /// two identical textured frames: every pixel stood still, the dearest case of static protection
+    #[arg(long)]
+    pub still: bool,
     /// also print one machine-readable JSON line (tools/baseline.py)
     #[arg(long)]
     pub json: bool,
@@ -89,21 +92,27 @@ pub fn run(cmd: Args) -> Result<()> {
         g.add_input(&gpu);
     }
     g.add_output(&gpu);
+    let base = if cmd.still { 108.0 } else { 128.0 };
     let frame = |dx: f32| -> Vec<u8> {
         let mut v = vec![0u8; (w * h * 4) as usize];
         for y in 0..h {
             for x in 0..w {
                 let o = ((y * w + x) * 4) as usize;
                 let u = (x as f32 - dx) * 0.05;
-                v[o] = (128.0 + 100.0 * u.sin()) as u8;
-                v[o + 1] = (128.0 + 90.0 * (u * 0.7 + y as f32 * 0.03).cos()) as u8;
-                v[o + 2] = (128.0 + 80.0 * (y as f32 * 0.04).sin()) as u8;
+                let n = if cmd.still {
+                    (x.wrapping_mul(2654435761).wrapping_add(y.wrapping_mul(40503)) >> 13) % 40
+                } else {
+                    0
+                } as f32;
+                v[o] = (base + 100.0 * u.sin() + n) as u8;
+                v[o + 1] = (base + 90.0 * (u * 0.7 + y as f32 * 0.03).cos() + n) as u8;
+                v[o + 2] = (base + 80.0 * (y as f32 * 0.04).sin() + n) as u8;
                 v[o + 3] = 255;
             }
         }
         v
     };
-    for (i, dx) in [0.0f32, 6.0].iter().enumerate() {
+    for (i, dx) in [0.0f32, if cmd.still { 0.0 } else { 6.0 }].iter().enumerate() {
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &g.ins[i].0,

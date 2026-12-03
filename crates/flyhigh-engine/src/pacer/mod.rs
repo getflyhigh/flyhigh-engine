@@ -636,6 +636,15 @@ impl Pacer {
         }
     }
 
+    /// After `source_frame`: whether anything will be generated from the pair that frame closed. False on a cut, a
+    /// held frame, a factor of 1 and a pair the GPU has no time for: the host then hands the frame to the Stream
+    /// with `push_idle`, which leaves the pair stage out. With `lookahead` (video mode) every pair is read: true.
+    /// A host that samples the pair cost from its own pushes keeps timing a real push now and then: without a fresh
+    /// sample an estimate that says the GPU has no time for a pair never comes down.
+    pub fn wants_pair(&self) -> bool {
+        self.opts.lookahead || self.job.is_some()
+    }
+
     /// The Stream answered that the source frame is enough for a request (a re-time that was not needed).
     pub fn skipped(&mut self, request: u64) {
         if let Some(Pending::Mid) = self.pending.remove(&request) {

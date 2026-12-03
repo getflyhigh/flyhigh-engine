@@ -87,7 +87,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
       - run: sh tools/build_web.sh
-      # the size budget: 1.02 MB today with the size-first profile; a change that crosses this is a decision
+      # the size budget: 0.88 MB today (size-first profile, no function names); a change that crosses this is a decision
       - run: test "$(stat -c%s examples/web/pkg/flyhigh_web_bg.wasm)" -lt 1300000
       - uses: actions/upload-artifact@v4
         with:

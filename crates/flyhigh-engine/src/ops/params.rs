@@ -182,7 +182,8 @@ pub struct RenderParams {
     pub cubic: u32,
     /// static protection: pixels whose age reaches this are overlays, not world (0 = off)
     pub min_age: u32,
-    /// mode word (render.wgsl): bit 0 decisive blend, bit 1 still test
+    /// mode word (render.wgsl): bit 0 decisive blend, bit 1 still test, bit 2 nearest-source regions, bit 3 the age
+    /// plane's tile map is bound
     pub decisive: u32,
 } // flow_tq / vis_tq views; per-axis flow scale (internal-resolution mode)
 #[repr(C)]
@@ -206,7 +207,9 @@ pub struct ImplicitGemmParams {
     pub ksplit: u32,
     /// fused residual add after the activation (tiled kernels, split-K off)
     pub residual: u32,
-    pub _pad0: u32,
+    /// tiled kernels: K tiles [low 16 bits, high 16 bits) that read only input channels known to be zero and are
+    /// left out; 0 = none
+    pub zskip: u32,
 } // 16 u32 = 64 B (uniform struct size)
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

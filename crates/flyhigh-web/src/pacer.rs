@@ -98,6 +98,13 @@ impl FhPacer {
         to_js(&self.pacer.source_frame(now, f))
     }
 
+    /// After `sourceFrame`: whether anything will be generated from the pair that frame closed. False: hand the
+    /// frame to the Stream with `pushIdle` (the adapters' `CostSampler.push` does).
+    #[wasm_bindgen(js_name = wantsPair)]
+    pub fn wants_pair(&self) -> bool {
+        self.pacer.wants_pair()
+    }
+
     /// The host generated (submitted) the frame of request `request` into output slot `output`.
     pub fn generated(&mut self, now: f64, request: f64, output: u32) {
         self.pacer.generated(now, request as u64, Frame::Output(output));

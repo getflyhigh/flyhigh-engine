@@ -88,8 +88,8 @@ impl fmt::Display for OptionsError {
 impl std::error::Error for OptionsError {}
 
 /// Fixed when the engine (the device) is created; the sessions and streams on it inherit them. A host that passes
-/// nothing gets the platform's best backend and adapter, the f16 kernels, the tensor-core kernels where the GPU exposes
-/// them and an autotune at the first build of every frame size. In the browser only `precision`, `tensor_cores` and
+/// nothing gets the platform's best backend and adapter, the f16 kernels, the tensor-core kernels on an NVIDIA GPU
+/// over Vulkan and an autotune at the first build of every frame size. In the browser only `precision`, `tensor_cores` and
 /// `autotune` apply: the browser picks the backend and the adapter. `from_env` adds the developer overrides (`FH_*`,
 /// docs/development.md) the CLI tools honour; library hosts pass the options explicitly.
 #[derive(Clone, Debug, Options)]
@@ -103,8 +103,9 @@ pub struct EngineOptions {
         c = "backend (0 automatic, 1 Vulkan, 2 DX12, 3 Metal, 4 OpenGL)"
     )]
     pub backend: Option<wgpu::Backends>,
-    /// Use the cooperative-matrix kernels where the GPU and driver expose them (NVIDIA on Vulkan today). Off = the
-    /// portable kernels, the same ones the browser runs, within a few percent on this network.
+    /// Use the cooperative-matrix kernels on the GPUs they are known to run on: NVIDIA over Vulkan. A GPU of another
+    /// vendor gets the portable kernels even when its driver exposes cooperative matrices. Off = the portable
+    /// kernels everywhere, the same ones the browser runs, within a few percent on this network.
     #[option(values = "on, off", c = "tensor_cores (0, 1)")]
     pub tensor_cores: bool,
     /// When a session is built, time every applicable conv kernel per layer shape and keep the fastest: a few seconds per
@@ -323,7 +324,8 @@ impl NetOpts {
         }
     }
     /// The render's mode word (render.wgsl / render_tex.wgsl): bit 0 decisive blend, bit 1 still test, bit 2
-    /// nearest-source regions (`ops::render`, the exact render only).
+    /// nearest-source regions (`ops::render`, the exact render only). Bit 3 is the render's own: the age plane's tile
+    /// map is bound.
     pub fn render_flags(&self) -> u32 {
         self.decisive as u32 | (self.still as u32) << 1 | (self.near as u32) << 2
     }

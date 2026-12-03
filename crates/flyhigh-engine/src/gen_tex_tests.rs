@@ -287,3 +287,97 @@ fn cadence_readbacks_follow_their_pair_and_reset_generation() {
         assert!(generator.stats().iter().all(|s| !s.cut), "seek and evicted intervals must discard stale cuts");
     }
 }
+
+// The fast path counts the static protection's ages from the source textures and keeps its counters packed in one
+// plane; the exact path counts from the tensors with a plane per counter. Over the same frames (a camera that pans,
+// stops and pans again under an overlay, a flat panel and a block that flickers) the two age planes must agree at
+// every pixel after every pair.
+#[test]
+#[ignore = "requires a GPU"]
+fn fast_and_exact_paths_count_the_same_ages() {
+    let e = engine();
+    let gpu = &e.gpu;
+    let picture = |i: u32| -> Vec<u8> {
+        let pan =
+            [0, 3, 6, 9, 9, 9, 9, 12, 15, 15, 18, 21, 24, 24, 24, 27, 30, 33, 36, 39, 42, 42, 45, 48][i as usize % 24];
+        let mut v = Vec::with_capacity((W * H * 4) as usize);
+        for y in 0..H {
+            for x in 0..W {
+                let u = (x + pan) as f32 * 0.19;
+                let px = if (30..110).contains(&x) && (20..70).contains(&y) {
+                    let on = (x / 3 + y / 2) % 2 == 0;
+                    [if on { 235 } else { 20 }, if on { 235 } else { 20 }, 60]
+                } else if (140..230).contains(&x) && (100..170).contains(&y) {
+                    [30, 30, 34]
+                } else if (200..216).contains(&x) && (10..26).contains(&y) {
+                    let n = (x * 31 + y * 17 + i * 7919) % 5;
+                    [(n * 50) as u8, 90, 200]
+                } else {
+                    [
+                        (128.0 + 100.0 * u.sin()) as u8,
+                        (128.0 + 90.0 * (u * 0.7 + y as f32 * 0.21).cos()) as u8,
+                        (y % 251) as u8,
+                    ]
+                };
+                v.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        }
+        v
+    };
+    for frames in [2, 3, 8] {
+        let build = |fast: bool| {
+            let mut o = TexOptions::new(W, H);
+            o.keep_static = true;
+            o.static_frames = frames;
+            o.fast_render = fast;
+            o.linear_t = fast;
+            o.repair = 2;
+            o.iw = 128;
+            o.ih = 96;
+            let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+            for _ in 0..3 {
+                g.add_input(gpu);
+            }
+            g.add_output(gpu);
+            g
+        };
+        let (mut fast, mut exact) = (build(true), build(false));
+        let mut protected = 0;
+        for i in 0..24u32 {
+            let (slot, rgba) = ((i % 3) as usize, picture(i));
+            write(gpu, &fast, slot, &rgba);
+            write(gpu, &exact, slot, &rgba);
+            // every fourth pair nothing is generated from: the counters still run
+            if i % 4 == 3 {
+                fast.push_slot_idle(gpu, slot).unwrap();
+                exact.push_slot_idle(gpu, slot).unwrap();
+            } else {
+                fast.push_slot(gpu, slot).unwrap();
+                exact.push_slot(gpu, slot).unwrap();
+            }
+            let a = gpu.readback_t(&fast.sess[0].env["fast:age"]);
+            let b = gpu.readback_t(&exact.sess[0].env["static:age"]);
+            let differ = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+            assert_eq!(differ, 0, "pair {i}, protecting age {frames}: {differ} ages differ");
+            protected = a.iter().filter(|v| **v >= (frames * frames) as f32).count();
+        }
+        assert!(protected > 500, "the overlay ends up protected ({protected} pixels, protecting age {frames})");
+        if frames != 3 {
+            continue;
+        }
+        // long enough for a counter to reach its ceiling of 255 and stay there
+        for i in 24..300u32 {
+            let (slot, rgba) = ((i % 3) as usize, picture(i));
+            write(gpu, &fast, slot, &rgba);
+            write(gpu, &exact, slot, &rgba);
+            fast.push_slot_idle(gpu, slot).unwrap();
+            exact.push_slot_idle(gpu, slot).unwrap();
+            if i % 23 == 0 || i > 290 {
+                let a = gpu.readback_t(&fast.sess[0].env["fast:age"]);
+                let b = gpu.readback_t(&exact.sess[0].env["static:age"]);
+                assert!(a == b, "pair {i}: the long run differs");
+                assert!(i < 290 || a.contains(&(255.0 * frames as f32)), "a counter at its ceiling");
+            }
+        }
+    }
+}

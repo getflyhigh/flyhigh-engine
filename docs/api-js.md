@@ -81,7 +81,8 @@ stream.pushVideo(slot, video);
 const c = await stream.classify(previousSlot, slot);                // { kind: 'motion' | 'cut' | 'hold', mean, max, black, motion }
 const flush = pacer.sourceFrame(now, { id: slot, pts_ms: metadata.mediaTime * 1000, kind: c.kind, motion: c.motion });
 // generate `flush` first (mids of the previous pair), then:
-const p = stream.push(slot, metadata.mediaTime * 1000);            // { ready, baseSlot, statsPending, startPts, endPts }
+const pts = metadata.mediaTime * 1000;
+const p = pacer.wantsPair() ? stream.push(slot, pts) : stream.pushIdle(slot, pts);   // { ready, baseSlot, statsPending, startPts, endPts }
 if (p.statsPending) await stream.stats();                           // video + cadence
 ```
 
@@ -94,6 +95,12 @@ Camera warp on a pointer-locked page: `mouse(performance.now(), e.movementX, e.m
 `warp(output, slot, out, now)` (true: present output slot `out`; false: present the frame as it is). It needs `push`
 timestamps on the same clock (`performance.now()` at arrival), not media time
 ([integration guide](integration.md#input-latency-the-camera-warp)).
+`pacer.wantsPair()` after `sourceFrame` says whether anything will be generated from the pair that frame closed. On a
+cut, a held frame, a factor of 1 or a pair the GPU has no time for it is `false`, and `pushIdle(slot, pts)` takes the
+frame without the pair stage, which is most of what a source frame costs: `generate` then returns `false` until the
+next push, and later frames come out as they would have. In video mode every pair is read and `pushIdle` is `push`.
+A host that feeds the pair cost from its own timed pushes keeps timing a real `push` now and then while `wantsPair()` is
+`false` (`CostSampler` does, one push in thirty): the Pacer uses that cost to decide whether the GPU has time for a pair.
 `pushTimed(slot, pts)` and `generateTimed(t, out)` add `cost`, a promise of GPU milliseconds for the Pacer's
 `costSample`. If timing is unavailable or all readback slots are busy, the work still runs and `cost` resolves
 to `null`. `generateTimed` also returns `timing`, a promise of `{ setupMs, frameMs, totalMs }` or `null`.
@@ -141,6 +148,6 @@ and nothing the engine should know about ([ARCHITECTURE.md](../ARCHITECTURE.md))
 | `new VideoSource(device, stream).write(slot, video)` | a `<video>` frame into an input slot: `pushVideo` where the browser takes it, an `importExternalTexture` render pass into the slot where it does not (Firefox), a 2D canvas copy where neither exists (Firefox 141 and 142, slow); `path` names the one in use: `copy`, `external`, `canvas` |
 | `new CanvasPresenter(device, canvas, stream).present(frame)` | the frame a tick names (`{ source }` or `{ output }`) onto the canvas |
 | `new TickSource(pacer, onTick).start()` | `requestAnimationFrame` as the Pacer's ticks; a tick later than 50 ms after the previous one is reported as a host stall |
-| `new CostSampler(pacer, nudge).push(stream, slot, pts)` / `.generate(stream, request, out)` | `push` and `generate` with a timed run every thirtieth call and on every probe, the GPU milliseconds fed to `costSample` |
+| `new CostSampler(pacer, nudge).push(stream, slot, pts)` / `.generate(stream, request, out)` | `push` and `generate` with a timed run every thirtieth call and on every probe, the GPU milliseconds fed to `costSample`; a pair the Pacer will not generate from (`wantsPair()` false) is pushed with `pushIdle`, except the one push in thirty the pair sample is due on. `pacer` may be a host's own object with `costSample` and `wantsPair` |
 
 `examples/web/main.js` is these pieces plus a page's own UI; a player or an extension starts from it.

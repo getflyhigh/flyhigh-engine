@@ -178,6 +178,85 @@ pub fn cascade(ops: &[Value], levels: u32, fine_iters: &[u32]) -> Option<Vec<Val
     Some(out)
 }
 
+/// What the pair stage computes from frame A alone, and where the same thing was computed from frame B.
+#[derive(Default)]
+pub(crate) struct FrameCarry {
+    /// outputs of the ops that read nothing but frame A and have a twin on frame B
+    pub skip: std::collections::HashSet<String>,
+    /// (tensor of frame A, its twin of frame B) for every such tensor that anything else reads
+    pub pairs: Vec<(String, String)>,
+}
+
+/// Frame B of one pair is frame A of the next, and the encoder runs on each frame separately with the same weights:
+/// what it makes of frame B can be taken over instead of computed again. `pair` is the pair stage, `rest` every
+/// later op that may read its tensors. Twins are found by structure (the same ops with the same attributes over the
+/// same chain down to the frame), so nothing here depends on the graph's names.
+pub(crate) fn frame_carry<'a>(pair: &[Value], rest: impl Iterator<Item = &'a Value>) -> FrameCarry {
+    use std::collections::HashSet;
+    fn all_outs(ops: &[Value], f: &mut dyn FnMut(String)) {
+        for o in ops {
+            names(o, "out").into_iter().for_each(&mut *f);
+            if let Some(b) = o["body"].as_array() {
+                all_outs(b, f);
+            }
+        }
+    }
+    fn readers(ops: &[Value], f: &mut dyn FnMut(&Value, String)) {
+        for o in ops {
+            names(o, "in").into_iter().for_each(|n| f(o, n));
+            if let Some(b) = o["body"].as_array() {
+                readers(b, f);
+            }
+        }
+    }
+    const A: u8 = 1;
+    const B: u8 = 2;
+    let mut side: HashMap<String, u8> = HashMap::from([("A".into(), A), ("B".into(), B)]);
+    let mut sig: HashMap<String, String> = HashMap::from([("A".into(), "F".into()), ("B".into(), "F".into())]);
+    for op in pair {
+        if op["op"] == "repeat" {
+            all_outs(std::slice::from_ref(op), &mut |n| {
+                side.insert(n, A | B);
+            });
+            continue;
+        }
+        let ins = names(op, "in");
+        let from =
+            if ins.is_empty() { A | B } else { ins.iter().fold(0, |m, n| m | side.get(n).copied().unwrap_or(A | B)) };
+        let mut attrs = op.clone();
+        if let Some(m) = attrs.as_object_mut() {
+            m.remove("in");
+            m.remove("out");
+        }
+        let chain: Vec<&str> = ins.iter().map(|n| sig.get(n).map_or("?", String::as_str)).collect();
+        let s = format!("{attrs}({})", chain.join(","));
+        for (i, out) in names(op, "out").into_iter().enumerate() {
+            side.insert(out.clone(), from);
+            sig.insert(out, format!("{s}#{i}"));
+        }
+    }
+    let twin_of: HashMap<&str, &str> =
+        side.iter().filter(|(_, s)| **s == B).map(|(n, _)| (sig[n].as_str(), n.as_str())).collect();
+    let twin = |n: &str| (side.get(n) == Some(&A)).then(|| twin_of.get(sig[n].as_str()).copied()).flatten();
+    let own = |op: &Value| {
+        let outs = names(op, "out");
+        op["op"] != "repeat" && !outs.is_empty() && outs.iter().all(|o| twin(o).is_some())
+    };
+    let skip: HashSet<String> = pair.iter().filter(|o| own(o)).flat_map(|o| names(o, "out")).collect();
+    let mut read_elsewhere: Vec<String> = vec!["A".into()];
+    let mut note = |op: &Value, n: String| {
+        if (n == "A" || skip.contains(&n)) && !own(op) && !read_elsewhere.contains(&n) {
+            read_elsewhere.push(n);
+        }
+    };
+    readers(pair, &mut note);
+    for op in rest {
+        readers(std::slice::from_ref(op), &mut note);
+    }
+    let pairs = read_elsewhere.into_iter().filter_map(|n| twin(&n).map(|t| (n.clone(), t.to_string()))).collect();
+    FrameCarry { skip, pairs }
+}
+
 // the first op of the t-dependent (per generated frame) stage: everything from here on is rebuilt per mid in a split plan
 pub fn mid_start(ops: &[Value]) -> usize {
     ops.iter()

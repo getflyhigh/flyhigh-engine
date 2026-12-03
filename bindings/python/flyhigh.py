@@ -155,6 +155,7 @@ def _load():
     f("fh_stream_write_mask", c_int, c_void_p, c_void_p, POINTER(c_uint8), c_size_t)
     f("fh_stream_classify", c_int, c_void_p, c_void_p, c_uint32, c_uint32, POINTER(_Classification))
     f("fh_stream_push", c_int, c_void_p, c_void_p, c_uint32, c_double, POINTER(_Push))
+    f("fh_stream_push_idle", c_int, c_void_p, c_void_p, c_uint32, c_double, POINTER(_Push))
     f("fh_stream_resolve_stats", c_int, c_void_p, c_void_p)
     f("fh_stream_real_replaced", c_int, c_void_p)
     f("fh_stream_generate", c_int, c_void_p, c_void_p, c_float, c_uint32)
@@ -174,6 +175,7 @@ def _load():
     f("fh_pacer_requests", c_int, c_void_p, POINTER(_Request), c_size_t)
     f("fh_pacer_generated", c_int, c_void_p, c_double, c_uint64, c_uint32)
     f("fh_pacer_skipped", c_int, c_void_p, c_uint64)
+    f("fh_pacer_wants_pair", c_int, c_void_p)
     f("fh_pacer_cost_sample", c_int, c_void_p, c_double, c_uint32, c_double)
     f("fh_pacer_host_stall", c_int, c_void_p, c_double, c_double)
     f("fh_pacer_mode_change", c_int, c_void_p, c_double)
@@ -493,6 +495,12 @@ class Stream:
         _check(_load().fh_stream_push(self._h, self._e._h, slot, pts_ms, byref(p)))
         return Push(p)
 
+    def push_idle(self, slot: int, pts_ms: float) -> Push:
+        """`push` for a frame nothing will be generated before (`Pacer.wants_pair()` is False): no pair stage."""
+        p = _Push()
+        _check(_load().fh_stream_push_idle(self._h, self._e._h, slot, pts_ms, byref(p)))
+        return Push(p)
+
     def resolve_stats(self) -> None:
         _check(_load().fh_stream_resolve_stats(self._h, self._e._h))
 
@@ -626,6 +634,10 @@ class Pacer:
 
     def skipped(self, request: int) -> None:
         _check(_load().fh_pacer_skipped(self._h, request))
+
+    def wants_pair(self) -> bool:
+        """After `source_frame`: whether the pair that frame closed will be generated from; False: `Stream.push_idle`."""
+        return _check(_load().fh_pacer_wants_pair(self._h)) == 1
 
     def cost_sample(self, now_ms: float, stage: str, ms: float) -> bool:
         """Feeds a measured GPU time ('pair' | 'mid' | 'present'); False when ignored inside the settle window."""

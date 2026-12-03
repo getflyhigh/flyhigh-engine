@@ -118,6 +118,8 @@ pub struct GenTex {
     generation: Rc<()>,
     hist: VecDeque<PairStats>, // per-pair statistics, oldest first; back = the "next" pair (lookahead)
     half_done: bool,           // linear_t: the t = 0.5 maps of the current pair are computed
+    encoded: Option<usize>,    // realtime: the slot whose frame the session last took as frame B
+    idle: bool,                // realtime: the last push left the pair stage out, there is nothing to generate from
 }
 
 struct PairKey {
@@ -328,6 +330,8 @@ impl GenTex {
             generation: Rc::new(()),
             hist: VecDeque::new(),
             half_done: false,
+            encoded: None,
+            idle: false,
         })
     }
     pub fn add_input(&mut self, gpu: &Gpu) -> usize {
@@ -384,6 +388,8 @@ impl GenTex {
         self.pending = None;
         self.generation = Rc::new(());
         self.hist.clear();
+        self.encoded = None;
+        self.idle = false;
     }
     pub fn stats(&self) -> [PairStats; 3] {
         self.stats
@@ -393,8 +399,11 @@ impl GenTex {
     }
 
     fn pair_steps(&self, gpu: &Gpu, pair: usize, a: usize, b: usize) -> Vec<Step> {
+        self.pair_steps_from(gpu, pair, a, b, false)
+    }
+    fn pair_steps_from(&self, gpu: &Gpu, pair: usize, a: usize, b: usize, carried: bool) -> Vec<Step> {
         let (a, b) = ((a, &self.ins[a].1), (b, &self.ins[b].1));
-        let mut steps = self.sess[pair].pair_steps_views(gpu, a, b);
+        let mut steps = self.sess[pair].pair_steps_from(gpu, a, b, carried);
         if let Some(pan) = &self.pan {
             pan.borrow_mut().search(gpu, pair, a, b, &mut steps);
         }
@@ -427,6 +436,34 @@ impl GenTex {
         self.push_slot_ex(gpu, slot, true)
     }
 
+    /// Realtime: the frame in `slot` follows the last one and nothing will be generated between the two (a cut, a
+    /// held frame, a display with no room for an in-between). The pair stage is left out; only the static
+    /// protection's counters run, so the frames of later pairs come out as they would have. `generate` writes
+    /// nothing until the next `push_slot`. Video mode reads every pair's statistics: there this is `push_slot`.
+    pub fn push_slot_idle(&mut self, gpu: &Gpu, slot: usize) -> Result<PushInfo> {
+        if self.opts.mode != TexMode::Realtime {
+            return self.push_slot(gpu, slot);
+        }
+        anyhow::ensure!(slot < self.ins.len(), "bad input slot");
+        let prev = self.slots.last().copied();
+        self.slots.push(slot);
+        if self.slots.len() > 3 {
+            self.slots.remove(0);
+        }
+        self.n_pushed += 1;
+        self.half_done = false;
+        self.encoded = None;
+        self.idle = true;
+        let Some(prev) = prev else {
+            return Ok(PushInfo::default());
+        };
+        let steps = self.sess[0].idle_steps(gpu, (prev, &self.ins[prev].1), (slot, &self.ins[slot].1));
+        if !steps.is_empty() {
+            run(gpu, &steps, false);
+        }
+        Ok(PushInfo { ready: false, base_slot: prev, real_replaced: false })
+    }
+
     fn push_slot_ex(&mut self, gpu: &Gpu, slot: usize, timed: bool) -> Result<(PushInfo, Option<TimedRun>)> {
         anyhow::ensure!(slot < self.ins.len(), "bad input slot");
         let prev = self.slots.last().copied();
@@ -436,12 +473,16 @@ impl GenTex {
         }
         self.n_pushed += 1;
         self.half_done = false;
+        self.idle = false;
         let Some(prev) = prev else {
             return Ok((PushInfo::default(), None));
         };
         match self.opts.mode {
             TexMode::Realtime => {
-                let steps = self.pair_steps(gpu, 0, prev, slot);
+                // a slot pushed twice in a row was rewritten in between: what was made of it is of the old frame
+                let carried = self.encoded == Some(prev) && prev != slot;
+                let steps = self.pair_steps_from(gpu, 0, prev, slot, carried);
+                self.encoded = Some(slot);
                 let run = run(gpu, &steps, timed);
                 Ok((PushInfo { ready: true, base_slot: prev, real_replaced: false }, run))
             }
@@ -578,7 +619,7 @@ impl GenTex {
         let view = &self.outs[out].1;
         match self.opts.mode {
             TexMode::Realtime => {
-                if t <= 0.0 {
+                if t <= 0.0 || self.idle {
                     return Ok((false, None));
                 }
                 anyhow::ensure!(self.slots.len() >= 2, "realtime mode: push two frames first");

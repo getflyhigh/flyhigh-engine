@@ -76,7 +76,7 @@ impl Gpu {
         (Tensor { buf: out, c, h, w, c0: 0, scale: 1.0 }, steps)
     }
     pub fn zeros(&self, c: u32, h: u32, w: u32) -> OpOutput {
-        (Tensor { buf: self.buf(&vec![0f32; (c * h * w) as usize]), c, h, w, c0: 0, scale: 1.0 }, vec![])
+        (Tensor { buf: self.zeroed((c * h * w) as usize), c, h, w, c0: 0, scale: 1.0 }, vec![])
     }
 }
 

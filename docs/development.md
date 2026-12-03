@@ -51,12 +51,14 @@ Read only by the CLI tools and the kernel builders; library hosts set options th
 | `FH_DXC_PATH=<dir>` | `EngineOptions::dxc_path`: where `dxcompiler.dll` and `dxil.dll` are (DX12; default beside the binary, `sh tools/fetch_dxc.sh` puts them in `target/release`) |
 | `WGPU_DX12_COMPILER=Fxc\|Dxc` | wgpu's own override of the DX12 shader compiler; wins over the option |
 | `FH_NO_COOP=1` | `EngineOptions::tensor_cores = false` (the browser's kernels on native) |
+| `FH_COOP_ANY=1` | the cooperative-matrix kernels on a GPU of any vendor whose driver exposes 16 x 16 tiles, not only NVIDIA, where they are known to run. To try them on such a GPU: a driver may lose the device in them |
 | `FH_NO_AUTOTUNE=1` | `EngineOptions::autotune = false` |
 | `FH_GMHS=0\|1\|2` | repair level of `frames` / `bench` sessions (default 1) |
 | `FH_CUBIC=0\|1` | render sampler of CLI sessions (default: the manifest's) |
 | `FH_TUNE_VERBOSE=1` | print every autotune decision |
 | `FH_TRY_ALL=1` | also time the kernels that never won on the RTX 5090 (direct64, tiledm32, tiled8p) |
 | `FH_NO_DIRECT=1`, `FH_DIRECT16=1`, `FH_NAIVE=1`, `FH_KSPLIT=<n>` | force kernel choices (A/B experiments) |
+| `FH_NO_ZSKIP=1`, `FH_NO_CARRY=1` | tiled convs run every K tile, also over constant-zero input channels; frame B's encoder features are never taken over as frame A (A/B of the two) |
 | `FH_NO_ARENA=1` | no buffer reuse inside a plan (memory comparison) |
 | `FH_ARENA_TRACE=1` | every arena decision while a plan is built (allocation, reuse, release and why not) on stderr |
 | `FH_ALL_OUTPUTS=1` | also compute the oracle-only graph outputs |

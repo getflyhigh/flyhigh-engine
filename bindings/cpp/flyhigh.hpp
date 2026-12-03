@@ -200,6 +200,12 @@ public:
         detail::check(fh_stream_push(h_.get(), e_, slot, pts, &p), "fh_stream_push");
         return p;
     }
+    /// `push` for a frame nothing will be generated before (`Pacer::wantsPair()` is false): the pair stage is left out.
+    FhPush pushIdle(uint32_t slot, double pts) {
+        FhPush p{};
+        detail::check(fh_stream_push_idle(h_.get(), e_, slot, pts, &p), "fh_stream_push_idle");
+        return p;
+    }
     void resolveStats() { detail::check(fh_stream_resolve_stats(h_.get(), e_), "fh_stream_resolve_stats"); }
     bool realReplaced() const { return detail::check(fh_stream_real_replaced(h_.get()), "fh_stream_real_replaced") != 0; }
     /// true when the output slot holds the frame; false when the source frame is enough (t 0 with no re-timing, or a held frame in video mode).
@@ -283,6 +289,8 @@ public:
         detail::check(fh_pacer_generated(h_.get(), now, request, output), "fh_pacer_generated");
     }
     void skipped(uint64_t request) { detail::check(fh_pacer_skipped(h_.get(), request), "fh_pacer_skipped"); }
+    /// After `sourceFrame`: whether the pair that frame closed will be generated from; false: `Stream::pushIdle`.
+    bool wantsPair() const { return detail::check(fh_pacer_wants_pair(h_.get()), "fh_pacer_wants_pair") == 1; }
     /// stage 0 pair, 1 mid, 2 present; false when ignored inside the settle window.
     bool costSample(double now, uint32_t stage, double ms) {
         return detail::check(fh_pacer_cost_sample(h_.get(), now, stage, ms), "fh_pacer_cost_sample") == 1;

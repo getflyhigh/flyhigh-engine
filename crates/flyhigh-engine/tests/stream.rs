@@ -479,3 +479,79 @@ fn video_mode_has_one_frame_of_lookahead_and_cadence_statistics() {
     assert_eq!(s.generate(&e.gpu, 0.5, 0).unwrap(), Generated::Written);
     assert!(s.report().cadence);
 }
+
+// A pair the host generates nothing from is pushed idle and its pair stage is left out. The frames of the pairs around
+// it must come out to the byte as they do when every pair runs: what an idle pair still has to do is keep the static
+// protection counting, here over an overlay that stands still on a panning picture.
+#[test]
+#[ignore]
+fn frames_do_not_depend_on_the_pairs_left_out() {
+    let Some(e) = engine() else { return };
+    let picture = |i: u32| -> Vec<u8> {
+        let mut v = vec![0u8; (W * H * 4) as usize];
+        for y in 0..H {
+            for x in 0..W {
+                let o = ((y * W + x) * 4) as usize;
+                let u = (x as f32 - i as f32 * 3.0) * 0.11;
+                let overlay = (40..120).contains(&x) && (20..60).contains(&y);
+                let (r, g, b) = if overlay {
+                    let on = (x / 3 + y / 2) % 2 == 0;
+                    (if on { 235 } else { 20 }, if on { 235 } else { 20 }, 60)
+                } else {
+                    (
+                        (128.0 + 100.0 * u.sin()) as u8,
+                        (128.0 + 90.0 * (u * 0.7 + y as f32 * 0.09).cos()) as u8,
+                        (128.0 + 80.0 * (y as f32 * 0.13).sin()) as u8,
+                    )
+                };
+                v[o..o + 4].copy_from_slice(&[r, g, b, 255]);
+            }
+        }
+        v
+    };
+    let left_out = |i: u32| matches!(i, 2 | 3 | 6 | 7 | 8 | 12);
+    for (fast, small) in [(true, true), (false, true), (false, false)] {
+        let mut opts = TexOptions::new(W, H);
+        opts.keep_static = true;
+        opts.static_frames = 3;
+        opts.fast_render = fast;
+        opts.linear_t = fast;
+        if small {
+            opts.iw = 128;
+            opts.ih = 96;
+        }
+        let frames = |idle: bool| -> (Vec<Vec<u8>>, u64) {
+            let mut s = Stream::new(&e.gpu, &e.blob, &e.ops, opts.clone(), &StreamOptions::default(), None).unwrap();
+            let mut out = Vec::new();
+            for i in 0..16u32 {
+                let slot = (i % 3) as usize;
+                write(&e, &s, slot, &picture(i));
+                let pts = i as f64 * 16.7;
+                if idle && left_out(i) {
+                    assert!(s.push_idle(&e.gpu, slot, pts).unwrap().interval.is_none());
+                    assert_eq!(s.generate(&e.gpu, 0.5, 0).unwrap(), Generated::SourceIsEnough);
+                    continue;
+                }
+                let pushed = s.push(&e.gpu, slot, pts).unwrap();
+                if i > 0 {
+                    // also right after an idle push: the frame it took is where this interval starts
+                    let interval = pushed.interval.expect("the second frame on closes an interval");
+                    assert_eq!((interval.base, interval.start_pts), (((i - 1) % 3) as usize, (i - 1) as f64 * 16.7));
+                }
+                if i > 0 && !left_out(i) {
+                    assert_eq!(s.generate(&e.gpu, 0.5, 0).unwrap(), Generated::Written);
+                    out.push(read_output(&e, &s, 0));
+                }
+            }
+            assert_eq!(s.counters().pushes, 16);
+            (out, s.counters().pairs_idle)
+        };
+        let (every, none_idle) = frames(false);
+        let (around, idle) = frames(true);
+        assert_eq!((none_idle, idle), (0, 6));
+        assert_eq!(every.len(), around.len());
+        for (i, (a, b)) in every.iter().zip(&around).enumerate() {
+            assert!(a == b, "generated frame {i} differs (fast={fast}, small={small})");
+        }
+    }
+}

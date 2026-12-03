@@ -8,7 +8,7 @@ use flyhigh_engine::{
 use std::ffi::{c_char, CStr};
 
 /// Options for `fh_engine_create`; start from `fh_engine_options_default()`. `backend` 0 = automatic, 1 Vulkan,
-/// 2 DX12, 3 Metal, 4 OpenGL; `tensor_cores` 1 = cooperative-matrix kernels where available; `autotune` 1 = time
+/// 2 DX12, 3 Metal, 4 OpenGL; `tensor_cores` 1 = cooperative-matrix kernels on NVIDIA over Vulkan; `autotune` 1 = time
 /// the conv kernels per shape when a session is built; `adapter` NULL = the high-performance GPU, else a selector as
 /// `EngineOptions::adapter` ("#1", "10de:2803", "4060", "low-power"); `precision` 0 automatic, 1 f16, 2 f32;
 /// `tune_cache` NULL or a directory where the autotune results persist; `compact_memory` 1 = small allocator blocks;

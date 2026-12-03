@@ -25,15 +25,28 @@ pub struct ConvArgs<'a> {
 /// (256 thr, 4x4), 1 = tconv8 128x64 (256 thr, 8x4), 2 = tconv88 128x64 (128 thr, 8x8), 3 = tconvm32 32x64 (128 thr,
 /// 4x4), 4 = tconv8p (tconv8 with register prefetch). `ks`: split-K count, 0 = heuristic (fill >= 512 workgroups,
 /// <= 8 splits). `tn_small` (cout <= 32): N tile 32 / 16 / 8 (B is padded to 32 columns so any of them may read it).
+/// `zero`: input channels `[a, b)` that hold zeros on every run (a concat of constant zero tensors); the K tiles
+/// wholly inside them are left out, which changes no bit of the output. `(0, 0)` = none.
 #[derive(Clone, Copy)]
 pub struct TiledOpts {
     pub variant: u8,
     pub ks: u32,
     pub tn_small: u32,
+    pub zero: (u32, u32),
 }
 impl Default for TiledOpts {
     fn default() -> Self {
-        TiledOpts { variant: 0, ks: 0, tn_small: 32 }
+        TiledOpts { variant: 0, ks: 0, tn_small: 32, zero: (0, 0) }
+    }
+}
+
+// the K tiles (16 columns, K = ci * 9 + tap) that lie wholly inside the zero channels, packed for the kernel
+fn zero_tiles(zero: (u32, u32)) -> u32 {
+    let (a, b) = ((zero.0 * 9).div_ceil(16), zero.1 * 9 / 16);
+    if b > a && b < 1 << 16 {
+        a | b << 16
+    } else {
+        0
     }
 }
 
@@ -77,6 +90,17 @@ impl Gpu {
         (self.buf(&b), kp, np)
     }
     fn gemm_params(&self, c: &ConvArgs, hout: u32, wout: u32, ksplit: u32, residual: u32) -> ImplicitGemmParams {
+        self.gemm_params_z(c, (hout, wout), ksplit, residual, 0)
+    }
+    fn gemm_params_z(
+        &self,
+        c: &ConvArgs,
+        out: (u32, u32),
+        ksplit: u32,
+        residual: u32,
+        zskip: u32,
+    ) -> ImplicitGemmParams {
+        let (hout, wout) = out;
         ImplicitGemmParams {
             cin: c.cin,
             h: c.x.h,
@@ -93,7 +117,7 @@ impl Gpu {
             cinp: c.cinp,
             ksplit,
             residual,
-            _pad0: 0,
+            zskip,
         }
     }
     /// Cooperative-matrix implicit GEMM (`fused` / `fused2`): A gathered from the input per 16-pixel tile.
@@ -168,7 +192,11 @@ impl Gpu {
         while ksplit > 1 && (ksplit * cout * m) as u64 * 4 > 32 << 20 {
             ksplit -= 1;
         }
-        let ip = self.gemm_params(c, hout, wout, ksplit, if ksplit <= 1 { res_on } else { 0 });
+        // tconv8p stages one tile ahead and reads none of this; FH_NO_ZSKIP=1 runs every tile (A/B)
+        let all = (opts.variant == 4 && cout > 32) || std::env::var_os("FH_NO_ZSKIP").is_some();
+        let zskip = if all { 0 } else { zero_tiles(opts.zero) };
+        debug_assert!(opts.zero.1 <= c.cin);
+        let ip = self.gemm_params_z(c, (hout, wout), ksplit, if ksplit <= 1 { res_on } else { 0 }, zskip);
         let ins = [&*c.x.buf, c.weights, c.bias, c.slope];
         if ksplit <= 1 {
             let s = self.compute_step_ex(ker, &ins, bytemuck::bytes_of(&ip), &out, &[&self.zero, resb], (gx, gy, 1));

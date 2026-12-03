@@ -133,6 +133,9 @@ look like.
   motion-adaptive ceiling uses.
 - **Order with the Pacer.** Classify the new frame against the previous one, then `pacer.source_frame` with the kind,
   generate the requests it returns, then `push`: the pair must not change before the previous interval's mids are out.
+  When `pacer.wants_pair()` is false after `source_frame` (a cut, a held frame, a factor of 1, no GPU time for the
+  pair), `push_idle` takes the frame without the pair stage: only the static protection's counters run, `generate`
+  writes nothing until the next push, and later frames come out as they would have. In video mode it is `push`.
 - **Held frames are reported, never dropped silently**: the Pacer shows the frame and generates nothing for the
   interval, and the report counts it.
 - **Costs.** `push_timed` and `generate_timed` run the real pair and mid under timestamp queries: no second pass, the
@@ -159,7 +162,7 @@ Per display tick: `tick(now)`; present `tick.present` (or nothing); for every re
 phase `t` of the pair through the Stream and call `generated(now, id, output)`, or `skipped(id)` when the Stream
 answers that the source frame is enough. Per source frame, once its kind is known: `source_frame(now, frame)`,
 generate the requests it returns (mids of the previous pair that must go out before the pair changes), then push the
-frame. Costs come from the Stream's measurements through `cost_sample`; `host_stall` reports a loop that stood still,
+frame (`push_idle` when `wants_pair()` says nothing will be generated from the new pair). Costs come from the Stream's measurements through `cost_sample`; `host_stall` reports a loop that stood still,
 `mode_change` a fullscreen change or a resize, `reset` a seek. The reference web host (`examples/web/main.js`) is the
 executable version of this paragraph.
 
@@ -268,7 +271,7 @@ Web (`crates/flyhigh-web/js/adapters.js`, shipped next to the wasm module):
 | `TickSource` | `requestAnimationFrame` as `pacer.tick(now)`; a tick later than 50 ms after the previous one is a host stall |
 | `warmUp` | the session's or stream's kernels compiled and awaited through `onSubmittedWorkDone` before playback |
 | `ReadbackNudge` | while a readback is pending in Firefox, `queue.submit([])` every millisecond so its promise resolves in 5 ms instead of 70 to 100 |
-| `CostSampler` | `push` and `generate` with a timed run every thirtieth call and on every probe, the GPU milliseconds fed to `costSample` |
+| `CostSampler` | `push` and `generate` with a timed run every thirtieth call and on every probe, the GPU milliseconds fed to `costSample`; pairs nothing is generated from are pushed idle, except the one push in thirty the pair sample is due on |
 | `pacerDefaults()` | the host quirks below as Pacer options for this browser |
 
 The reference web host (`examples/web/`) is these pieces plus a page's own UI over `FhStream` and `FhPacer`; it is

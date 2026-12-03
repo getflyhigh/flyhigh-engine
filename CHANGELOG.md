@@ -5,6 +5,61 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
+### Added
+
+- A pair nothing is generated from is pushed without its pair stage. After `source_frame` the Pacer's `wants_pair`
+  says whether the pair that frame closed will be generated from. On a cut, a held frame, a factor of 1 and a pair
+  the GPU has no time for it is false, and the host hands the frame to the Stream with `push_idle` instead of
+  `push`: only the static protection's counters run, `generate` writes nothing until the next push, and later frames
+  come out to the byte as they would have. In video mode every pair is read, and `push_idle` is `push`. In C
+  `fh_pacer_wants_pair` and `fh_stream_push_idle`, in C++ and JavaScript `wantsPair` and `pushIdle`, in Python
+  `wants_pair` and `push_idle`; the browser adapters' `CostSampler.push` does it on its own. On an RTX 4060 Ti at
+  1080p such a push takes 0.08 ms of GPU time where a pair takes 1.28, and none without static protection. The
+  Stream counts these pushes in `pairs_idle`.
+
+### Changed
+
+- Less GPU time for the same frames. Every generated frame is byte for byte the one 0.6.0 writes: 118
+  configurations natively against frames recorded from 0.6.0, 29 in Chromium and in Firefox against the 0.6.0
+  module. Milliseconds per source frame with all its generated frames, RTX 4060 Ti, static protection on:
+
+  | | 0.6.0 | 0.7.0 |
+  |---|---|---|
+  | realtime, `fast_render`, 720p x4 | 2.54 | 1.93 |
+  | realtime, `fast_render`, 720p x8 | 3.16 | 2.43 |
+  | realtime, `fast_render`, 1080p x4 | 3.28 | 2.32 |
+  | realtime, `fast_render`, 1080p x8 | 4.72 | 3.33 |
+  | realtime, `fast_render`, repair 2, 1080p x8 | 5.07 | 4.00 |
+  | video with `cadence`, repair 2, 1080p x4, a pan | 7.35 | 6.33 |
+  | video with `cadence`, repair 2, 1080p x8, drawn on twos | 20.79 | 18.31 |
+
+  `flyhigh-dev texbench --fast --linear --static` on the same card: the pair stage takes 1.27 ms instead of 1.87 at
+  1080p and 2.17 instead of 4.11 at 4K, a generated frame 0.22 instead of 0.29 and 1.02 instead of 1.28, and the
+  session's tensors 78 MB instead of 98. Where it comes from: static protection reads a pixel's surroundings only
+  where the pixel stood still, the renders skip those reads through a map of 8 x 8 tiles (a new kernel,
+  `age_tiles`), and on the fast path its two counters share one plane; on the realtime fast path what the encoder
+  made of frame B is taken over as frame A of the next pair; the tiled convolutions leave out the parts that read
+  input channels known to be zero or write padding channels; the still test stops at the first row that rules it
+  out.
+- A host that precompiles kernels from its own list adds `age_tiles` to it, or the kernel is compiled when the first
+  stream with static protection opens.
+- The Stream's `pairs` counts the pairs whose pair stage ran; those pushed with `push_idle` are in `pairs_idle`.
+- `CostSampler.push` is called after `pacer.sourceFrame` for the same frame. A host that passes `CostSampler` its
+  own object in place of the Pacer adds `wantsPair` to it, or every pair runs as before.
+- The browser module is built without its function names, a third of the file: 0.88 MB, 1.30 with them.
+  `FH_WASM_NAMES=1` with `tools/build_web.sh` keeps them, for a panic stack that reads as Rust.
+
+### Fixed
+
+- A report of a lost device on a Radeon RX 9070 XT over Vulkan (#16): `flyhigh-dev texbench` ended with "Parent
+  device is lost". The card's driver exposes the 16 x 16 cooperative-matrix tiles the tensor-core kernels are
+  written for, so the engine chose those kernels, which have only ever run on NVIDIA. `tensor_cores` now chooses
+  them on NVIDIA alone; a GPU of another vendor gets the portable kernels, with which the same report has 18 runs
+  of 18 complete on that card. Not reproduced here, there is no such GPU to try. `FH_COOP_ANY=1` in the environment
+  brings the old choice back, for trying the kernels on such a GPU.
+
 ## [0.6.0] - 2026-11-29
 
 ### Changed

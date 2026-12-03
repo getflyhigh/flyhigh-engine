@@ -352,6 +352,21 @@ pub unsafe extern "C" fn fh_pacer_generated(p: *mut FhPacer, now: f64, request: 
     })
 }
 
+/// After `fh_pacer_source_frame`: 1 when the pair that frame closed will be generated from, 0 when not (a cut, a held
+/// frame, a factor of 1: push the frame with `fh_stream_push_idle`), -1 on error.
+/// # Safety
+/// `p` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn fh_pacer_wants_pair(p: *const FhPacer) -> i32 {
+    guard(-1, || {
+        if p.is_null() {
+            set_err("null argument");
+            return -1;
+        }
+        unsafe { &*p }.pacer.wants_pair() as i32
+    })
+}
+
 /// The Stream answered that the source frame is enough for a request.
 /// # Safety
 /// `p` is a live handle.

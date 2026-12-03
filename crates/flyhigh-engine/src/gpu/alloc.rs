@@ -68,6 +68,17 @@ impl Gpu {
         });
         Rc::new(self.memory.buffer(Kind::InitializedBuffers, raw))
     }
+    /// A constant buffer of `n` zero elements. A new buffer is zero by the WebGPU rules, so nothing is filled,
+    /// converted or uploaded; the size is the one `buf` gives, so plans list the same bindings.
+    pub fn zeroed(&self, n: usize) -> Rc<Buffer> {
+        let raw = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fh_const"),
+            size: (((n * self.esize()) as u64 + 3) & !3).max(4),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Rc::new(self.memory.buffer(Kind::InitializedBuffers, raw))
+    }
     /// Bytes of tensor buffers still alive (the engine's own video memory, without textures).
     pub fn live_bytes(&self) -> u64 {
         let report = self.memory.report();
@@ -110,11 +121,12 @@ impl Gpu {
         }
     }
     pub fn alloc_raw(&self, size: u64) -> Rc<Buffer> {
-        if let Some(free) = self.arena.borrow_mut().as_mut() {
+        if let Some(free) = self.arena.borrow_mut().as_mut().filter(|_| self.fresh_bytes.get() != Some(size)) {
             // smallest released buffer that fits (exact size first); kernels address `n` elements, not the buffer size
             if let Some(i) = free.iter().position(|b| b.size() == size).or_else(|| {
                 free.iter().enumerate().filter(|(_, b)| b.size() >= size).min_by_key(|(_, b)| b.size()).map(|(i, _)| i)
             }) {
+                self.reused.borrow_mut().insert(Rc::as_ptr(&free[i]) as usize);
                 if arena_trace() {
                     eprintln!(
                         "arena: alloc {size} <- reuse {} (free: {:?})",

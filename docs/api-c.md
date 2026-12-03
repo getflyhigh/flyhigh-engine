@@ -140,8 +140,14 @@ for (int i = 0; i < n; i++) {
 // per source frame, once its kind (motion / cut / hold) is known:
 FhSourceFrame f = { slot, pts_ms, kind, 1, motion, 0 };
 n = fh_pacer_source_frame(pacer, now_ms, &f);           // requests of the previous pair: generate them first
-fh_pacer_requests(pacer, req, 64); /* generate, report */ fh_stream_push(st, engine, slot, pts_ms, &p);
+fh_pacer_requests(pacer, req, 64); /* generate, report */
+if (fh_pacer_wants_pair(pacer)) fh_stream_push(st, engine, slot, pts_ms, &p);
+else fh_stream_push_idle(st, engine, slot, pts_ms, &p);  // a cut, a held frame, a factor of 1: no pair stage
 ```
+
+The Pacer decides with the pair cost whether the GPU has time for a pair. A host that feeds
+`fh_pacer_cost_sample` from its own measurements of `fh_stream_push` keeps measuring a real push now and then while
+`fh_pacer_wants_pair` returns 0; a host that feeds none runs on `pair_cost_seed_ms` and `mid_cost_seed_ms`.
 
 `fh_pacer_cost_sample` feeds measured GPU times (stage 0 pair, 1 mid, 2 present; 1 taken, 0 ignored inside the settle
 window), `fh_pacer_mode_change` opens the settle window after a fullscreen change, `fh_pacer_reset` forgets the

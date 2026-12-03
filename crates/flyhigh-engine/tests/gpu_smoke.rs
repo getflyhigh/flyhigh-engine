@@ -324,3 +324,102 @@ fn fast_render_matches_the_exact_render() {
         assert!(mae(&lin[i], &truth) < mae(&exact[i], &truth) + 1.0, "linear t stays close on linear motion");
     }
 }
+
+// Frame B of a pair is frame A of the next, and a generator takes over what its encoder made of that frame instead
+// of running it again. A generator that has seen one pair only cannot have taken anything over: frame for frame the
+// two must agree to the byte (static protection off: its state is the one thing a fresh generator lacks).
+#[test]
+#[ignore]
+fn frames_do_not_depend_on_what_was_carried_over() {
+    let Some(e) = engine() else { return };
+    let (w, h) = (1280u32, 720u32);
+    let frame = |i: u32| -> Vec<u8> {
+        let mut v = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let u = (x as f32 - i as f32 * 9.0) * 0.05;
+                let o = ((y * w + x) * 4) as usize;
+                v[o] = (128.0 + 100.0 * u.sin()) as u8;
+                v[o + 1] = (128.0 + 90.0 * (u * 0.7 + y as f32 * 0.03).cos()) as u8;
+                v[o + 2] = if (x / 7 + y / 5 + i).is_multiple_of(9) { 230 } else { 40 };
+                v[o + 3] = 255;
+            }
+        }
+        v
+    };
+    let options = || {
+        let mut o = Options::new(w, h);
+        o.keep_static = false;
+        o.fast_render = true;
+        o.linear_t = true;
+        o
+    };
+    let generated = |out: Vec<flyhigh_engine::api::OutFrame>| -> Vec<Vec<u8>> {
+        out.into_iter().filter(|f| !f.real).map(|f| f.rgba).collect()
+    };
+    let mut running = Generator::new(&e, options()).unwrap();
+    running.push(&e, &frame(0), 3).unwrap();
+    for i in 1..6 {
+        let carried = generated(running.push(&e, &frame(i), 3).unwrap());
+        let mut fresh = Generator::new(&e, options()).unwrap();
+        fresh.push(&e, &frame(i - 1), 3).unwrap();
+        let recomputed = generated(fresh.push(&e, &frame(i), 3).unwrap());
+        assert_eq!(carried.len(), 2);
+        assert!(carried == recomputed, "pair {i}: the frames differ");
+    }
+}
+
+// A tiled conv leaves out the K tiles that lie wholly inside input channels known to be zero. Every tile shape, with
+// split-K and without, with a residual and without, gives the values it gives when it runs every tile.
+#[test]
+#[ignore]
+fn zero_input_channels_leave_a_tiled_conv_unchanged() {
+    use flyhigh_engine::{ConvArgs, Tensor, TiledOpts};
+    let Some(e) = engine() else { return };
+    let gpu = &e.gpu;
+    let noise = |n: u32, k: u32| -> Vec<f32> {
+        (0..n).map(|i| ((i.wrapping_mul(k) >> 7) % 1000) as f32 / 1000.0 - 0.5).collect()
+    };
+    let mut runs = 0;
+    for (cin, cout, h, w, zero) in [
+        (155u32, 48u32, 24u32, 40u32, (82u32, 130u32)),
+        (279, 96, 12, 20, (150, 230)),
+        (40, 24, 24, 40, (5, 31)),
+        (64, 12, 20, 36, (0, 40)),
+    ] {
+        let mut xin = noise(cin * h * w, 7919);
+        xin[(zero.0 * h * w) as usize..(zero.1 * h * w) as usize].fill(0.0);
+        let x = Tensor { buf: gpu.buf(&xin), c: cin, h, w, c0: 0, scale: 1.0 };
+        let (bb, kp, np) =
+            gpu.buildb(&noise(cout * cin * 9, 104729).iter().map(|v| v * 0.1).collect::<Vec<_>>(), cin, cout);
+        let (bias, slope) = (gpu.buf(&noise(cout, 31)), gpu.buf(&vec![0.2f32; cout as usize]));
+        let res = Tensor { buf: gpu.buf(&noise(cout * h * w, 613)), c: cout, h, w, c0: 0, scale: 1.0 };
+        let args = ConvArgs { x: &x, weights: &bb, bias: &bias, slope: &slope, cin, cout, kp, np, cinp: 0, stride: 1 };
+        let shapes: &[(u8, u32)] =
+            if cout > 32 { &[(0, 32), (1, 32), (2, 32), (3, 32)] } else { &[(0, 32), (0, 16), (0, 8)] };
+        for &(variant, tn_small) in shapes {
+            if tn_small == 8 && cout > 16 {
+                continue;
+            }
+            for ks in [0, 1, 2, 4] {
+                for with_res in [false, true] {
+                    let run = |zero: (u32, u32)| {
+                        let opts = TiledOpts { variant, ks, tn_small, zero };
+                        let (out, steps) = gpu.conv_tiled_with(&args, opts, with_res.then_some(&res));
+                        gpu.replay(&steps);
+                        gpu.wait();
+                        gpu.readback(&out.buf, out.n())
+                    };
+                    let (skipped, full) = (run(zero), run((0, 0)));
+                    assert!(full.iter().any(|v| *v != 0.0));
+                    assert!(
+                        skipped.iter().zip(&full).all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "{cin}->{cout} variant {variant} tile {tn_small} split {ks} residual {with_res}"
+                    );
+                    runs += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(runs, 104);
+}

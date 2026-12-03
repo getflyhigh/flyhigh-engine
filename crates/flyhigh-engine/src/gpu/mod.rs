@@ -42,6 +42,10 @@ pub struct Gpu {
     // buffers that came from `alloc` (the only ones `release` takes), by address; the Weak keeps the Rc allocation
     // reserved, so a dropped buffer's address cannot be reused by a buffer that never came from the arena
     pub arena_ids: std::cell::RefCell<HashMap<usize, std::rc::Weak<Buffer>>>,
+    /// while set, a tensor of this many bytes gets a buffer no step has written (see `net::build::FreshOutput`)
+    pub(crate) fresh_bytes: std::cell::Cell<Option<u64>>,
+    /// addresses of the buffers the arena handed out a second time during this build
+    pub(crate) reused: std::cell::RefCell<std::collections::HashSet<usize>>,
     pub scratch: std::cell::RefCell<Vec<Rc<Buffer>>>, // per-op kernel scratch awaiting `release_scratch`
     pub alloc_bytes: std::cell::Cell<u64>,            // bytes of tensor buffers actually created
     // Frame encoding knobs (experiments on a shared GPU): 0 = one compute pass / one submit per plan (the default);

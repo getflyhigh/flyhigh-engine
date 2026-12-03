@@ -99,7 +99,13 @@ for r in tick.generate {                                       // mids wanted fo
 }
 // per source frame, once its kind is known: the requests it returns go out before the pair changes
 let flush = pacer.source_frame(now, SourceFrame { id: slot, pts_ms, kind, motion, skipped: 0 });
+// generate `flush`, then push the frame: without the pair stage where nothing will be generated from the new pair
+// (a cut, a held frame, a factor of 1)
+if pacer.wants_pair() { stream.push(engine.gpu(), slot, pts_ms)?; } else { stream.push_idle(engine.gpu(), slot, pts_ms)?; }
 ```
+
+A host that takes the pair cost from its own timed pushes keeps timing a real `push` now and then while `wants_pair()`
+is false: the Pacer uses that cost to decide whether the GPU has time for a pair.
 
 `pacer.cost_sample(now, Stage::Mid, ms)` feeds measured GPU times, `mode_change` opens the settle window after a
 fullscreen change, `reset` forgets the history on a seek, `report()` says what was decided, measured and dropped and

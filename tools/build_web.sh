@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Build the browser module into examples/web/pkg (not in git): the wasm32 crate with the size-first `wasm` profile (opt-level z,
-# fat LTO: 1.02 MB), then wasm-bindgen with the CLI version that matches Cargo.lock (0.2.129), and the browser adapters
+# fat LTO), then wasm-bindgen with the CLI version that matches Cargo.lock (0.2.129), and the browser adapters
 # (crates/flyhigh-web/js/adapters.js) copied next to the module. Run from
 # the repository root; the demo pages in web/ and the baseline recorder use it.
 set -e
@@ -15,6 +15,10 @@ fi
 sep=$(printf '\037')
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$cargo_home=cargo$sep--remap-path-prefix=$root=flyhigh"
 cargo build -p flyhigh-web --profile wasm --target wasm32-unknown-unknown
-wasm-bindgen --target web --out-dir examples/web/pkg target/wasm32-unknown-unknown/wasm/flyhigh_web.wasm
+# the function names are a third of the file and nothing runs on them; FH_WASM_NAMES=1 keeps them, for a panic stack
+# that reads as Rust
+strip="--remove-name-section --remove-producers-section"
+if [ -n "$FH_WASM_NAMES" ]; then strip=""; fi
+wasm-bindgen --target web $strip --out-dir examples/web/pkg target/wasm32-unknown-unknown/wasm/flyhigh_web.wasm
 cp crates/flyhigh-web/js/adapters.js examples/web/pkg/
 ls -l examples/web/pkg/flyhigh_web_bg.wasm

@@ -1,7 +1,7 @@
 //! `SessionExt`: the texture path with input / output slots, a pair plan, a mid plan and the fast render.
 
 use crate::gpu::memory::{Buffer, Charge};
-use crate::net::build::{build_network_with, PlanResources};
+use crate::net::build::{build_network_with, CarriedPair, PlanResources};
 use crate::ops::step::meta;
 use crate::{
     clone_step, set_t, workgroups_2d, Binding, Blob, Gpu, NetOpts, PhaseDep, StaticParams, Step, Tensor, TuneTable,
@@ -38,6 +38,8 @@ pub struct SessionExt {
     fast: Option<(wgpu::Sampler, f32, f32)>,                    // fast render: sampler, flow scale x / y
     fast_steps: std::cell::RefCell<FastRenderCache>,            // (slot A, slot B, out) -> render_tex
     age_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>, // fast render + static: (slot A, slot B) -> age pass
+    carry: Option<CarriedPair>,                                 // the pair plan for a frame A that was the last frame B
+    tile_step: std::cell::RefCell<Option<Step>>,                // fast render + static: the age plane's tile maxima
 }
 // the cached render_tex step of a (slot A, slot B, out) triple with its uniform buffer and the parameters it holds
 type FastRenderCache = HashMap<(usize, usize, usize), (Step, Buffer, RenderTexParams)>;
@@ -62,7 +64,7 @@ struct RenderTexParams {
     sr: f32,
     cubic: u32,
     decisive: u32,
-    _b: u32,
+    tw: u32,
     _c: u32,
 }
 impl SessionExt {
@@ -152,6 +154,8 @@ impl SessionExt {
             fast,
             fast_steps: Default::default(),
             age_steps: Default::default(),
+            carry: resources.carry.take(),
+            tile_step: Default::default(),
         }
     }
     /// built with `NetOpts::fast_render` (and an internal size below the frame size): generate with `mid_fast`
@@ -223,7 +227,7 @@ impl SessionExt {
                 sr: 1.0,
                 cubic: self.net.cubic as u32,
                 decisive: self.net.render_flags(),
-                _b: 0,
+                tw: self.env.get("fast:tiles").map_or(0, |t| t.w),
                 _c: 0,
             };
             let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -232,6 +236,7 @@ impl SessionExt {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
             let age_buf = age.map_or(&gpu.zero, |t| &t.buf);
+            let tiles = self.env.get("fast:tiles").map_or(&gpu.zero, |t| &t.buf);
             let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fh_render_tex"),
                 layout: &gpu.pipeline("render_tex").get_bind_group_layout(0),
@@ -245,6 +250,7 @@ impl SessionExt {
                     wgpu::BindGroupEntry { binding: 6, resource: age_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(out.1) },
                     wgpu::BindGroupEntry { binding: 8, resource: pb.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 9, resource: tiles.as_entire_binding() },
                 ],
             });
             let m = meta(
@@ -258,9 +264,10 @@ impl SessionExt {
                     Binding::Buffer(age_buf.size()),
                     Binding::Texture(self.w, self.h),
                     Binding::Params,
+                    Binding::Buffer(tiles.size()),
                 ],
                 bytemuck::bytes_of(&p),
-                [&*ftq.buf, &*vtq.buf, &*rt.buf, &**age_buf, &pb],
+                [&*ftq.buf, &*vtq.buf, &*rt.buf, &**age_buf, &**tiles, &pb],
                 None,
             );
             (Step::Compute { pipe: "render_tex", bg, groups: workgroups_2d(self.w, self.h, 1), meta: m }, pb, p)
@@ -380,7 +387,27 @@ impl SessionExt {
         a: (usize, &wgpu::TextureView),
         b: (usize, &wgpu::TextureView),
     ) -> Vec<Step> {
-        let mut s = Vec::with_capacity(self.plan_pair.len() + 3);
+        self.pair_steps_from(gpu, a, b, false)
+    }
+    /// The pair stage; `carried`: frame A is the frame B of the pair this session ran last, its texture unchanged
+    /// since, so what the encoder made of it then is taken over instead of computed again (the same values).
+    pub fn pair_steps_from(
+        &self,
+        gpu: &Gpu,
+        a: (usize, &wgpu::TextureView),
+        b: (usize, &wgpu::TextureView),
+        carried: bool,
+    ) -> Vec<Step> {
+        let mut s = Vec::with_capacity(self.plan_pair.len() + 8);
+        if let Some(c) = self.carry.as_ref().filter(|_| carried) {
+            // the copies go first: they read frame B's buffers before this pair writes them
+            s.extend(c.copies.iter().map(clone_step));
+            s.push(self.tex_down_cached(gpu, b.0, b.1, true));
+            self.age_step(gpu, a, b, &mut s);
+            let keep = |i: usize| !c.skip.get(i).copied().unwrap_or(false);
+            s.extend(self.plan_pair.iter().enumerate().filter(|(i, _)| keep(*i)).map(|(_, st)| clone_step(st)));
+            return s;
+        }
         if self.fast.is_some() {
             if self.env.contains_key("fast:ai") {
                 s.push(self.tex_down_cached(gpu, a.0, a.1, false));
@@ -389,50 +416,7 @@ impl SessionExt {
                 s.push(self.tex_in_cached(gpu, a.0, a.1, false));
                 s.push(self.tex_in_cached(gpu, b.0, b.1, true));
             }
-            if let Some(age) = self.env.get("fast:age") {
-                let mut c = self.age_steps.borrow_mut();
-                let step = c.entry((a.0, b.0)).or_insert_with(|| {
-                    let p = StaticParams::new(&self.net, self.w, self.h, self.wp, self.hp);
-                    let mask = self.env.get("mask").map_or(&gpu.zero, |m| &m.buf);
-                    let state = &self.env["static:state"].buf;
-                    let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("fh_age_params"),
-                        contents: bytemuck::bytes_of(&p),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
-                    let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: None,
-                        layout: &gpu.pipeline("keep_static_age_tex").get_bind_group_layout(0),
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
-                            wgpu::BindGroupEntry { binding: 2, resource: age.buf.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 3, resource: pb.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 4, resource: mask.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 5, resource: state.as_entire_binding() },
-                        ],
-                    });
-                    Step::Compute {
-                        pipe: "keep_static_age_tex",
-                        bg,
-                        groups: workgroups_2d(self.wp, self.hp, 1),
-                        meta: meta(
-                            vec![
-                                Binding::Texture(self.w, self.h),
-                                Binding::Texture(self.w, self.h),
-                                Binding::Buffer(age.buf.size()),
-                                Binding::Params,
-                                Binding::Buffer(mask.size()),
-                                Binding::Buffer(state.size()),
-                            ],
-                            bytemuck::bytes_of(&p),
-                            [&*age.buf, &**mask, &**state, &pb],
-                            None,
-                        ),
-                    }
-                });
-                s.push(clone_step(step));
-            }
+            self.age_step(gpu, a, b, &mut s);
             s.extend(self.plan_pair.iter().map(clone_step));
             return s;
         }
@@ -440,6 +424,81 @@ impl SessionExt {
         s.push(self.tex_in_cached(gpu, b.0, b.1, true));
         s.extend(self.plan_pair.iter().map(clone_step));
         s
+    }
+    /// What a pair still has to run when nothing will be generated from it: the static protection's counters, which
+    /// every later pair reads. Empty without static protection.
+    pub fn idle_steps(&self, gpu: &Gpu, a: (usize, &wgpu::TextureView), b: (usize, &wgpu::TextureView)) -> Vec<Step> {
+        let mut s = Vec::new();
+        if self.fast.is_some() {
+            self.age_step(gpu, a, b, &mut s);
+            return s;
+        }
+        let counts = |st: &&Step| matches!(st, Step::Compute { pipe: "keep_static_age" | "age_tiles", .. });
+        if self.plan_pair.iter().any(|st| counts(&st)) {
+            // the exact path counts on the full-resolution tensors
+            s.push(self.tex_in_cached(gpu, a.0, a.1, false));
+            s.push(self.tex_in_cached(gpu, b.0, b.1, true));
+            s.extend(self.plan_pair.iter().filter(counts).map(clone_step));
+        }
+        s
+    }
+    /// Whether `pair_steps_from` has a shorter plan for a carried frame A.
+    pub fn carries(&self) -> bool {
+        self.carry.is_some()
+    }
+    // fast render + static protection: the age pass over the two source textures, cached per slot pair
+    fn age_step(&self, gpu: &Gpu, a: (usize, &wgpu::TextureView), b: (usize, &wgpu::TextureView), s: &mut Vec<Step>) {
+        let Some(age) = self.env.get("fast:age") else { return };
+        let mut c = self.age_steps.borrow_mut();
+        let step = c.entry((a.0, b.0)).or_insert_with(|| {
+            let p = StaticParams::new(&self.net, self.w, self.h, self.wp, self.hp);
+            let mask = self.env.get("mask").map_or(&gpu.zero, |m| &m.buf);
+            let state = &self.env["static:state"].buf;
+            let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("fh_age_params"),
+                contents: bytemuck::bytes_of(&p),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &gpu.pipeline("keep_static_age_tex").get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
+                    wgpu::BindGroupEntry { binding: 2, resource: age.buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: pb.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: mask.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: state.as_entire_binding() },
+                ],
+            });
+            Step::Compute {
+                pipe: "keep_static_age_tex",
+                bg,
+                groups: workgroups_2d(self.wp, self.hp, 1),
+                meta: meta(
+                    vec![
+                        Binding::Texture(self.w, self.h),
+                        Binding::Texture(self.w, self.h),
+                        Binding::Buffer(age.buf.size()),
+                        Binding::Params,
+                        Binding::Buffer(mask.size()),
+                        Binding::Buffer(state.size()),
+                    ],
+                    bytemuck::bytes_of(&p),
+                    [&*age.buf, &**mask, &**state, &pb],
+                    None,
+                ),
+            }
+        });
+        s.push(clone_step(step));
+        if let Some(tiles) = self.env.get("fast:tiles") {
+            let mut c = self.tile_step.borrow_mut();
+            s.push(clone_step(c.get_or_insert_with(|| {
+                let p = [self.w, self.h, self.wp, tiles.w, tiles.h, 0, 0, 0];
+                let groups = workgroups_2d(tiles.w, tiles.h, 1);
+                gpu.compute_step("age_tiles", &[&age.buf], bytemuck::cast_slice(&p), &tiles.buf, groups)
+            })));
+        }
     }
     // mid stage for the t last set: FiLM(t) .. render -> output slot `slot` (view `out`)
     pub fn mid_steps(&self, gpu: &Gpu, slot: usize, out: &wgpu::TextureView) -> Vec<Step> {

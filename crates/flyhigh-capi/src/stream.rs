@@ -337,6 +337,47 @@ pub unsafe extern "C" fn fh_stream_push(
     })
 }
 
+/// `fh_stream_push` for a frame nothing will be generated before (`fh_pacer_wants_pair` returned 0 after
+/// `fh_pacer_source_frame`): the pair stage is left out, `out->ready` is 0 and `fh_stream_generate` writes nothing
+/// until the next push. In video mode this is `fh_stream_push`. 0 or -1.
+/// # Safety
+/// `s` is a live handle created on `e`; `out` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_push_idle(
+    s: *mut Stream,
+    e: *const Engine,
+    slot: u32,
+    pts: f64,
+    out: *mut FhPush,
+) -> i32 {
+    guard(-1, || {
+        live!(s);
+        live!(e);
+        if out.is_null() {
+            set_err("null argument");
+            return -1;
+        }
+        match unsafe { &mut *s }.push_idle(unsafe { &*e }.gpu(), slot as usize, pts) {
+            Ok(p) => {
+                unsafe {
+                    *out = FhPush {
+                        ready: p.interval.is_some() as u32,
+                        base_slot: p.interval.map_or(-1, |i| i.base as i32),
+                        stats_pending: p.stats_pending as u32,
+                        start_pts: p.interval.map_or(0.0, |i| i.start_pts),
+                        end_pts: p.interval.map_or(0.0, |i| i.end_pts),
+                    };
+                }
+                0
+            }
+            Err(err) => {
+                set_err(err);
+                -1
+            }
+        }
+    })
+}
+
 /// Video + cadence: waits for the pending pair statistics; 0 or -1.
 /// # Safety
 /// `s` is a live handle created on `e`.

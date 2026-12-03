@@ -11,7 +11,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 /// A conv of the graph as the builder sees it: the input, the weight name (the packed B matrix is cached per layout
-/// in the build context), bias and slope buffers, the channel counts and the stride.
+/// in the build context), bias and slope buffers, the channel counts and the stride. `zero`: input channels `[a, b)`
+/// that are constant zeros (`TiledOpts::zero`), `(0, 0)` = none.
 #[derive(Clone, Copy)]
 pub struct ConvOp<'a> {
     pub x: &'a Tensor,
@@ -21,6 +22,7 @@ pub struct ConvOp<'a> {
     pub cin: u32,
     pub cout: u32,
     pub stride: u32,
+    pub zero: (u32, u32),
 }
 
 impl<'a> BuildCtx<'a> {
@@ -28,7 +30,7 @@ impl<'a> BuildCtx<'a> {
     /// residual add after the activation; the FMA kernels fuse it in their epilogue (or the split-K reduce), the
     /// cooperative-matrix kernels get a separate binary add appended, and the autotuner times both forms.
     pub fn conv_cand(&mut self, op: &ConvOp, cand: u8, res: Option<&Tensor>) -> OpOutput {
-        let ConvOp { x, weight: wname, bias, slope, cin, cout, stride } = *op;
+        let ConvOp { x, weight: wname, bias, slope, cin, cout, stride, zero } = *op;
         let g = self.gpu;
         let ks = (cand >> 4) as u32;
         let kid = cand & 15;
@@ -65,14 +67,15 @@ impl<'a> BuildCtx<'a> {
             _ => (0, 32),
         };
         let args = ConvArgs { x, weights: &bb, bias, slope, cin, cout, kp, np, cinp: 0, stride };
-        g.conv_tiled_with(&args, TiledOpts { variant, ks, tn_small: tn }, res)
+        g.conv_tiled_with(&args, TiledOpts { variant, ks, tn_small: tn, zero }, res)
     }
     // Per-shape autotune on tensor-core devices: time every applicable candidate on the real buffers (min of 15,
     // GPU timestamps) once per (cin, cout, h, w, stride) and keep the fastest. The plan is static, so the cost is
     // paid once per resolution at build time. EngineOptions::autotune = false (CLI: FH_NO_AUTOTUNE=1) restores the fixed
-    // routing (direct if applicable, else tc, else tiled).
+    // routing (direct if applicable, else tc, else tiled). Two convs of one shape may differ in their zero channels
+    // (`ConvOp::zero`: the first of several refinement iterations); the choice timed on the first one met serves both.
     pub fn conv_pick(&mut self, op: &ConvOp, res: Option<&Tensor>) -> OpOutput {
-        let ConvOp { x, weight: wname, slope, cin, cout, stride, .. } = *op;
+        let ConvOp { x, weight: wname, slope, cin, cout, stride, zero, .. } = *op;
         let g = self.gpu;
         let direct_ok =
             g.coop && stride == 1 && x.w.is_multiple_of(16) && cout > 32 && std::env::var_os("FH_NO_DIRECT").is_none();
@@ -96,6 +99,7 @@ impl<'a> BuildCtx<'a> {
                 h: x.h,
                 w: x.w,
                 stride,
+                zero,
             });
         }
         let cand = if let Some(&c) = self.tune.get(&key) {
@@ -161,6 +165,7 @@ pub struct ConvShape {
     pub h: u32,
     pub w: u32,
     pub stride: u32,
+    pub zero: (u32, u32),
 }
 
 // Asynchronous autotune (browser: timing must not block): a discovery build records every conv shape of the plan for
@@ -231,8 +236,16 @@ pub async fn autotune(gpu: &Gpu, blob: &Blob, ops: &[Value], req: &TuneRequest) 
         let (hout, wout) = ((s.h + 2 - 3) / s.stride + 1, (s.w + 2 - 3) / s.stride + 1);
         let mut best = (f64::INFINITY, if gpu.coop { CAND_TC } else { CAND_TILED });
         for cand in cand_list(gpu.coop, s.cout, hout, wout, direct_ok) {
-            let op =
-                ConvOp { x: &x, weight: &s.w0, bias: &bias, slope: &slope, cin: s.cin, cout: s.cout, stride: s.stride };
+            let op = ConvOp {
+                x: &x,
+                weight: &s.w0,
+                bias: &bias,
+                slope: &slope,
+                cin: s.cin,
+                cout: s.cout,
+                stride: s.stride,
+                zero: s.zero,
+            };
             let (_, steps) = cx.conv_cand(&op, cand, None);
             let ms = gpu.gpu_time_ms_async(&steps, reps).await;
             if ms < best.0 {

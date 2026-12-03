@@ -127,7 +127,7 @@ pub struct Interval {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Push {
-    /// None while warming up (realtime: the first frame; video: the first two).
+    /// None while warming up (realtime: the first frame; video: the first two) and after `push_idle`.
     pub interval: Option<Interval>,
     /// Video + cadence: the pair's statistics are still in flight; take them with `take_stats` (browser) or
     /// `resolve_stats` (native) before the first `generate` of the interval.
@@ -156,6 +156,9 @@ pub enum Generated {
 pub struct StreamCounters {
     pub pushes: u64,
     pub pairs: u64,
+    /// Pairs whose pair stage was left out (`push_idle`).
+    #[serde(default)]
+    pub pairs_idle: u64,
     pub mids: u64,
     pub retimed: u64,
     pub source_enough: u64,
@@ -381,10 +384,22 @@ impl Stream {
     fn push_ex(&mut self, gpu: &Gpu, slot: usize, pts: f64, timed: bool) -> Result<(Push, Option<TimedRun>)> {
         let (info, run) =
             if timed { self.gen.push_slot_timed(gpu, slot)? } else { (self.gen.push_slot(gpu, slot)?, None) };
-        self.counters.pushes += 1;
         if self.pushed.back().is_some() {
             self.counters.pairs += 1;
         }
+        self.note_pushed(gpu, slot, pts);
+        let interval = info.ready.then(|| {
+            let i = self.pushed.iter().position(|(s, _)| *s == info.base_slot).unwrap_or(0);
+            let (base, start_pts) = self.pushed[i];
+            let end_pts = self.pushed.get(i + 1).map_or(pts, |(_, p)| *p);
+            Interval { start_pts, end_pts, base }
+        });
+        self.interval = interval;
+        Ok((Push { interval, stats_pending: self.gen.has_pending_stats() }, run))
+    }
+
+    fn note_pushed(&mut self, gpu: &Gpu, slot: usize, pts: f64) {
+        self.counters.pushes += 1;
         if let Some(c) = self.classifier.as_mut() {
             c.pushed(slot);
         }
@@ -396,14 +411,24 @@ impl Stream {
         if let Some(w) = &mut self.warp {
             w.frame(gpu, (in_key(slot), &self.gen.ins[slot].1), pts);
         }
-        let interval = info.ready.then(|| {
-            let i = self.pushed.iter().position(|(s, _)| *s == info.base_slot).unwrap_or(0);
-            let (base, start_pts) = self.pushed[i];
-            let end_pts = self.pushed.get(i + 1).map_or(pts, |(_, p)| *p);
-            Interval { start_pts, end_pts, base }
-        });
-        self.interval = interval;
-        Ok((Push { interval, stats_pending: self.gen.has_pending_stats() }, run))
+    }
+
+    /// `push` for a frame nothing will be generated before: the Pacer's `wants_pair` said so after `source_frame` (a
+    /// cut, a held frame, a factor of 1, a pair the GPU has no time for). The pair stage is left out, which is most
+    /// of what a source frame costs; only the static protection's counters run, so later frames come out as they
+    /// would have. Until the next push `generate` answers `SourceIsEnough`. In video mode every pair feeds the
+    /// cadence statistics: there this is `push`.
+    pub fn push_idle(&mut self, gpu: &Gpu, slot: usize, pts: f64) -> Result<Push> {
+        if self.opts.mode == Mode::Video {
+            return self.push(gpu, slot, pts);
+        }
+        self.gen.push_slot_idle(gpu, slot)?;
+        if self.pushed.back().is_some() {
+            self.counters.pairs_idle += 1;
+        }
+        self.note_pushed(gpu, slot, pts);
+        self.interval = None;
+        Ok(Push { interval: None, stats_pending: false })
     }
 
     /// Video + cadence: the pending statistics readback; await `finish` and pass the result to `set_stats`.

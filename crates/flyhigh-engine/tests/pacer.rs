@@ -760,3 +760,75 @@ fn low_latency_shows_a_game_frame_within_a_source_interval_or_so() {
     assert!(game.report.counters.late_fallbacks <= 2, "the in-betweens are still ready in time");
     assert!(game.seconds.iter().skip(2).all(|s| s.mids > 0), "and it still generates");
 }
+
+// The host asks after every source frame whether the pair it closed will be generated from; a cut, a held frame, a
+// display with no room for an in-between and a pair the GPU has no time for say no, and video mode, which reads every
+// pair, always says yes. What makes the idle push safe: no request ever names a frame the answer was no for.
+#[test]
+fn wants_pair_follows_what_will_be_generated() {
+    let feed = |opts: &PacerOptions, tick_ms: f64, fps: f64, kinds: &[IntervalKind]| -> (Vec<bool>, usize) {
+        let mut p = Pacer::new(opts).unwrap();
+        let (mut t, mut wants, mut asked) = (0.0, Vec::new(), 0);
+        let mut wanted = [false; 8];
+        // a second of ticks first: the display rate is measured before the first frame
+        for _ in 0..(1000.0 / tick_ms) as u32 {
+            t += tick_ms;
+            p.display_tick(t);
+        }
+        for (i, kind) in kinds.iter().enumerate() {
+            let id = (i % 8) as u32;
+            let frame =
+                SourceFrame { id, pts_ms: i as f64 * 1000.0 / fps, kind: *kind, motion: Some(10.0), skipped: 0 };
+            wanted[id as usize] = false;
+            for r in p.source_frame(t, frame) {
+                assert!(
+                    wanted[r.current as usize],
+                    "a flushed request for frame {} of a pair that was not wanted",
+                    r.current
+                );
+                asked += 1;
+                p.skipped(r.id);
+            }
+            wanted[id as usize] = p.wants_pair();
+            wants.push(p.wants_pair());
+            for _ in 0..(1000.0 / fps / tick_ms).round() as u32 {
+                t += tick_ms;
+                for r in p.display_tick(t).generate {
+                    assert!(
+                        wanted[r.current as usize],
+                        "a request for frame {} of a pair that was not wanted",
+                        r.current
+                    );
+                    asked += 1;
+                    p.generated(t, r.id, Frame::Output(0));
+                }
+            }
+        }
+        (wants, asked)
+    };
+    use IntervalKind::{Cut, Hold, Motion};
+    let mut kinds = vec![Motion; 40];
+    kinds[30] = Cut;
+    kinds[35] = Hold;
+    let fixed = PacerOptions { mode: RateMode::Factor(2), ..PacerOptions::default() };
+    let (wants, asked) = feed(&fixed, 1000.0 / 120.0, 30.0, &kinds);
+    assert!(!wants[0], "the first frame closes no pair");
+    assert!(wants[20..30].iter().all(|w| *w), "moving pairs are generated from");
+    assert!(!wants[30] && !wants[35], "a cut and a held frame are not");
+    assert!(wants[31] && wants[36]);
+    assert!(asked > 30);
+    // 30 fps on a 30 Hz display: no tick is free for an in-between
+    let auto = PacerOptions::default();
+    assert_eq!(feed(&auto, 1000.0 / 30.0, 30.0, &kinds), (vec![false; 40], 0));
+    // 120 fps on the cost seeds (a pair and a frame take 14 ms of the 8.3 between two frames): no GPU time for a pair
+    assert_eq!(feed(&fixed, 1000.0 / 240.0, 120.0, &kinds), (vec![false; 40], 0));
+    // an exact grid: nothing until the source rate is known, then the moving pairs
+    let grid = PacerOptions { mode: RateMode::DisplayHz, ..PacerOptions::default() };
+    let (wants, asked) = feed(&grid, 1000.0 / 120.0, 30.0, &kinds);
+    assert!(
+        !wants[0] && !wants[30] && !wants[35] && wants[20..30].iter().all(|w| *w) && asked > 30,
+        "{wants:?} {asked}"
+    );
+    let video = PacerOptions { lookahead: true, ..fixed };
+    assert!(feed(&video, 1000.0 / 120.0, 30.0, &kinds).0.iter().all(|w| *w));
+}

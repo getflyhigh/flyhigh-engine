@@ -33,7 +33,7 @@ const char*  fh_last_error(void);
 /* ---- Engine: the device ---- */
 typedef struct FhEngineOptions {
     uint32_t backend;           /* 0 automatic (default), 1 Vulkan, 2 DX12, 3 Metal, 4 OpenGL */
-    uint32_t tensor_cores;      /* 1 = cooperative-matrix kernels where the GPU has them (default), 0 = portable only */
+    uint32_t tensor_cores;      /* 1 = cooperative-matrix kernels on NVIDIA over Vulkan (default), 0 = portable only */
     uint32_t autotune;          /* 1 = time conv kernels per shape when a session is built (default), 0 = fixed */
     const char* adapter;        /* NULL = the high-performance GPU (default); "#1", "10de:2803", "4060", "low-power" */
     uint32_t precision;         /* 0 automatic (default: f16 where the GPU has shader-f16, else f32), 1 f16, 2 f32 */
@@ -135,6 +135,9 @@ int          fh_stream_write_mask(const FhStream* stream, const FhEngine* engine
 int          fh_stream_classify(FhStream* stream, const FhEngine* engine, uint32_t previous, uint32_t slot, FhClassification* out);
 /* the newest frame is in slot with timestamp pts (the host's units, usually media ms): runs its pair; 0 / -1 */
 int          fh_stream_push(FhStream* stream, const FhEngine* engine, uint32_t slot, double pts, FhPush* out);
+/* fh_stream_push for a frame nothing will be generated before (fh_pacer_wants_pair returned 0): the pair stage is left
+ * out, out->ready is 0 and fh_stream_generate writes nothing until the next push; in video mode this is fh_stream_push */
+int          fh_stream_push_idle(FhStream* stream, const FhEngine* engine, uint32_t slot, double pts, FhPush* out);
 int          fh_stream_resolve_stats(FhStream* stream, const FhEngine* engine);
 int          fh_stream_real_replaced(const FhStream* stream);
 /* phase t of the current interval into out: 1 = written, 0 = the source frame is enough, -1 = error */
@@ -155,7 +158,8 @@ int          fh_stream_report_json(const FhStream* stream, char* buf, size_t cap
  * Pure logic, no clock: every call takes `now`, the host's monotonic milliseconds. Per display tick call
  * fh_pacer_tick, present what it says, generate the requests (fh_pacer_requests) through the stream and report
  * each with fh_pacer_generated. Per source frame, once its kind is known, call fh_pacer_source_frame, generate the
- * requests it returns, then push the frame. Frames are the host's own ids (slot indices). */
+ * requests it returns, then push the frame: with fh_stream_push when fh_pacer_wants_pair says the new pair will be
+ * generated from, with fh_stream_push_idle when not. Frames are the host's own ids (slot indices). */
 typedef struct FhPacerOptions {
     uint32_t mode;              /* 0 auto (default), 1 a fixed factor, 2 the display's rate, 3 target_fps */
     uint32_t factor;            /* mode 1: presentations per source frame, 1..8 */
@@ -226,6 +230,9 @@ int          fh_pacer_source_frame(FhPacer* pacer, double now, const FhSourceFra
 int          fh_pacer_requests(const FhPacer* pacer, FhRequest* buf, size_t cap);
 int          fh_pacer_generated(FhPacer* pacer, double now, uint64_t request, uint32_t output);   /* generated into output slot */
 int          fh_pacer_skipped(FhPacer* pacer, uint64_t request);             /* the source frame is enough */
+/* after fh_pacer_source_frame: 1 = the pair that frame closed will be generated from, 0 = not (a cut, a held frame,
+ * a factor of 1: fh_stream_push_idle), -1 = error */
+int          fh_pacer_wants_pair(const FhPacer* pacer);
 /* stage 0 pair, 1 mid, 2 present; 1 = taken, 0 = ignored inside the settle window (measure again), -1 = error */
 int          fh_pacer_cost_sample(FhPacer* pacer, double now, uint32_t stage, double ms);
 int          fh_pacer_host_stall(FhPacer* pacer, double now, double ms);

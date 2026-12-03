@@ -65,6 +65,15 @@ fn tile16(adapter: &wgpu::Adapter) -> bool {
     })
 }
 
+const NVIDIA: u32 = 0x10de;
+
+// The cooperative-matrix kernels have run only on NVIDIA's Vulkan driver. A Radeon RX 9070 XT exposes the same 16x16
+// tiles and loses the device in them, so a driver's word is not enough: other vendors get the portable kernels
+// until the kernels are known to run there. FH_COOP_ANY=1 lifts this, to try them on such a GPU.
+fn coop_known_to_run(vendor: u32, any: bool) -> bool {
+    vendor == NVIDIA || any
+}
+
 fn caps_of(adapter: &wgpu::Adapter, features: wgpu::Features, opts: &EngineOptions) -> Result<Caps> {
     let has_f16 = features.contains(wgpu::Features::SHADER_F16);
     anyhow::ensure!(
@@ -76,6 +85,7 @@ fn caps_of(adapter: &wgpu::Adapter, features: wgpu::Features, opts: &EngineOptio
     let coop = features.contains(wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX)
         && tile16(adapter)
         && opts.tensor_cores
+        && coop_known_to_run(adapter.get_info().vendor, std::env::var_os("FH_COOP_ANY").is_some())
         && !f32_mode;
     let timestamps = features.contains(wgpu::Features::TIMESTAMP_QUERY);
     let ts_inside = timestamps && features.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
@@ -281,10 +291,25 @@ impl Gpu {
             arena: std::cell::RefCell::new(None),
             workspace: std::cell::RefCell::new(None),
             arena_ids: std::cell::RefCell::new(HashMap::new()),
+            fresh_bytes: Default::default(),
+            reused: Default::default(),
             scratch: std::cell::RefCell::new(Vec::new()),
             alloc_bytes: std::cell::Cell::new(0),
             pass_split: std::cell::Cell::new(0),
             submit_split: std::cell::Cell::new(0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::coop_known_to_run;
+
+    #[test]
+    fn cooperative_matrix_kernels_are_for_the_vendor_they_ran_on() {
+        assert!(coop_known_to_run(0x10de, false));
+        // AMD, Intel: the feature may be there, the kernels were never seen to run
+        assert!(!coop_known_to_run(0x1002, false) && !coop_known_to_run(0x8086, false));
+        assert!(coop_known_to_run(0x1002, true));
     }
 }

@@ -6,12 +6,16 @@ use std::rc::Rc;
 // render.wgsl with static protection (keep_static.wgsl): a warp source within 1 px of a protected pixel (age >= min_age) is
 // an overlay, not the moving world, so it is not used: the other frame's source is taken alone, and when both land on
 // protected pixels the pixel keeps the unwarped average of the two frames; the residual is dropped there too. The rule
-// goes in at render.wgsl's "static hook", after the (soft or decisive) blend weights.
+// goes in at render.wgsl's "static hook", after the (soft or decisive) blend weights. With bit 3 of the mode word the
+// caller has bound the age plane's tile maxima (age_tiles.wgsl): where a tile's largest age protects nothing, the
+// nine reads around a source are known to find nothing.
 pub(crate) fn render_static_src() -> String {
     let src = include_str!("../../../../shaders/render.wgsl");
     let helper = "@group(0) @binding(7) var<storage, read> age: array<f16>;\n\
+@group(0) @binding(8) var<storage, read> tiles: array<f16>;   // age_tiles.wgsl\n\
 fn on_static(gx: f32, gy: f32) -> bool {\n\
     let cx = i32(round(gx)); let cy = i32(round(gy));\n\
+    if ((pp.decisive & 8u) != 0u && f32(tiles[(clampy(cy) / 8u) * (pp.W / 8u) + clampx(cx) / 8u]) < f32(pp.min_age)) { return false; }\n\
     for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {\n\
         if (f32(age[clampy(cy + dy) * pp.W + clampx(cx + dx)]) >= f32(pp.min_age)) { return true; }\n\
     } }\n\
@@ -22,15 +26,21 @@ fn on_static(gx: f32, gy: f32) -> bool {\n\
     var raw = 0.0;\n\
     stillw = stillw * select(0.0, 1.0, abs(f32(age[y * pp.W + x])) >= STILL_RUN);\n\
     if (sa && sb) { rk = 0.0; raw = 1.0; } else if (sa) { rk = 0.0; bwa = 0.0; bwb = 1.0; } else if (sb) { rk = 0.0; bwa = 1.0; bwb = 0.0; }\n";
+    // the static variant believes the still test only where the pixel stayed for STILL_RUN pairs: elsewhere it is not run
+    let still_hook = "        // still hook\n";
+    let still_rule = "        open = abs(f32(age[y * pp.W + x])) >= STILL_RUN;\n";
     let out_old = "        outp[(c * pp.H + y) * pp.W + x] = f16(o[c]);";
     let out_new = "        let i = (c * pp.H + y) * pp.W + x;\n\
         outp[i] = f16(clamp(mix(o[c], 0.5 * (f32(A[i]) + f32(B[i])), raw), 0.0, 1.0));";
     let anchor = "@group(0) @binding(6) var<uniform> pp: Par;\n";
     assert!(
-        src.contains(anchor) && src.contains(hook) && src.contains(out_old),
+        src.contains(anchor) && src.contains(hook) && src.contains(still_hook) && src.contains(out_old),
         "render.wgsl changed: update render_static_src"
     );
-    src.replace(anchor, &format!("{anchor}{helper}")).replace(hook, rule).replace(out_old, out_new)
+    src.replace(anchor, &format!("{anchor}{helper}"))
+        .replace(hook, rule)
+        .replace(still_hook, still_rule)
+        .replace(out_old, out_new)
 }
 
 /// The f32 variant of a shader: tensors are f16 everywhere in the sources, so the type is swapped as a whole word and
@@ -105,6 +115,7 @@ const KERNELS: &[&str] = &[
     "render_tex",
     "tex_down",
     "keep_static_age_tex",
+    "age_tiles",
     "keep_static_age",
     "tex_in",
     "tex_out",
@@ -180,6 +191,7 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         "render_tex" => plain(include_str!("../../../../shaders/render_tex.wgsl"), "main"),
         "tex_down" => plain(include_str!("../../../../shaders/tex_down.wgsl"), "main"),
         "keep_static_age_tex" => plain(include_str!("../../../../shaders/keep_static_age_tex.wgsl"), "main"),
+        "age_tiles" => plain(include_str!("../../../../shaders/age_tiles.wgsl"), "main"),
         "keep_static_age" => plain(include_str!("../../../../shaders/keep_static_age.wgsl"), "age"),
         "tex_in" => plain(include_str!("../../../../shaders/tex_in.wgsl"), "main"),
         "tex_out" => plain(include_str!("../../../../shaders/tex_out.wgsl"), "main"),

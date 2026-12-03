@@ -2,7 +2,8 @@
 // driven through the C functions (as a C host would) ends in the same report as the Rust replay. No GPU.
 use flyhigh::{
     fh_pacer_create, fh_pacer_destroy, fh_pacer_generated, fh_pacer_options_default, fh_pacer_report_json,
-    fh_pacer_requests, fh_pacer_source_frame, fh_pacer_tick, FhPacerOptions, FhRequest, FhSourceFrame, FhTick,
+    fh_pacer_requests, fh_pacer_source_frame, fh_pacer_tick, fh_pacer_wants_pair, FhPacerOptions, FhRequest,
+    FhSourceFrame, FhTick,
 };
 use flyhigh_engine::pacer::trace::{Trace, TraceEvent};
 use flyhigh_engine::pacer::{Frame, IntervalKind, Pacer, PacerOptions, RateMode};
@@ -103,6 +104,7 @@ fn a_recorded_trace_through_the_c_api_matches_the_rust_pacer() {
                     skipped,
                 };
                 let n = unsafe { fh_pacer_source_frame(c, t, &f) };
+                assert_eq!(unsafe { fh_pacer_wants_pair(c) } == 1, rust.wants_pair());
                 generate_c(t, n);
             }
             TraceEvent::Cost { t, stage, ms } => {

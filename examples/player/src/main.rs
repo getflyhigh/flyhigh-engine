@@ -266,7 +266,15 @@ impl Player {
         let frame = SourceFrame { id: slot as u32, pts_ms: pts, kind, motion, skipped: 0 };
         let flush = self.pacer.source_frame(now, frame);
         self.generate(now, flush);
-        match self.stream.push(self.engine.gpu(), slot, pts) {
+        // nothing will be generated from this pair (a cut, a held frame, a factor of 1): the pair stage is left out.
+        // Until the costs are measured every pair runs: the measurement needs one, and on the seeds the Pacer may
+        // want none
+        let pushed = if self.pacer.wants_pair() || !self.costs_measured {
+            self.stream.push(self.engine.gpu(), slot, pts)
+        } else {
+            self.stream.push_idle(self.engine.gpu(), slot, pts)
+        };
+        match pushed {
             Ok(p) => {
                 if p.stats_pending {
                     if let Err(e) = self.stream.resolve_stats(self.engine.gpu()) {

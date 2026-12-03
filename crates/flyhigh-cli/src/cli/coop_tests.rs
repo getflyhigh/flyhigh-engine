@@ -427,7 +427,7 @@ pub fn conv_tc_test() {
         cinp: 0,
         ksplit: 0,
         residual: 0,
-        _pad0: 0,
+        zskip: 0,
     }));
     let bg = |pl: &wgpu::ComputePipeline, res: &[&wgpu::Buffer]| {
         let e: Vec<_> = res

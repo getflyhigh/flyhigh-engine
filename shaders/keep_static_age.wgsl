@@ -61,17 +61,22 @@ fn age(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= p.w || gid.y >= p.h) { return; }
     let plane = p.hp * p.wp;
     let o = gid.y * p.wp + gid.x;
-    var moved = false;
-    for (var dy = -R; dy <= R; dy++) { for (var dx = -R; dx <= R; dx++) {
-        let xx = u32(clamp(i32(gid.x) + dx, 0, i32(p.w) - 1)); let yy = u32(clamp(i32(gid.y) + dy, 0, i32(p.h) - 1));
-        moved = moved || diff(yy * p.wp + xx, plane) >= p.thr;
-    } }
-    for (var i = 0; i < 8; i++) { for (var j = 0; j < 4; j++) {
-        let q = vec2<i32>(i32(gid.x), i32(gid.y)) + DIRS[i] * FAR[j];
-        let xx = u32(clamp(q.x, 0, i32(p.w) - 1)); let yy = u32(clamp(q.y, 0, i32(p.h) - 1));
-        moved = moved || diff(yy * p.wp + xx, plane) >= p.thr;
-    } }
     let same = diff(o, plane) < p.thr;
-    let aged = decide(o, plane, same && spread(gid.x, gid.y, plane) >= FLAT, moved, same);
+    // only a pixel that stood still asks what happened around it: a changed or flat one drops its counters either way
+    var still = false;
+    if (same) { still = spread(gid.x, gid.y, plane) >= FLAT; }
+    var moved = false;
+    if (still) {
+        for (var k = 0; k < 9 && !moved; k++) {
+            let xx = u32(clamp(i32(gid.x) + k % 3 - 1, 0, i32(p.w) - 1)); let yy = u32(clamp(i32(gid.y) + k / 3 - 1, 0, i32(p.h) - 1));
+            moved = diff(yy * p.wp + xx, plane) >= p.thr;
+        }
+        for (var k = 0; k < 32 && !moved; k++) {
+            let q = vec2<i32>(i32(gid.x), i32(gid.y)) + DIRS[k / 4] * FAR[k % 4];
+            let xx = u32(clamp(q.x, 0, i32(p.w) - 1)); let yy = u32(clamp(q.y, 0, i32(p.h) - 1));
+            moved = diff(yy * p.wp + xx, plane) >= p.thr;
+        }
+    }
+    let aged = decide(o, plane, still, moved, same);
     outp[o] = select(aged, f16(255.0), p.use_mask != 0u && f32(mask[o]) > 0.5);
 }

@@ -590,6 +590,15 @@ impl FhStream {
         push_to_js(&p)
     }
 
+    /// `push` for a frame nothing will be generated before (the Pacer's `wantsPair()` is false after `sourceFrame`:
+    /// a cut, a held frame, a factor of 1): the pair stage is left out and `generate` writes nothing until the next
+    /// push. Later frames come out as they would have. In video mode this is `push`.
+    #[wasm_bindgen(js_name = pushIdle)]
+    pub fn push_idle(&self, slot: u32, pts: f64) -> Result<JsValue, JsValue> {
+        let p = self.inner.borrow_mut().push_idle(&self.gpu, slot as usize, pts).map_err(err)?;
+        push_to_js(&p)
+    }
+
     /// `push` with the pair's GPU time: the same object plus `cost`, a promise of milliseconds (`null` without
     /// timestamp queries, or when no pair ran). The Pacer's `costSample(now, 'pair', ms)` takes it.
     #[wasm_bindgen(js_name = pushTimed)]

@@ -2,7 +2,7 @@ enable f16;
 // conv_tiled.wgsl with an 8 (pixels) x 4 (channels) register block per thread: TM = 128 px x TN = 64 ch per 256-thread
 // workgroup, 8 vec4 FMAs per 3 vec4 shared loads (vs 4 per 2 in the 4x4 kernel). Same contracts (ci-major K padded
 // to 16, B [kp][np] row-major f16, split-K partials when p.ksplit > 1). 12 KiB of shared memory.
-struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32, cinp: u32, ksplit: u32, residual: u32, _pad0: u32 };
+struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32, cinp: u32, ksplit: u32, residual: u32, zskip: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read> Bw: array<vec4<f16>>;
 @group(0) @binding(2) var<storage, read> bias: array<f16>;
@@ -82,7 +82,11 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
     let per = (kt_count + ksplit - 1u) / ksplit;
     let kt0 = wid.z * per; let kt1 = min(kt0 + per, kt_count);
     let px = pix4(m0 + (lid.x % AW) * 4u);   // (TX*TY) % AW == 0: fixed pixel group per thread
+    // p.zskip: K tiles [low 16 bits, high 16 bits) lie wholly inside input channels the host knows to be zero. Each of
+    // their terms is fma(0, w, acc) = acc, so leaving them out changes no bit
+    let zt0 = p.zskip & 0xffffu; let zt1 = p.zskip >> 16u;
     for (var kt: u32 = kt0; kt < kt1; kt = kt + 1u) {
+        if (kt >= zt0 && kt < zt1) { continue; }
         let kb = kt * KS;
         for (var e: u32 = lid.x; e < KS * AW; e = e + TX * TY) {
             As[e] = gather4(kb + e / AW, px);
@@ -92,14 +96,17 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
             Bs[e] = vec4<f32>(Bw[((kb + kk) * p.np + n0 + nq * 4u) >> 2u]);
         }
         workgroupBarrier();
-        for (var kk: u32 = 0u; kk < KS; kk = kk + 1u) {
-            let a0 = As[kk * AW + tx];
-            let a1 = As[kk * AW + TX + tx];
-            let b = Bs[kk * TY + ty];
-            c00 = fma(a0, vec4<f32>(b.x), c00); c10 = fma(a1, vec4<f32>(b.x), c10);
-            c01 = fma(a0, vec4<f32>(b.y), c01); c11 = fma(a1, vec4<f32>(b.y), c11);
-            c02 = fma(a0, vec4<f32>(b.z), c02); c12 = fma(a1, vec4<f32>(b.z), c12);
-            c03 = fma(a0, vec4<f32>(b.w), c03); c13 = fma(a1, vec4<f32>(b.w), c13);
+        // a thread whose output channels are all padding stages its share but has nothing to accumulate
+        if (n0 + ty * 4u < p.n) {
+            for (var kk: u32 = 0u; kk < KS; kk = kk + 1u) {
+                let a0 = As[kk * AW + tx];
+                let a1 = As[kk * AW + TX + tx];
+                let b = Bs[kk * TY + ty];
+                c00 = fma(a0, vec4<f32>(b.x), c00); c10 = fma(a1, vec4<f32>(b.x), c10);
+                c01 = fma(a0, vec4<f32>(b.y), c01); c11 = fma(a1, vec4<f32>(b.y), c11);
+                c02 = fma(a0, vec4<f32>(b.z), c02); c12 = fma(a1, vec4<f32>(b.z), c12);
+                c03 = fma(a0, vec4<f32>(b.w), c03); c13 = fma(a1, vec4<f32>(b.w), c13);
+            }
         }
         workgroupBarrier();
     }

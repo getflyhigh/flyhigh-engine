@@ -22,10 +22,11 @@ struct Cfg {
 }
 const RT: Cfg =
     Cfg { name: "", w: 1280, h: 720, k: 1, internal: None, repair: 1, keep_static: false, fast: false, linear: false };
-const CONFIGS: [Cfg; 7] = [
+const CONFIGS: [Cfg; 8] = [
     Cfg { name: "rt-720p-default", ..RT },
     Cfg { name: "rt-720p-repair0", repair: 0, ..RT },
     Cfg { name: "rt-720p-repair2", repair: 2, ..RT },
+    Cfg { name: "rt-720p-static", keep_static: true, ..RT },
     Cfg { name: "rt-720p-fast-static", keep_static: true, fast: true, ..RT },
     Cfg { name: "rt-720p-full-fast-linear", internal: Some((1280, 720)), fast: true, linear: true, ..RT },
     Cfg { name: "rt-1080p-fast-linear-static", w: 1920, h: 1080, keep_static: true, fast: true, linear: true, ..RT },
@@ -52,6 +53,11 @@ fn dump_ext(e: &Engine, c: &Cfg) -> String {
     s.add_output(&e.gpu);
     let (a, b, o) = ((0, &s.ins[0].1), (1, &s.ins[1].1), (0, &s.outs[0].1));
     let pair = s.pair_steps(&e.gpu, 0, 1);
+    let carried = if s.carries() {
+        format!("# pair, frame A carried over\n{}", plan_dump(&s.pair_steps_from(&e.gpu, a, b, true)))
+    } else {
+        String::new()
+    };
     let mid = if !s.is_fast() {
         s.mid_steps(&e.gpu, 0, o.1)
     } else if c.linear {
@@ -60,7 +66,7 @@ fn dump_ext(e: &Engine, c: &Cfg) -> String {
         s.mid_steps_fast(&e.gpu, a, b, o)
     };
     format!(
-        "# {} {}x{} k={} internal={}x{} repair={} static={} fast={} linear={}\n# pair\n{}# mid\n{}",
+        "# {} {}x{} k={} internal={}x{} repair={} static={} fast={} linear={}\n# pair\n{}{}# mid\n{}",
         c.name,
         c.w,
         c.h,
@@ -72,6 +78,7 @@ fn dump_ext(e: &Engine, c: &Cfg) -> String {
         c.fast,
         c.linear,
         plan_dump(&pair),
+        carried,
         plan_dump(&mid)
     )
 }

@@ -133,20 +133,29 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var own = vec3<f32>(0.0);
     if ((pp.decisive & 2u) != 0u) {
         var es = 0.0;
-        for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
-            let yy = u32(clamp(i32(y) + dy, 0, i32(pp.H) - 1)); let xx = u32(clamp(i32(x) + dx, 0, i32(pp.W) - 1));
-            for (var c: u32 = 0u; c < 3u; c = c + 1u) {
-                let i = (c * pp.H + yy) * pp.W + xx;
-                es += abs(f32(A[i]) - f32(B[i]));
+        // the weight is zero once the sources differ here by 0.03 or by as much as the warped frames do, and the sum
+        // only grows: after a first row that says so, the other two cannot change it
+        var open = true;
+        // still hook
+        for (var dy = -1; dy <= 1 && open; dy++) {
+            for (var dx = -1; dx <= 1; dx++) {
+                let yy = u32(clamp(i32(y) + dy, 0, i32(pp.H) - 1)); let xx = u32(clamp(i32(x) + dx, 0, i32(pp.W) - 1));
+                for (var c: u32 = 0u; c < 3u; c = c + 1u) {
+                    let i = (c * pp.H + yy) * pp.W + xx;
+                    es += abs(f32(A[i]) - f32(B[i]));
+                }
             }
-        } }
-        es = es / 27.0;
-        for (var c: u32 = 0u; c < 3u; c = c + 1u) {
-            let i = (c * pp.H + y) * pp.W + x;
-            own[c] = 0.5 * (f32(A[i]) + f32(B[i]));
+            if (dy == -1) { open = es / 27.0 < min(dot(abs(ca - cb), vec3<f32>(1.0 / 3.0)), 0.03); }
         }
-        let ef = dot(abs(ca - cb), vec3<f32>(1.0 / 3.0));
-        stillw = clamp((ef - es) / 0.04, 0.0, 1.0) * select(0.0, 1.0, es < 0.03);
+        if (open) {
+            es = es / 27.0;
+            for (var c: u32 = 0u; c < 3u; c = c + 1u) {
+                let i = (c * pp.H + y) * pp.W + x;
+                own[c] = 0.5 * (f32(A[i]) + f32(B[i]));
+            }
+            let ef = dot(abs(ca - cb), vec3<f32>(1.0 / 3.0));
+            stillw = clamp((ef - es) / 0.04, 0.0, 1.0) * select(0.0, 1.0, es < 0.03);
+        }
     }
     if ((pp.decisive & 1u) != 0u) {
         let k = clamp((dot(abs(ca - cb), vec3<f32>(1.0 / 3.0)) - 0.04) / 0.08, 0.0, 1.0);
