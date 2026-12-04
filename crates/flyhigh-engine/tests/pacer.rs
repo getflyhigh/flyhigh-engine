@@ -1137,3 +1137,42 @@ fn low_latency_at_factor_1_holds_no_reserve_for_work_it_does_not_do() {
     assert!(r.report.delay_ms < 4.0, "delay {:.1} ms", r.report.delay_ms);
     assert!(r.seconds.iter().skip(1).all(|s| s.drops == 0), "{:?}", r.seconds);
 }
+
+#[test]
+fn low_latency_shows_the_first_frames_of_a_motion_after_a_rest_without_a_backlog() {
+    // Windows dragged after rests, Auto up to x2: the capture hands some frames over 10 to 20 ms after their timestamps
+    let trace = recorded("desktop-idle-drag-x2-low-latency");
+    let opts = trace.options.clone().expect("the host recorded its options");
+    assert!(opts.low_latency && !opts.lookahead && opts.max_factor == 2);
+    let waits = source_waits(&trace, &opts);
+    let start = waits[0].0 + 2000.0;
+    let (mut after_rest, mut moving) = (Vec::new(), Vec::new());
+    let mut resumed = f64::NEG_INFINITY;
+    for pair in waits.windows(2) {
+        let (at, wait) = pair[1];
+        if at - pair[0].0 > 1000.0 {
+            resumed = at;
+        }
+        if at < start {
+            continue;
+        }
+        if at - resumed < 500.0 {
+            after_rest.push(wait);
+        } else {
+            moving.push(wait);
+        }
+    }
+    let mean = |w: &[f64]| w.iter().sum::<f64>() / w.len() as f64;
+    let p95 = |w: &mut Vec<f64>| {
+        w.sort_by(f64::total_cmp);
+        w[w.len() * 95 / 100]
+    };
+    let (rest_mean, moving_mean) = (mean(&after_rest), mean(&moving));
+    let rest_p95 = p95(&mut after_rest);
+    // 25.1, 38.8 and 15.8 ms through 0.8.1
+    assert!(rest_mean < 18.0 && rest_p95 < 26.0, "after a rest: mean {rest_mean:.1}, p95 {rest_p95:.1}");
+    assert!(moving_mean < 13.5, "moving: mean {moving_mean:.1}");
+    let r = run(&trace, &opts);
+    assert_eq!(r.report.counters.drops, 0);
+    assert!(r.report.counters.presented_mids > 1300, "in-betweens: {}", r.report.counters.presented_mids);
+}

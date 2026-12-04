@@ -5,6 +5,18 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- With `low_latency`, the first frames of a motion after a rest are no longer held back. A frame that reaches the host
+  late against its timestamp, then one on time, left the schedule clock 10 to 20 ms ahead of the arrivals (it follows
+  them slowly, for smooth video), so each frame was due that much later than it came; and the delay rose 2 ms per
+  frame towards a target swollen by the uneven start of the motion. The clock is now never later than a frame's
+  arrival with `low_latency`, and the delay rises 0.25 ms per frame as it falls. On a recorded desktop capture
+  (OpenScaling, 1920x1080 on a 240 Hz display, windows dragged after rests, Auto up to x2) a frame in the first half
+  second of a drag waits 14.5 ms on average for its tick (p95 20.2) where it waited 25.1 (p95 38.8), the others 11.5
+  where they waited 15.8, with 1363 in-betweens where there were 1413 and no drops. The 0.7.0 drag recording goes
+  from 9.8 to 5.8 ms; the game case (60 fps on 240 Hz with the work charged) from 18.2 to 18.1 ms, with no drops.
+
 ## [0.8.1] - 2026-12-04
 
 ### Fixed

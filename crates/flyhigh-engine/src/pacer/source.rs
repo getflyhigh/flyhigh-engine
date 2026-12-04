@@ -334,6 +334,15 @@ impl SourceEstimator {
         t
     }
 
+    /// Pulls the schedule clock back to `now` when it runs ahead of the arrival: a frame is never due later than it
+    /// came for smoothing's sake.
+    pub fn clock_not_after(&mut self, now: f64) {
+        if let Some(ahead) = self.sched_t.map(|t| t - now).filter(|d| *d > 0.0) {
+            self.sched_step_ms = self.sched_step_ms.map(|d| d - ahead).filter(|d| *d > 0.5 && *d < 3.0 * self.wall_ms);
+            self.sched_t = Some(now);
+        }
+    }
+
     pub fn sched_step_ms(&self) -> Option<f64> {
         self.sched_step_ms
     }

@@ -235,8 +235,9 @@ Inside, in the order a tick runs:
    so (1 - 1/N) x interval + pair + frame + present cost + the arrival jitter (a decaying envelope of how late frames
    come against the schedule clock), with no floor and no burst pad (at the display's rate the lateness it would pad is
    the queue's own backlog, which a longer delay does not shorten); at the steady factor 1 nothing is generated and the
-   target is the present cost and the arrival jitter alone. It rises 2 ms per frame and falls 0.25, so the jitter it
-   follows does not squeeze the timeline.
+   target is the present cost and the arrival jitter alone. It rises and falls 0.25 ms per frame, so the jitter it
+   follows does not squeeze the timeline, and the schedule clock is never later than the frame's arrival: a frame is
+   not held back for smoothing.
 5. **Presentation queue** (`queue.rs`). Bounded (24), ordered by due time; one presentation per tick; the oldest entry
    inside the lateness contract (3 output intervals) is presented when the display can service the target, else the
    newest due. Entries before it are dropped and counted; entries due before the last presented one are stale. A
