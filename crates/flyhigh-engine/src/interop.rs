@@ -73,8 +73,7 @@ pub fn d3d11_shared_texture(engine: &Engine, handle: isize, desc: &SharedTexture
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     };
-    // the image starts in an undefined layout; after wgpu's first transition to a sampled layout it is only read on
-    // this side, so later D3D11 writes land in a layout Vulkan keeps
+    // after wgpu's first transition it is only read here, so later D3D11 writes land in a layout Vulkan keeps
     Ok(unsafe {
         device.create_texture_from_hal::<wgpu::hal::api::Vulkan>(hal_tex, &wgpu_desc, wgpu::TextureUses::UNINITIALIZED)
     })

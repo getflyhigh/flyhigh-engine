@@ -1,8 +1,5 @@
 enable f16;
-// conv_tiled8.wgsl (8x4 register block, 128 px x 64 ch, 256 threads) with software pipelining: the global loads for
-// K-step t+1 (gathered A, B row) are issued into registers before the FMAs of step t and written to shared after
-// them, so global-memory latency overlaps the inner loop instead of serialising with it. One shared tile set (12 KiB)
-// keeps the WebGPU 16 KiB default; two barriers per K-step remain. Same contracts as conv_tiled.wgsl.
+// conv_tiled8.wgsl software-pipelined; one 12 KiB shared tile set (WebGPU default 16 KiB) costs two barriers a K-step
 struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32, cinp: u32, ksplit: u32, residual: u32, _pad0: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read> Bw: array<vec4<f16>>;
@@ -16,9 +13,9 @@ struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32
 const TX: u32 = 16u; const TY: u32 = 16u;
 const TM: u32 = TX * 8u; const TN: u32 = TY * 4u;
 const KS: u32 = 16u;
-const AW: u32 = TX * 2u;                           // 32 vec4 per k row of As; 512 total = 2 per thread
+const AW: u32 = TX * 2u;
 var<workgroup> As: array<vec4<f32>, KS * AW>;
-var<workgroup> Bs: array<vec4<f32>, KS * TY>;      // 256 = 1 per thread
+var<workgroup> Bs: array<vec4<f32>, KS * TY>;
 
 struct Pix4 { yb: vec4<i32>, xb: vec4<i32>, ok: vec4<bool> };
 fn pix4(mb: u32) -> Pix4 {
@@ -87,7 +84,6 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
     let px = pix4(m0 + (lid.x % AW) * 4u);
     let kbb = lid.x / TY; let nq = lid.x - kbb * TY;
     let bcol = (n0 + nq * 4u) >> 2u;
-    // prologue: stage K-step kt0
     if (kt0 < kt1) {
         let kb = kt0 * KS;
         As[e0] = gather4(kb + ka0, px); As[e1] = gather4(kb + ka1, px);
@@ -95,7 +91,6 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
     }
     workgroupBarrier();
     for (var kt: u32 = kt0; kt < kt1; kt = kt + 1u) {
-        // prefetch K-step kt+1 into registers (global loads in flight during the FMAs below)
         let more = kt + 1u < kt1;
         var na0 = vec4<f32>(0.0); var na1 = vec4<f32>(0.0); var nb = vec4<f32>(0.0);
         if (more) {
@@ -103,7 +98,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
             na0 = gather4(kb + ka0, px); na1 = gather4(kb + ka1, px);
             nb = vec4<f32>(Bw[((kb + kbb) * p.np) / 4u + bcol]);
         }
-        // a thread whose output channels are all padding stages its share but has nothing to accumulate
+        // all-padding output channels still stage their share (barriers), they just skip the FMAs
         if (n0 + ty * 4u < p.n) {
             for (var kk: u32 = 0u; kk < KS; kk = kk + 1u) {
                 let a0 = As[kk * AW + tx];

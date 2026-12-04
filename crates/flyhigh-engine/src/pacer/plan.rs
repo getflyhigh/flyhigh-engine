@@ -72,9 +72,7 @@ pub fn plan_source_cadence(
         at = start_at + step;
         resynced = true;
     } else {
-        // keep the absolute clock near the wall-time place of this media phase: a stall may move start_at by many
-        // periods; move the cursor by whole periods only, so the grid and the phase survive without a backlog of
-        // stale deadlines
+        // a stall may move start_at by many periods: move by whole periods, keeping the grid and phase
         let desired = start_at + phase;
         let epsilon = (step * 1e-9).max(1e-7);
         if desired - at > step + epsilon {

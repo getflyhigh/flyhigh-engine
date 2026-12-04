@@ -1,5 +1,4 @@
-// The C surface of the Pacer against the Rust one: the options map both ways without loss, and a recorded host trace
-// driven through the C functions (as a C host would) ends in the same report as the Rust replay. No GPU.
+// The Pacer over C against Rust: the options round-trip, and a recorded trace ends in the same report. No GPU.
 use flyhigh::{
     fh_pacer_create, fh_pacer_destroy, fh_pacer_generated, fh_pacer_options_default, fh_pacer_report_json,
     fh_pacer_requests, fh_pacer_source_frame, fh_pacer_tick, fh_pacer_wants_pair, FhPacerOptions, FhRequest,

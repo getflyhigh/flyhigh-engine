@@ -1,8 +1,5 @@
 enable f16;
-// Fast render's input stage: source texture (rgba8unorm) -> network input [3][oh][ow] f16 (BGR), the antialiased
-// downscale of interp.wgsl (separable triangle = torch interpolate antialias=True) applied to the replicate-padded
-// frame (iw x ih = the 32-aligned working size) in one pass, all three channels per thread. Replaces tex_in at full
-// resolution followed by interp: no full-resolution tensor is written or read.
+// Fast render input: texture -> network input [3][oh][ow] f16 (BGR), interp.wgsl's antialiased downscale in one pass
 struct P { w: u32, h: u32, iw: u32, ih: u32, ow: u32, oh: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var<storage, read_write> outp: array<f16>;

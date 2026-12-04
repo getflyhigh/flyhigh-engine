@@ -1,6 +1,5 @@
 enable f16;
-// Visibility blend weights: softmax over the 3 logits, wA = p0 + 0.5*p2, wB = p1 + 0.5*p2.
-// Input [3,h,w] -> output [2,h,w]. f16 I/O, f32 math.
+// Visibility blend weights: softmax over the 3 logits, wA = p0 + 0.5*p2, wB = p1 + 0.5*p2; [3,h,w] -> [2,h,w]
 struct Par { h: u32, w: u32, c0: u32, scale: f32 };   // vis may be a view
 @group(0) @binding(0) var<storage, read> vis: array<f16>;
 @group(0) @binding(1) var<storage, read_write> outp: array<f16>;

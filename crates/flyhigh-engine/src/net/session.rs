@@ -26,10 +26,8 @@ impl Session {
     pub fn new(gpu: &Gpu, blob: &Blob, ops: &[Value], w: u32, h: u32, k: u32, t: f32) -> Session {
         Session::new_int(gpu, blob, ops, w, h, k, t, w, h, &NetOpts::new(blob))
     }
-    // Internal-resolution mode (LSFG's trick for high output resolutions): the network runs on the frames downscaled
-    // to iw x ih (antialiased), and only the final render (warp + blend + residual) runs at the output size, with the
-    // flow scaled by the output/internal ratio per axis. iw == w && ih == h is the plain full-resolution path.
-    #[allow(clippy::too_many_arguments)] // the Core `Session` is the public constructor; the tools and the plan tests call this
+    // the network runs at iw x ih (antialiased downscale); only the final render runs at w x h
+    #[allow(clippy::too_many_arguments)]
     pub fn new_int(
         gpu: &Gpu,
         blob: &Blob,
@@ -63,7 +61,6 @@ impl Session {
         plan.push(gpu.compute_step("rgba_out", &[&r.buf], bytemuck::bytes_of(&rp), &out_rgba, workgroups_2d(w, h, 1)));
         Session { w, h, wp, hp, k, t, in_a, in_b, out_rgba, plan, env }
     }
-    // upload two RGBA8 frames (w*h*4 bytes each) and run the whole plan in one submit
     pub fn submit(&self, gpu: &Gpu, a_rgba: &[u8], b_rgba: &[u8]) {
         debug_assert!(a_rgba.len() == (self.w * self.h * 4) as usize && b_rgba.len() == a_rgba.len());
         gpu.queue.write_buffer(&self.in_a, 0, a_rgba);

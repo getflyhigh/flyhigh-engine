@@ -75,7 +75,6 @@ impl Gpu {
         };
         let mut steps = vec![s];
         if o.flags & 4 != 0 {
-            // nearest-source regions (near_*.wgsl): where the warped frames disagree over a region, the nearer frame
             let np = NearParams { h: a.h, w: a.w, hq: ftq.h, wq: ftq.w, f0: ftq.c0, fsx: o.fsx, fsy: o.fsy, _a: 0 };
             let cells = (ftq.h * ftq.w) as usize;
             let (d, k) = (self.alloc(2 * cells), self.alloc(2 * cells));
@@ -101,7 +100,7 @@ impl Gpu {
         }
         (Tensor { buf: out, c: 3, h: a.h, w: a.w, c0: 0, scale: 1.0 }, steps)
     }
-    // fused blend_weights + 2 mul + add: out[c] = wa[c] * pA + wb[c] * pB with (pA, pB) = blend weights of `vis` (view ok)
+    // fused blend_weights + 2 mul + add: out[c] = wa[c] * pA + wb[c] * pB, (pA, pB) the blend weights of `vis` (a view)
     pub fn blendmix(&self, wa: &Tensor, wb: &Tensor, vis: &Tensor) -> OpOutput {
         debug_assert!(wa.is_plain() && wb.is_plain() && wa.c == 3 && wb.c == 3);
         let out = self.alloc(wa.n());

@@ -1,13 +1,9 @@
-// Camera warp, the best shift of a pyramid level (warp/gpu.rs): the candidate with the least difference among those overlapping at least
-// 40 % of the grid, refined to a fraction of a cell by a parabola through its neighbours. Writes [sx, sy, valid,
-// difference] in pixels. Run per level: over the coarse search, where the shift is valid only when its minimum stands out
-// (a flat or changing picture has none), and over each finer search around it (warp_refine.wgsl), which keeps that
-// verdict.
+// Camera warp, best shift of a pyramid level: [sx, sy, valid, difference] in px; only the coarse level sets valid
 struct P { fine: u32, _a: u32, rx: i32, ry: i32, ncx: u32, ncy: u32, cw: f32, ch: f32 };
 @group(0) @binding(0) var<storage, read> sad: array<f32>;
 @group(0) @binding(1) var<storage, read_write> best: array<f32>;
 @group(0) @binding(2) var<uniform> p: P;
-@group(0) @binding(3) var<storage, read> coarse: array<f32>;   // the coarse result, read by the fine pass
+@group(0) @binding(3) var<storage, read> coarse: array<f32>;
 
 var<workgroup> s_v: array<f32, 256>;
 var<workgroup> s_i: array<u32, 256>;
@@ -43,7 +39,6 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
     let v0 = s_v[0];
     let mean = s_sum[0] / max(s_n[0], 1.0);
     let cx = i32(s_i[0] % p.ncx); let cy = i32(s_i[0] / p.ncx);
-    // sub-cell: the vertex of the parabola through the minimum and its two neighbours, per axis
     var fx = 0.0; var fy = 0.0;
     let l = value(cx - 1, cy); let r = value(cx + 1, cy);
     if (l < 1e8 && r < 1e8 && l + r - 2.0 * v0 > 1e-6) { fx = clamp(0.5 * (l - r) / (l + r - 2.0 * v0), -0.5, 0.5); }

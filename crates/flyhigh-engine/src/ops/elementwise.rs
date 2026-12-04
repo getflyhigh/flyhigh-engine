@@ -34,9 +34,7 @@ impl Gpu {
 }
 
 impl Gpu {
-    // channel-range copy into `out` at channel dst0 from up to 7 inputs (input 0 starting at channel off0), as one
-    // `chcopy` dispatch — keeps the whole frame inside one compute pass (buffer copies split passes: ~10% of K=2 time)
-    // `first`: (channel offset, channel count) read from input 0; `size`: (h, w) of every input
+    // one `chcopy` dispatch keeps the frame in one compute pass (buffer copies split passes, ~10% of K=2 time)
     fn chcopy(&self, ins: &[&Tensor], first: (u32, u32), out: &Rc<Buffer>, dst0: u32, size: (u32, u32)) -> Step {
         let ((off0, nch0), (h, w)) = (first, size);
         debug_assert!(!ins.is_empty() && ins.len() <= 7 && (h * w).is_multiple_of(2));
@@ -49,7 +47,7 @@ impl Gpu {
             acc += if k == 0 { nch0 } else { t.c };
             ends[k] = acc;
             offs[k] = if k == 0 { off0 } else { t.c0 };
-            scl[k] = t.scale; // views: read at their channel offset, scaled
+            scl[k] = t.scale;
         }
         for e in ends.iter_mut().skip(ins.len()) {
             *e = acc;
@@ -59,7 +57,6 @@ impl Gpu {
         self.compute_step("chcopy", &bufs, bytemuck::bytes_of(&p), out, ((acc * hw2).div_ceil(256), 1, 1))
     }
     pub fn slice(&self, x: &Tensor, a: u32, b: u32) -> OpOutput {
-        // a view: no dispatch
         (x.view(a, b), vec![])
     }
     pub fn concat(&self, ts: &[Tensor]) -> OpOutput {
@@ -81,7 +78,6 @@ impl Gpu {
 }
 
 impl Gpu {
-    // materialize a view into a plain tensor (one chcopy dispatch); plain tensors pass through for free
     pub fn mat(&self, x: &Tensor) -> OpOutput {
         if x.is_plain() {
             return (x.clone(), vec![]);

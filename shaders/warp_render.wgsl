@@ -1,7 +1,4 @@
-// Camera warp, the render (warp/gpu.rs): the frame turned by the camera motion since it was made. Each output pixel's
-// ray is turned back by the yaw and pitch of the turn (sx, sy) pixels at the centre at focal length f, and the frame is
-// sampled there; where that falls outside the frame (the strip the camera turned towards) the clamped edge is
-// blurred; blocks locked to the screen (the grown mask, softened) keep their own pixels.
+// Camera warp render: rays turned back by the turn's yaw / pitch; out-of-frame edges blurred, locked blocks kept
 struct P { w: u32, h: u32, gw: u32, gh: u32, sx: f32, sy: f32, f: f32, _a: f32 };
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
@@ -21,8 +18,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let c = 0.5 * size;
     let px = vec2<f32>(f32(gid.x) + 0.5, f32(gid.y) + 0.5);
     // camera space: x right, y down, z forward
-    // the calibrated gain is pixels at the centre per count over small steps, so the angle grows linearly with the
-    // counts: a 300 px turn is 300 / f radians, not atan(300 / f)
+    // the gain is linear in counts: a 300 px turn is 300 / f radians, not atan(300 / f)
     let ty = p.sx / p.f; let tp = p.sy / p.f;
     var d = vec3<f32>((px - c) / p.f, 1.0);
     let cy = cos(ty); let sy = sin(ty);
@@ -41,7 +37,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         } }
         col /= 25.0;
     }
-    // the grown mask, interpolated between block centres
     let g = px / 8.0 - 0.5;
     let g0 = vec2<i32>(floor(g)); let fr = g - floor(g);
     let m = mix(mix(locked(g0.x, g0.y), locked(g0.x + 1, g0.y), fr.x),

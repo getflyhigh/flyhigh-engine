@@ -10,11 +10,7 @@ use bytemuck::{Pod, Zeroable};
 use serde_json::Value;
 use std::collections::HashMap;
 
-// Host-pool session (the browser extension's shape): the host owns N input frame textures (a history ring it also
-// presents from) and M output textures; the runtime runs the pair stage on any two input slots and then any number of
-// mids (any t, rewritten in place) into an output slot or the canvas. Pair and mid plans are static; t is a uniform.
-// The texture in / out steps of a slot are built once and cached (keyed by slot index): building one creates a uniform
-// buffer and a bind group, which in the browser are garbage-collected JS objects (per-frame churn otherwise).
+// slot texture steps are cached by slot index: each is a uniform buffer and a bind group (browser GC churn)
 pub struct SessionExt {
     pub w: u32,
     pub h: u32,
@@ -34,14 +30,13 @@ pub struct SessionExt {
     pub env: HashMap<String, Tensor>,
     pub net: NetOpts,
     in_steps: std::cell::RefCell<HashMap<(usize, bool), Step>>, // (slot, is B) -> tex_in step
-    out_steps: std::cell::RefCell<HashMap<usize, Step>>,        // slot -> tex_out step
-    fast: Option<(wgpu::Sampler, f32, f32)>,                    // fast render: sampler, flow scale x / y
-    fast_steps: std::cell::RefCell<FastRenderCache>,            // (slot A, slot B, out) -> render_tex
+    out_steps: std::cell::RefCell<HashMap<usize, Step>>,
+    fast: Option<(wgpu::Sampler, f32, f32)>, // fast render: sampler, flow scale x / y
+    fast_steps: std::cell::RefCell<FastRenderCache>, // (slot A, slot B, out) -> render_tex
     age_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>, // fast render + static: (slot A, slot B) -> age pass
-    carry: Option<CarriedPair>,                                 // the pair plan for a frame A that was the last frame B
-    tile_step: std::cell::RefCell<Option<Step>>,                // fast render + static: the age plane's tile maxima
+    carry: Option<CarriedPair>,
+    tile_step: std::cell::RefCell<Option<Step>>,
 }
-// the cached render_tex step of a (slot A, slot B, out) triple with its uniform buffer and the parameters it holds
 type FastRenderCache = HashMap<(usize, usize, usize), (Step, Buffer, RenderTexParams)>;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -68,7 +63,7 @@ struct RenderTexParams {
     _c: u32,
 }
 impl SessionExt {
-    #[allow(clippy::too_many_arguments)] // the Core `Session` is the public constructor; the tools and the plan tests call this
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         gpu: &Gpu,
         blob: &Blob,
@@ -182,7 +177,6 @@ impl SessionExt {
         }
         Ok(())
     }
-    // fast mid stage: FiLM(t) .. maps, then render_tex from the pair's two source textures into output slot `out`
     pub fn mid_steps_fast(
         &self,
         gpu: &Gpu,
@@ -194,7 +188,7 @@ impl SessionExt {
         s.push(self.render_tex_step(gpu, a, b, out, None));
         s
     }
-    // the render_tex step alone; `linear_t`: Some(t) reuses maps computed at t = 0.5 for phase t (else as computed)
+    // `linear_t`: Some(t) reuses maps computed at t = 0.5 for phase t
     pub fn render_tex_step(
         &self,
         gpu: &Gpu,
@@ -324,7 +318,6 @@ impl SessionExt {
                 .or_insert_with(|| gpu.tex_in_step(view, if is_b { &self.b } else { &self.a }, self.w, self.h)),
         )
     }
-    // fast render: source texture -> network input at the internal size (tex_down.wgsl), cached per slot
     fn tex_down_cached(&self, gpu: &Gpu, slot: usize, view: &wgpu::TextureView, is_b: bool) -> Step {
         let mut c = self.in_steps.borrow_mut();
         clone_step(c.entry((slot, is_b)).or_insert_with(|| {
@@ -375,12 +368,10 @@ impl SessionExt {
         let mut c = self.out_steps.borrow_mut();
         clone_step(c.entry(slot).or_insert_with(|| gpu.tex_out_step(&self.render, view, self.w, self.h, false)))
     }
-    // pair stage: input slots ia (previous) and ib (current) -> A, B tensors -> encoders, flow, fine iterations
     pub fn pair_steps(&self, gpu: &Gpu, ia: usize, ib: usize) -> Vec<Step> {
         self.pair_steps_views(gpu, (ia, &self.ins[ia].1), (ib, &self.ins[ib].1))
     }
-    // pair stage on two texture views of a host-owned ring (gen_tex.rs), keyed by the host's slot index (cache key: the
-    // view behind a slot must never change)
+    // the cache key is the host's slot index: the view behind a slot must never change
     pub fn pair_steps_views(
         &self,
         gpu: &Gpu,
@@ -446,7 +437,6 @@ impl SessionExt {
     pub fn carries(&self) -> bool {
         self.carry.is_some()
     }
-    // fast render + static protection: the age pass over the two source textures, cached per slot pair
     fn age_step(&self, gpu: &Gpu, a: (usize, &wgpu::TextureView), b: (usize, &wgpu::TextureView), s: &mut Vec<Step>) {
         let Some(age) = self.env.get("fast:age") else { return };
         let mut c = self.age_steps.borrow_mut();
@@ -500,13 +490,12 @@ impl SessionExt {
             })));
         }
     }
-    // mid stage for the t last set: FiLM(t) .. render -> output slot `slot` (view `out`)
     pub fn mid_steps(&self, gpu: &Gpu, slot: usize, out: &wgpu::TextureView) -> Vec<Step> {
         let mut s: Vec<Step> = self.plan_mid.iter().map(clone_step).collect();
         s.push(self.tex_out_cached(gpu, slot, out));
         s
     }
-    // mid stage into a one-off target (the canvas' current texture changes every frame: not cached)
+    // not cached: the canvas' current texture changes every frame
     pub fn mid_steps_view(&self, gpu: &Gpu, out: &wgpu::TextureView, bgra: bool) -> Vec<Step> {
         let mut s: Vec<Step> = self.plan_mid.iter().map(clone_step).collect();
         s.push(gpu.tex_out_step(&self.render, out, self.w, self.h, bgra));

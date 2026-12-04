@@ -1,6 +1,4 @@
-// End-to-end on a real GPU: load the shipped model, push moving frames through the generator, check the in-betweens.
-// Ignored by default (needs a GPU with shader-f16): `cargo test --release -- --ignored`. On a device without f16
-// the tests print why and pass, so a CI runner without a usable GPU does not fail the build.
+// on a device without shader-f16 the tests print why and pass, so a CI runner without a usable GPU stays green
 use flyhigh_engine::api::{Engine, Generator, Mode, Options};
 use std::path::PathBuf;
 
@@ -19,7 +17,6 @@ fn engine() -> Option<Engine> {
     }
 }
 
-// a soft pattern shifted `dx` px to the right: the in-between of two shifts should sit between them
 fn frame(dx: f32) -> Vec<u8> {
     let mut v = vec![0u8; (W * H * 4) as usize];
     for y in 0..H {
@@ -88,7 +85,6 @@ fn odd_frame_widths_work() {
     assert_eq!(out[0].rgba.len(), 266 * 150 * 4);
 }
 
-// a static box (a HUD panel with text-like stripes) over the moving pattern
 fn with_hud(mut v: Vec<u8>) -> Vec<u8> {
     for y in 40..100u32 {
         for x in 30..140u32 {
@@ -100,7 +96,6 @@ fn with_hud(mut v: Vec<u8>) -> Vec<u8> {
             v[o + 3] = 255;
         }
     }
-    // and a 1 px crosshair
     for i in 0..21u32 {
         for (x, y) in [(118 + i, 140), (128, 130 + i)] {
             let o = ((y * W + x) * 4) as usize;
@@ -111,7 +106,6 @@ fn with_hud(mut v: Vec<u8>) -> Vec<u8> {
     }
     v
 }
-// mean error in a rectangle (x0..x1, y0..y1)
 fn rect_mae(a: &[u8], b: &[u8], r: (u32, u32, u32, u32)) -> f64 {
     let (mut s, mut n) = (0f64, 0u64);
     for y in r.2..r.3 {
@@ -143,7 +137,7 @@ fn hud_mae(a: &[u8], b: &[u8]) -> f64 {
 #[ignore]
 fn keep_static_holds_a_hud_still_over_motion() {
     let Some(e) = engine() else { return };
-    // the HUD has to be static for a while before it is protected: feed a pan of 12 frames, check the last interval
+    // the HUD must stay static for a while before it is protected, hence a 12-frame pan
     let mid = with_hud(frame(11.0 * 12.0 + 6.0));
     let run = |keep: bool| {
         let mut o = Options::new(W, H);
@@ -170,11 +164,10 @@ fn keep_static_holds_a_hud_still_over_motion() {
         g.push(&e, &with_hud(frame(0.0)), 2).unwrap();
         g.push(&e, &with_hud(frame(12.0)), 2).unwrap().remove(0).rgba
     };
-    // (kernel choices may differ between two builds: compare loosely)
+    // kernel choices may differ between two builds: compare loosely
     eprintln!("one static pair: protection on vs off MAE {:.3}", mae(&young, &young_off));
     assert!(mae(&young, &young_off) < 0.05, "one static pair is not enough to protect anything");
     let (off, on) = (run(false), run(true));
-    // the crosshair and the world around the HUD (where a ghost of the HUD would be dragged by the motion)
     let (cross, ring) = ((112, 145, 124, 157), (140, 175, 40, 100));
     eprintln!(
         "crosshair MAE: off {:.2}, on {:.2} | right of the HUD: off {:.2}, on {:.2}",
@@ -199,7 +192,6 @@ fn keep_static_holds_a_hud_still_over_motion() {
     assert!(mae(&on, &mid) <= mae(&off, &mid) + 0.05, "and the rest of the frame is not worse");
 }
 
-// line art panned `dy` px down: thin dark lines over flat fills, the way anime draws a character
 fn line_art(dy: f32) -> Vec<u8> {
     let mut v = vec![0u8; (W * H * 4) as usize];
     for y in 0..H {
@@ -222,8 +214,6 @@ fn line_art(dy: f32) -> Vec<u8> {
 #[ignore]
 fn keep_static_leaves_line_art_on_a_pan_alone() {
     let Some(e) = engine() else { return };
-    // a fill pixel between where a thin line is in two frames reads unchanged in both: it is not an overlay, and
-    // protecting it erased the in-between's line there (a dotted outline on anime pans)
     let run = |keep: bool| {
         let mut o = Options::new(W, H);
         o.keep_static = keep;
@@ -238,8 +228,7 @@ fn keep_static_leaves_line_art_on_a_pan_alone() {
         last
     };
     let (off, on) = (run(false), run(true));
-    // against the true in-between: with protection the still test waits for three unchanged pairs, so the two
-    // renders differ where the unprotected one holds a fill pixel for one pair; protection must not add wrong pixels
+    // protection may differ where the unprotected render holds a fill pixel for a pair, but must not add wrong pixels
     let truth = line_art(12.5 * 6.0);
     let wrong = |img: &[u8]| {
         img.chunks(4).zip(truth.chunks(4)).filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 30)).count()
@@ -253,9 +242,6 @@ fn keep_static_leaves_line_art_on_a_pan_alone() {
 #[ignore]
 fn keep_static_after_a_still_camera_has_no_coincidence_ghost() {
     let Some(e) = engine() else { return };
-    // the camera stands still for 10 frames (every pixel ages), then pans 12 px a frame under the HUD. Pixels of the
-    // moving pattern that match by coincidence must not be held as overlays in the first moving pair (they rendered as
-    // a speckled half-step ghost), and the HUD must be held again once it has stayed put over the motion twice.
     let run = |keep: bool| {
         let mut o = Options::new(W, H);
         o.keep_static = keep;
@@ -271,7 +257,7 @@ fn keep_static_after_a_still_camera_has_no_coincidence_ghost() {
         mids
     };
     let (off, on) = (run(false), run(true));
-    // mids[k] is the middle of the pair (k, k + 1): the first moving pair is k = 9, its truth the pattern at 6 px
+    // mids[k] is the middle of pair (k, k + 1): the first moving pair is k = 9, its truth the pattern at 6 px
     let truth = |k: usize| with_hud(frame(if k < 9 { 0.0 } else { (k as f32 - 9.0) * 12.0 + 6.0 }));
     let first = (mae(&on[9], &truth(9)), mae(&off[9], &truth(9)));
     eprintln!("first moving pair vs truth: protection on {:.2}, off {:.2}", first.0, first.1);
@@ -325,9 +311,7 @@ fn fast_render_matches_the_exact_render() {
     }
 }
 
-// Frame B of a pair is frame A of the next, and a generator takes over what its encoder made of that frame instead
-// of running it again. A generator that has seen one pair only cannot have taken anything over: frame for frame the
-// two must agree to the byte (static protection off: its state is the one thing a fresh generator lacks).
+// static protection is off: its state is the one thing a fresh generator lacks
 #[test]
 #[ignore]
 fn frames_do_not_depend_on_what_was_carried_over() {
@@ -369,8 +353,6 @@ fn frames_do_not_depend_on_what_was_carried_over() {
     }
 }
 
-// A tiled conv leaves out the K tiles that lie wholly inside input channels known to be zero. Every tile shape, with
-// split-K and without, with a residual and without, gives the values it gives when it runs every tile.
 #[test]
 #[ignore]
 fn zero_input_channels_leave_a_tiled_conv_unchanged() {

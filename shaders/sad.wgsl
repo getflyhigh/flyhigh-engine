@@ -1,6 +1,5 @@
 enable f16;
-// Luma SAD cost volume: for displacement c (dy,dx in [-r,r]), out = 3x3 average (zero-padded,
-// /9) of |la(y,x) - lb(y+dy,x+dx)| with lb edge-clamped. (2r+1)^2 channels. f16 I/O, f32 math.
+// Luma SAD cost volume: a channel per (dy,dx) in [-r,r]^2, 3x3 zero-padded mean of |la(y,x) - lb(y+dy,x+dx)|
 struct Par { h: u32, w: u32, radius: u32, span: u32 };
 @group(0) @binding(0) var<storage, read> la: array<f16>;
 @group(0) @binding(1) var<storage, read> lb: array<f16>;

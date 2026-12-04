@@ -1,4 +1,3 @@
-// Pure logic, no GPU: the f32 shader rewrite, conv kernel candidate lists, the cadence (re-timing) decision.
 use flyhigh_engine::gen_tex::{cadence_retime, Retime};
 use flyhigh_engine::gmhs::PairStats;
 use flyhigh_engine::{
@@ -60,15 +59,13 @@ fn tensor_core_candidates_need_the_feature_and_direct_needs_its_shape() {
 }
 
 fn pairs(spec: &[(f32, bool, bool)]) -> VecDeque<PairStats> {
-    // (changed, jump, cut)
     spec.iter().map(|&(changed, jump, cut)| PairStats { changed, jump, cut, ..PairStats::default() }).collect()
 }
 const ORDER: [usize; 3] = [0, 1, 2];
 
 #[test]
 fn still_shot_on_twos_renders_from_the_transition_pair() {
-    // a drawing changes every other frame on a static camera: pairs alternate "new drawing" / "held copy";
-    // the current pair (index 4) is a step, the lookahead pair a hold
+    // a drawing on twos over a static camera: the current pair (index 4) is a step, the lookahead pair a hold
     let h = pairs(&[
         (0.1, false, false),
         (0.0, false, false),
@@ -101,7 +98,6 @@ fn continuous_motion_and_plain_holds_are_left_alone() {
     let every =
         pairs(&[(0.5, true, false), (0.5, true, false), (0.5, true, false), (0.5, true, false), (0.5, true, false)]);
     assert_eq!(cadence_retime(&every, &ORDER, 0.5), None);
-    // nothing changes in the window: a hold, nothing to re-time
     let hold = pairs(&[(0.0, false, false), (0.0, false, false), (0.0, false, false), (0.0, false, false)]);
     assert_eq!(cadence_retime(&hold, &ORDER, 0.5), None);
 }

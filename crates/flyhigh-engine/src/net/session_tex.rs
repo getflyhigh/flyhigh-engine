@@ -4,10 +4,6 @@ use crate::gpu::memory::Charge;
 use crate::{build_network, clone_step, Blob, Gpu, NetOpts, Step, Tensor, TuneTable};
 use serde_json::Value;
 
-// Texture-to-texture session: the two input frames live in GPU textures (filled by copyExternalImageToTexture from a
-// video / canvas / ImageBitmap, or by any texture copy), the output goes to a storage texture view (the canvas'
-// current texture). Inputs ping-pong: `next_input()` is the texture to fill for the newest frame; `run` reads the
-// previous one as A and the newest as B. No CPU bytes anywhere.
 pub struct SessionTex {
     pub w: u32,
     pub h: u32,
@@ -27,7 +23,7 @@ pub struct SessionTex {
     _owned_slots: [Charge; 2],
 } // [texture][0 = as A, 1 = as B]: built once, the ping-pong only swaps them
 impl SessionTex {
-    #[allow(clippy::too_many_arguments)] // the Core `Session` is the public constructor; the tools and the plan tests call this
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         gpu: &Gpu,
         blob: &Blob,
@@ -83,7 +79,6 @@ impl SessionTex {
     pub fn ready(&self) -> bool {
         self.pushed.get() >= 2
     }
-    // the full per-frame step list: tex_in(prev -> A), tex_in(cur -> B), network, tex_out(render -> out)
     pub fn frame_steps(&self, gpu: &Gpu, out: &wgpu::TextureView, bgra: bool) -> Vec<Step> {
         let (prev, cur) = (self.cur.get() ^ 1, self.cur.get());
         let mut steps = vec![clone_step(&self.in_steps[prev][0]), clone_step(&self.in_steps[cur][1])];

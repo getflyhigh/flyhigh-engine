@@ -1,12 +1,5 @@
-// The reference native host: a window that plays any ffmpeg input (video file, image pattern, capture device) through
-// the engine's Stream and Pacer, the shape of "plug the engine in and it works". No CPU readback: source frames go into
-// the Stream's input ring, synthesised frames land in its output slots, and the window blits whichever slot the Pacer
-// names on each display tick. Everything a native host has to do is in this file, and nothing else.
-//   flyhigh-player <input> [mode=auto|2..8|hz|target:N] [hz=<display rate>] [realtime|video] [cadence] [repair=1]
-//                  [k=1] [IWxIH] [fps=<source rate>] [seconds=N] [trace=<file>]
-// Decoding runs on a thread (ffmpeg pipe, paced to the source rate); the main thread writes frames into slots,
-// classifies pairs, feeds the Pacer and ticks it at the display rate (a timer at `hz`, default the monitor's refresh
-// rate). `seconds=N` exits after N s, `trace=` writes the session as `trace v1` for `flyhigh-dev replay`.
+// flyhigh-player <input> [mode=auto|2..8|hz|target:N] [hz=<display rate>] [realtime|video] [cadence] [repair=1]
+//                [k=1] [IWxIH] [fps=<source rate>] [seconds=N] [trace=<file>]
 use anyhow::{Context, Result};
 use flyhigh_engine::pacer::{Frame, Pacer, PacerOptions, RateMode, SourceFrame, Stage};
 use flyhigh_engine::stream::{IntervalKind, Mode, Stream, StreamOptions};
@@ -34,8 +27,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 const INPUTS: u32 = 12;
 const OUTPUTS: u32 = 8;
 const MAX_OUTPUTS: usize = 24;
-/// A generated frame waits in the Pacer's queue for its tick: its slot is not written again before it was shown, or,
-/// for a frame the Pacer dropped, this long after it was due.
+/// A generated frame's slot is kept until it is shown or, if the Pacer dropped it, this long after it was due.
 const OUTPUT_HOLD_MS: f64 = 250.0;
 /// Source slots kept out of the ring's way: frames the Pacer may still present.
 const HISTORY: usize = 8;
@@ -228,7 +220,6 @@ impl Player {
         free[out] = now.max(due_ms) + OUTPUT_HOLD_MS;
         out
     }
-    /// Generates the Pacer's requests through the Stream and reports each.
     fn generate(&mut self, now: f64, requests: Vec<flyhigh_engine::pacer::Request>) {
         for r in requests {
             let out = self.acquire_output(now, r.due_ms);
@@ -244,7 +235,6 @@ impl Player {
             self.output_free_at[out] = 0.0;
         }
     }
-    /// A decoded source frame: into a slot, classified, handed to the Pacer, pushed into the Stream.
     fn source(&mut self, rgba: &[u8]) {
         let now = self.now_ms();
         let recent = self.recent.clone();
@@ -282,9 +272,7 @@ impl Player {
         let frame = SourceFrame { id: slot as u32, pts_ms: pts, kind, motion, skipped: 0 };
         let flush = self.pacer.source_frame(now, frame);
         self.generate(now, flush);
-        // nothing will be generated from this pair (a cut, a held frame, a factor of 1): the pair stage is left out.
-        // Until the costs are measured every pair runs: the measurement needs one, and on the seeds the Pacer may
-        // want none
+        // until the costs are measured every pair runs: measuring needs one, and on the seeds the Pacer may want none
         let pushed = if self.pacer.wants_pair() || !self.costs_measured {
             self.stream.push(self.engine.gpu(), slot, pts)
         } else {
@@ -313,7 +301,6 @@ impl Player {
             self.recent.pop_front();
         }
     }
-    /// GPU time of the pair and of one generated frame, once, from timestamp queries: the Pacer's budget.
     fn measure_costs(&mut self) {
         let now = self.now_ms();
         let pair = self.stream.pair_cost_ms(self.engine.gpu());
@@ -352,7 +339,6 @@ impl Player {
         if self.exiting {
             return;
         }
-        // 1. decoded frames (ffmpeg paces them to the source rate)
         while !self.done {
             match self.rx.try_recv() {
                 Ok(src) => self.source(&src),
@@ -363,7 +349,6 @@ impl Player {
                 }
             }
         }
-        // 2. the display tick
         let now = Instant::now();
         if now >= self.next_tick {
             self.tick();
@@ -457,7 +442,6 @@ impl ApplicationHandler for Player {
             .with_inner_size(winit::dpi::PhysicalSize::new((self.w / 2).max(640), (self.h / 2).max(360)));
         let window = std::sync::Arc::new(el.create_window(attrs).expect("window"));
         if self.cfg.hz <= 0.0 {
-            // the monitor's refresh rate is the display tick rate; 60 when the window system does not say
             let hz = window
                 .current_monitor()
                 .and_then(|m| m.refresh_rate_millihertz())
@@ -501,8 +485,6 @@ impl ApplicationHandler for Player {
     }
 }
 
-// Model directory: FH_MODEL_DIR, else the repository's `models/` (two levels above this example), else `models/`
-// next to the executable (a copied install).
 fn model_dir() -> Result<std::path::PathBuf> {
     if let Some(d) = std::env::var_os("FH_MODEL_DIR") {
         return Ok(std::path::PathBuf::from(d));
@@ -639,7 +621,7 @@ fn main() -> Result<()> {
     if cfg.trace.is_some() {
         pacer.record(&format!("flyhigh-player {} {:?}", cfg.input, cfg.mode));
     }
-    // decoder thread: ffmpeg -> raw RGBA frames, paced to the source rate so a file is not slurped ahead of time
+    // paced to the source rate so a file is not slurped ahead of time
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(4);
     let input = cfg.input.clone();
     std::thread::spawn(move || {

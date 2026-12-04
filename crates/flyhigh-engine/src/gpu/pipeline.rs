@@ -3,12 +3,8 @@
 use crate::Gpu;
 use std::rc::Rc;
 
-// render.wgsl with static protection (keep_static.wgsl): a warp source within 1 px of a protected pixel (age >= min_age) is
-// an overlay, not the moving world, so it is not used: the other frame's source is taken alone, and when both land on
-// protected pixels the pixel keeps the unwarped average of the two frames; the residual is dropped there too. The rule
-// goes in at render.wgsl's "static hook", after the (soft or decisive) blend weights. With bit 3 of the mode word the
-// caller has bound the age plane's tile maxima (age_tiles.wgsl): where a tile's largest age protects nothing, the
-// nine reads around a source are known to find nothing.
+// render.wgsl plus static protection at its "static hook": a source within 1 px of a protected pixel is an overlay,
+// so the other frame's is taken alone, or the unwarped average when both are; mode bit 3 binds the age tile maxima
 pub(crate) fn render_static_src() -> String {
     let src = include_str!("../../../../shaders/render.wgsl");
     let helper = "@group(0) @binding(7) var<storage, read> age: array<f16>;\n\
@@ -26,7 +22,7 @@ fn on_static(gx: f32, gy: f32) -> bool {\n\
     var raw = 0.0;\n\
     stillw = stillw * select(0.0, 1.0, abs(f32(age[y * pp.W + x])) >= STILL_RUN);\n\
     if (sa && sb) { rk = 0.0; raw = 1.0; } else if (sa) { rk = 0.0; bwa = 0.0; bwb = 1.0; } else if (sb) { rk = 0.0; bwa = 1.0; bwb = 0.0; }\n";
-    // the static variant believes the still test only where the pixel stayed for STILL_RUN pairs: elsewhere it is not run
+    // the static variant trusts the still test only where the pixel stayed for STILL_RUN pairs
     let still_hook = "        // still hook\n";
     let still_rule = "        open = abs(f32(age[y * pp.W + x])) >= STILL_RUN;\n";
     let out_old = "        outp[(c * pp.H + y) * pp.W + x] = f16(o[c]);";
@@ -159,14 +155,10 @@ const KERNELS: &[&str] = &[
     "pan_apply",
 ];
 
-/// The kernel's name as the cache holds it, or None for a name that is not a kernel.
 fn kernel_name(name: &str) -> Option<&'static str> {
     KERNELS.iter().copied().chain(crate::gmhs::PIPES.iter().map(|(k, _, _)| *k)).find(|k| *k == name)
 }
 
-/// The WGSL source and entry point of a kernel by its pipeline name. The narrow tiled-conv variants rewrite the tile
-/// constants of `conv_tiled.wgsl`, `render_static` is generated from `render.wgsl`, `tex_out_bgra` from `tex_out.wgsl`.
-/// None for a name that is not a kernel.
 pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
     fn plain(src: &str, ep: &'static str) -> Option<(String, &'static str)> {
         Some((src.to_string(), ep))
@@ -230,9 +222,7 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         "near_t" => plain(include_str!("../../../../shaders/near_t.wgsl"), "main"),
         "near_apply" => plain(include_str!("../../../../shaders/near_apply.wgsl"), "main"),
         "warp_render" => plain(include_str!("../../../../shaders/warp_render.wgsl"), "main"),
-        // portable tiled conv, narrow variants for small cout: same source, different tile constants
-        // (128 px x 32 ch / 256 thr, 128 x 16 / 128 thr, 128 x 8 / 64 thr) + 32 px x 64 ch / 128 thr for mid-size
-        // convs that would otherwise need split-K
+        // narrow tiled-conv variants for small cout, and a 32 px x 64 ch one for mid-size convs that would need split-K
         "tconv32" | "tconv16" | "tconvn8" | "tconvm32" => {
             let (tx, ty) = match name {
                 "tconv32" => (32u32, 8u32),

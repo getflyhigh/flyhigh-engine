@@ -1,8 +1,4 @@
-// Camera warp, a frame's luma on a gw x gh grid of cells (warp/gpu.rs), 2 x 2 bilinear samples per cell: what the
-// shift search compares. The grid is even in angle, not in pixels: cell columns step the azimuth and rows the
-// elevation of a camera with focal length f, so a turn of the camera is the same shift of cells everywhere (on a flat
-// grid the edges of a wide view move nearly three times as far as the centre). Cells whose samples fall outside the
-// frame (the corners) are -1 and skipped. Kept per frame, so each pair only pays for its newer frame.
+// Camera warp: a frame's luma on a cell grid even in angle (a camera turn shifts every cell alike); off-frame cells -1
 struct P { gw: u32, gh: u32, w: u32, h: u32, f: f32, ha: f32, he: f32, _a: f32 };
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;

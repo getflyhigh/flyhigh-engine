@@ -149,7 +149,6 @@ impl InputCalibrator {
         }
     }
 
-    // Every pair: with the current gain and lag, did the picture move the way the mouse said?
     fn check(&mut self, t0: f64, t1: f64, sx: f64) {
         if !self.state.on {
             return;
@@ -188,8 +187,7 @@ impl InputCalibrator {
         self.state.r = r;
         self.state.lag_ms = lag;
         self.state.gain_x = gx;
-        // the vertical gain at the same lag; when the player barely moved vertically, keep the last one (or the
-        // horizontal one: the same sensitivity, unknown sign until seen)
+        // HACK: no vertical gain yet: borrow the horizontal one (same sensitivity) and hope the axis is not inverted
         let x: Vec<f64> = pairs.iter().map(|p| self.counts_between(p.t0 - lag, p.t1 - lag).1).collect();
         let y: Vec<f64> = pairs.iter().map(|p| p.sy).collect();
         match robust_fit(&x, &y) {
@@ -218,8 +216,7 @@ impl InputCalibrator {
     }
 }
 
-/// Slope through the origin and correlation of `y` on `x`, once refitted without the residuals beyond three times the
-/// median (a cut or a mismeasured shift). None when the counts barely moved.
+/// Slope through the origin and |r| of `y` on `x`, refitted without residuals over three times the median.
 fn robust_fit(x: &[f64], y: &[f64]) -> Option<(f64, f64)> {
     let sxx: f64 = x.iter().map(|v| v * v).sum();
     if x.iter().map(|v| v.abs()).sum::<f64>() < 50.0 || sxx <= 1e-9 {
@@ -243,6 +240,5 @@ fn robust_fit(x: &[f64], y: &[f64]) -> Option<(f64, f64)> {
     let vx: f64 = kx.iter().map(|a| (a - mx).powi(2)).sum();
     let vy: f64 = ky.iter().map(|b| (b - my).powi(2)).sum();
     let r = if vx > 1e-12 && vy > 1e-12 { cov / (vx * vy).sqrt() } else { 0.0 };
-    // the strength of the relation; the sign is the gain's (a game may invert an axis)
     Some((r.abs(), g))
 }

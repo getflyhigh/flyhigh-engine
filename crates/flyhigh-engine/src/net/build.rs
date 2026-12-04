@@ -13,7 +13,6 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-// a buffer whose contents depend on the phase t (a `mul_t` scale uniform, the FiLM MLP output): `f(t)` gives the bytes
 pub type PhaseDep = (Rc<Buffer>, Box<dyn Fn(f32) -> Vec<u8>>);
 pub fn set_t(gpu: &Gpu, deps: &[PhaseDep], t: f32) {
     for (b, f) in deps {
@@ -32,8 +31,7 @@ pub(crate) struct PlanResources {
     pub(crate) carry: Option<CarriedPair>,
 }
 
-/// The pair plan of a session whose frame A was frame B of the pair before: `copies` take over what the encoder made
-/// of that frame, and the pair plan runs without the steps marked in `skip`.
+/// The pair plan for a frame A that was the last frame B: `copies` take over the encoder steps marked in `skip`.
 pub(crate) struct CarriedPair {
     pub copies: Vec<Step>,
     pub skip: Vec<bool>,
@@ -55,24 +53,23 @@ pub struct BuildCtx<'a> {
     pub t: f32,
     pub hs: u32,
     pub ws: u32,
-    pub tune: TuneTable,                   // (cin, cout, h, w, stride) -> chosen conv candidate
-    pub uses: HashMap<String, usize>,      // tensor name -> number of ops reading it (filled by build)
+    pub tune: TuneTable,
+    pub uses: HashMap<String, usize>,
     pub remaining: HashMap<String, usize>, // reads still to come in the UNROLLED plan (buffer liveness)
-    // buffers never released to the arena (inputs, outputs, stage exports), by address; the Weak reserves the
-    // address (see `Gpu::arena_ids`), otherwise a freed pinned buffer's address could pin an unrelated new one
+    // by address; the Weak reserves the address so a freed buffer's address cannot pin a new one
     pub pinned: HashMap<usize, std::rc::Weak<Buffer>>,
-    pub t_deps: Vec<PhaseDep>,                 // t-dependent buffers of the plan (see `set_t`)
-    pub keep_all: bool,                        // FH_ALL_OUTPUTS=1: also compute oracle-only outputs
-    pub cubic: bool,                           // render_pix source sampler (NetOpts::cubic)
-    pub render_flags: u32,                     // render_pix mode word (NetOpts::render_flags)
-    pub static_age: Option<(Rc<Buffer>, u32)>, // static protection age and protecting age (NetOpts::keep_static)
-    pub age_tiles: Option<Rc<Buffer>>,         // the age plane's tile maxima, for the render
-    pub keep: HashSet<String>,                 // tensors that outlive the pair (frame carry): never arena scratch
-    pub fresh: HashSet<String>,                // of those, the ones a copy fills: buffers no step has written before
-    pub built: Vec<(String, usize, usize)>,    // per built op: its output and the plan steps it added
+    pub t_deps: Vec<PhaseDep>,
+    pub keep_all: bool,
+    pub cubic: bool,
+    pub render_flags: u32,
+    pub static_age: Option<(Rc<Buffer>, u32)>, // (age buffer, protecting age)
+    pub age_tiles: Option<Rc<Buffer>>,
+    pub keep: HashSet<String>, // tensors that outlive the pair (frame carry): never arena scratch
+    pub fresh: HashSet<String>, // of those, the ones a copy fills: buffers no step has written before
+    pub built: Vec<(String, usize, usize)>,
     // by name, never by buffer: an arena buffer comes back under another tensor
-    zero_names: HashSet<String>, // tensors that are the output of `zeros` and nothing else since
-    zero_ch: HashMap<String, (u32, u32)>, // concats of those: the longest run of channels that are zeros
+    zero_names: HashSet<String>,
+    zero_ch: HashMap<String, (u32, u32)>, // concats of `zero_names`: the longest run of channels that are zeros
     pub discover: Option<Vec<ConvShape>>,
 } // Some: record conv shapes, pick fixed kernels (autotune discovery)
 
@@ -105,7 +102,6 @@ impl<'a> BuildCtx<'a> {
             discover: None,
         }
     }
-    // `name` is bound to a new tensor: what was known about the old one goes
     fn rebound(&mut self, name: &str) {
         self.zero_names.remove(name);
         self.zero_ch.remove(name);
@@ -116,7 +112,6 @@ impl<'a> BuildCtx<'a> {
     pub fn is_pinned(&self, b: &Rc<Buffer>) -> bool {
         self.pinned.get(&(Rc::as_ptr(b) as usize)).is_some_and(|w| w.as_ptr() == Rc::as_ptr(b))
     }
-    // one op has been built: its inputs were read. Drop names whose last read this was and hand dead buffers to the arena.
     pub fn consume(&mut self, env: &mut HashMap<String, Tensor>, read: Vec<(String, Option<Tensor>)>) {
         for (name, t) in read {
             let left = self
@@ -168,8 +163,7 @@ impl<'a> BuildCtx<'a> {
     }
 }
 
-// While it lives, a tensor of the given size gets a buffer no step has written; the op's scratch still comes from
-// the arena. Without a size the arena hands out nothing at all, and the released buffers return on drop.
+// while alive, a sized output gets a never-written buffer; unsized, the arena hands out nothing
 struct FreshOutput<'a> {
     gpu: &'a Gpu,
     held: Vec<Rc<Buffer>>,
@@ -192,7 +186,6 @@ impl Drop for FreshOutput<'_> {
         }
     }
 }
-// elements of the tensor an op will put out, for the ops whose result outlives the pair
 fn output_elements(op: &Value, env: &HashMap<String, Tensor>, cx: &BuildCtx) -> Option<u32> {
     let x = env.get(names(op, "in").first()?)?;
     match op["op"].as_str()? {
@@ -213,10 +206,6 @@ fn output_elements(op: &Value, env: &HashMap<String, Tensor>, cx: &BuildCtx) -> 
     }
 }
 
-// walk graph.json, allocate buffers and append compute steps to `plan`.
-// Graph-level simplifications applied here (all parity-neutral): slice / scale / neg / mul_t become views (no dispatch);
-// ops whose outputs nobody reads are skipped (oracle-only outputs such as conf/gate/sal/state_out);
-// blend_weights + 2 mul + add fuse into one `blendmix` dispatch.
 pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<Step>, cx: &mut BuildCtx) {
     if cx.uses.is_empty() {
         count_uses(ops, &mut cx.uses);
@@ -241,9 +230,8 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
         for o in &outs {
             cx.rebound(o);
         }
-        // a tensor that outlives the pair is filled by a copy at the start of the next one: its buffer must never
-        // have been another step's scratch earlier in the plan, or that step would write over the copy. Its twin
-        // gets a buffer of its own size too: pinned inside a large released scratch it would keep that from reuse
+        // a tensor that outlives the pair is filled by a copy at the start of the next one, so its buffer must never
+        // have been an earlier step's scratch; its twin gets an own-size buffer too, so it pins no large scratch
         let kept = |o: &Value| names(o, "out").iter().any(|n| cx.keep.contains(n));
         let outlives =
             !cx.keep.is_empty() && (kept(op) || ops.get(i).is_some_and(|next| next["op"] == "add" && kept(next)));
@@ -259,16 +247,15 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
         {
             cx.consume(env, read);
             continue;
-        } // nobody reads it
+        }
         let t = |env: &HashMap<String, Tensor>, i: usize| env[&ins[i]].clone();
-        // kernels that take plain inputs get views materialized first (one chcopy dispatch)
         let mat = |x: Tensor, plan: &mut Vec<Step>| -> Tensor {
             let (y, s) = g.mat(&x);
             plan.extend(s);
             y
         };
-        // oracle outputs stay readable after the run; constants (zeros, the FiLM vector) are written once and must never
-        // become somebody's scratch — a replayed plan would read the previous frame's garbage as "zeros"
+        // oracle outputs stay readable after the run; constants (zeros, the FiLM vector) are written once and must
+        // never become scratch, or a replayed plan reads stale data as "zeros"
         let pin_out =
             cx.keep_all || op["output"].as_bool() == Some(true) || matches!(name, "zeros" | "zeros_like" | "film_mlp");
         let (res, steps): OpOutput = match name {
@@ -296,14 +283,11 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                 let cout = sh[0] as u32;
                 let cin = sh[1] as u32;
                 let stride = op["stride"].as_u64().unwrap_or(1) as u32;
-                // every conv goes through the Tensor-Core implicit GEMM: stride and small cin are handled by the
-                // kernel's gather + K padding; no-activation convs pass a slope of 1 (identity epilogue). The naive
-                // `conv` kernel measured ~1% of peak and cost 45% of the frame.
                 let bias = cx.wb(&w[1]);
                 let slope = if act == 1 { cx.wb(&w[2]) } else { g.ones.clone() };
                 let zero = cx.zero_ch.get(&ins[0]).copied().filter(|_| env[&ins[0]].is_plain()).unwrap_or((0, 0));
                 let x = mat(t(env, 0), plan);
-                // peephole: conv -> add(conv_out, Y) with conv_out used once and Y a plain same-shape tensor => fused residual
+                // peephole: conv -> add(conv_out, Y), conv_out read once, Y plain and same shape => fused residual
                 let (hout, wout) = ((x.h + 2 - 3) / stride + 1, (x.w + 2 - 3) / stride + 1);
                 let mut resid: Option<Tensor> = None;
                 let mut fused_name: Option<String> = None;
@@ -336,13 +320,6 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                     i += 1;
                     continue;
                 }
-                // stride-1 convs on 16-aligned rows: shifted-input kernel, A tile is a direct coopLoad (no gather).
-                // Everything else (stride 2, odd widths) keeps the gathering kernel.
-                // cout >= 64: below that the xshift3 prep (3x input writes) outweighs the conv itself
-                // cout > 32 (64-wide N tile anyway) and 16-aligned rows: the 32-pixel register-blocked direct kernel
-                // (two halves may be in different rows) repays its xshift3 prep; smaller heads stay on the gathering kernel
-                // FH_NAIVE=1 keeps the reference kernel (no tensor cores only); otherwise per-shape autotune among the
-                // applicable candidates (direct / direct64 / tc on coop devices, tiled / tiled8 everywhere)
                 if !g.coop && std::env::var_os("FH_NAIVE").is_some() {
                     let wt = cx.wb(&w[0]);
                     let raw = ConvArgs {
@@ -367,7 +344,7 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                 let x = mat(t(env, 0), plan);
                 g.avgpool(&x, op["k"].as_u64().unwrap() as u32)
             }
-            "warp" => g.warp(&t(env, 0), &t(env, 1)), // image and flow may be views
+            "warp" => g.warp(&t(env, 0), &t(env, 1)),
             "concat" => {
                 let ts: Vec<Tensor> = ins.iter().map(|k| env[k].clone()).collect();
                 let (mut c0, mut run, mut best) = (0u32, (0u32, 0u32), (0u32, 0u32));
@@ -386,9 +363,9 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                     cx.zero_ch.insert(outs[0].clone(), best);
                 }
                 g.concat(&ts)
-            } // inputs may be views
-            "slice" => g.slice(&t(env, 0), op["a"].as_u64().unwrap() as u32, op["b"].as_u64().unwrap() as u32), // view
-            "scale" => (t(env, 0).scaled(op["factor"].as_f64().unwrap() as f32), vec![]), // view
+            }
+            "slice" => g.slice(&t(env, 0), op["a"].as_u64().unwrap() as u32, op["b"].as_u64().unwrap() as u32),
+            "scale" => (t(env, 0).scaled(op["factor"].as_f64().unwrap() as f32), vec![]),
             "mul_t" => {
                 // materialized (not a view) so that t lives in one rewritable uniform: `set_t` retargets the plan
                 let fwd = op["mode"].as_str() == Some("fwd");
@@ -478,11 +455,10 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                     },
                     cx.render_target.as_ref().filter(|_| outs[0] == "render"),
                 )
-            } // flow_tq / vis_tq may be views
+            }
             "convex_upsample" => {
                 let (h, x) = (mat(t(env, 0), plan), mat(t(env, 1), plan));
-                let ub = cx.wb("up.w.bias"); // no activation -> ones slope
-                                             // cout 36: the gathering TC kernel wins here (the direct kernel's xshift3 prep would dominate)
+                let ub = cx.wb("up.w.bias");
                 let (wt36, mut s1) = if !g.coop && std::env::var_os("FH_NAIVE").is_some() {
                     let uw = cx.wb("up.w.weight");
                     let raw = ConvArgs {
@@ -519,7 +495,7 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                 (o, s1)
             }
             "blend_weights" => {
-                // peephole: blend_weights -> (bwA, bwB); mul X,bwA -> t1; mul Y,bwB -> t2; add t1,t2 -> out  ==> one blendmix
+                // peephole: blend_weights -> (bwA, bwB), then X * bwA + Y * bwB, each read once => one blendmix
                 let fused = if i + 3 <= ops.len() {
                     let (m1, m2, ad) = (&ops[i], &ops[i + 1], &ops[i + 2]);
                     let (i1, i2, ia) = (names(m1, "in"), names(m2, "in"), names(ad, "in"));
@@ -592,11 +568,7 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
     cx.gpu.release_scratch();
 }
 
-// The network between two padded input tensors (a, b: [3][hp][wp]) and the rendered frame, with the optional internal
-// resolution (iw x ih; the frame size = full resolution). Appends to `plan`, returns the render tensor and the env.
-// `tune`: a pre-computed kernel choice table (browser: from `autotune`), otherwise the autotuner runs during the build.
-// `net`: repair level, kept maps and render sampler of this session.
-#[allow(clippy::too_many_arguments)] // the Core `Session` is the public constructor; the tools and the plan tests call this
+#[allow(clippy::too_many_arguments)]
 pub fn build_network(
     gpu: &Gpu,
     blob: &Blob,
@@ -614,11 +586,8 @@ pub fn build_network(
     let (r, env, _deps) = build_network_ex(gpu, blob, ops, a, b, k, t, iw, ih, plan, None, tune, net);
     (r, env)
 }
-// Same, optionally split into two plans: `plan` gets the t-independent pair stage (encoders, coarse flow, K fine
-// iterations), `plan_mid` the per-generated-frame stage (FiLM(t), convex upsample, refine, render). The mid plan is
-// re-run for every t: the returned t-dependent buffers are rewritten by `set_t` (no rebuild). Buffers come from the arena
-// (released after their last reader is built); the pair stage's live tensors are pinned so mids never overwrite them.
-#[allow(clippy::too_many_arguments)] // the Core `Session` is the public constructor; the tools and the plan tests call this
+// `plan_mid`: the per-frame stage, re-run per t after `set_t` rewrites the returned buffers
+#[allow(clippy::too_many_arguments)]
 pub fn build_network_ex(
     gpu: &Gpu,
     blob: &Blob,
@@ -669,9 +638,7 @@ pub(crate) fn build_network_with(
     } else {
         gpu.arena.borrow_mut().replace(Vec::new())
     };
-    // the ids are the addresses of this build's arena buffers; a dropped buffer's address is reused by a later session's
-    // buffers, so stale ids let a buffer that never came from the arena enter the free list (which also made the plan's
-    // buffer assignment depend on allocator luck)
+    // stale ids (addresses reused by later buffers) would let non-arena buffers into the free list
     gpu.arena_ids.borrow_mut().clear();
     gpu.reused.borrow_mut().clear();
     let workspace_was = gpu.workspace.replace(resources.workspace.take());
@@ -683,21 +650,17 @@ pub(crate) fn build_network_with(
     cx.render_flags = net.render_flags();
     cx.pin(a);
     cx.pin(b);
-    // static protection: the per-pixel age of static pairs, a fresh zeroed buffer outside the arena (it persists)
-    // fast render: the session renders from its source textures; at an internal size below the frame it also fills the
-    // network inputs straight from them (tex_down), so the full-resolution tensors a / b are never used
     let fast = net.fast_render && internal;
     let static_frames = net.protecting_age();
     let static_p = StaticParams::new(net, wp, hp, wp, hp);
+    // it persists across pairs: a zeroed buffer outside the arena
     let static_age = net.protects().then(|| gpu.zeroed((wp * hp) as usize));
-    // the age pass's own counters (keep_static_age.wgsl): unchanged pairs, and those with the surroundings moving;
-    // the fast path's pass (keep_static_age_tex.wgsl) keeps the two in one plane
+    // counters of unchanged pairs and of moving surroundings; keep_static_age_tex.wgsl packs both in one plane
     let planes = if net.fast_render { 2 } else { 3 };
     let static_state = static_age.as_ref().map(|_| gpu.zeroed((planes * wp * hp) as usize));
     if let Some(st) = &static_state {
         env.insert("static:state".into(), Tensor { buf: st.clone(), c: planes, h: hp, w: wp, c0: 0, scale: 1.0 });
     }
-    // the host's mask (`SessionExt::write_mask`); the zero buffer fills the binding when the session has none
     let mask = net.protection_mask.then(|| gpu.zeroed((wp * hp) as usize));
     if let Some(m) = &mask {
         env.insert("mask".into(), Tensor { buf: m.clone(), c: 1, h: hp, w: wp, c0: 0, scale: 1.0 });
@@ -718,8 +681,7 @@ pub(crate) fn build_network_with(
         plan.push(gpu.compute_step("age_tiles", &[age], bytemuck::cast_slice(&p), &tiles, workgroups_2d(tw, th, 1)));
         cx.age_tiles = Some(tiles);
     }
-    // fast render: the session fills the network inputs straight from its source textures (tex_down.wgsl) and renders
-    // from them too, so the full-resolution tensors a / b are never used
+    // fast render: tex_down fills the inputs from the source textures, so a / b are never used
     if fast {
         let ai = Tensor { buf: gpu.alloc((3 * ihp * iwp) as usize), c: 3, h: ihp, w: iwp, c0: 0, scale: 1.0 };
         let bi = Tensor { buf: gpu.alloc((3 * ihp * iwp) as usize), c: 3, h: ihp, w: iwp, c0: 0, scale: 1.0 };
@@ -745,17 +707,17 @@ pub(crate) fn build_network_with(
         None => cx.tune = gpu.tune.borrow().clone(),
     }
     count_uses(ops, &mut cx.uses); // over the FULL graph, so render_pix's inputs are not treated as dead outputs
-    count_uses_unrolled(ops, k, &mut cx.remaining); // liveness over the unrolled plan
-                                                    // the graph's own render_pix is the last op; in internal mode it is replaced by a full-resolution render
+    count_uses_unrolled(ops, k, &mut cx.remaining);
+    // the graph's own render_pix is the last op; in internal mode a full-resolution render replaces it
     let rend = ops.iter().rposition(|o| o["op"] == "render_pix");
     let (body, rop) = match (internal || net.fast_render, rend) {
         (true, Some(i)) => (&ops[..i], Some(&ops[i])),
         _ => (ops, None),
     };
-    let ms = mid_start(body); // first t-dependent op: the pair / mid boundary (also where the single-plan case inserts GMHS)
+    let ms = mid_start(body);
 
-    // frame carry: a private arena only (a shared workspace hands the same buffer to several sessions), and only where
-    // the session fills the network inputs itself, so that frame A's input step is its own to leave out
+    // frame carry needs a private arena (a shared workspace hands one buffer to several sessions)
+    // and inputs the session fills itself, so that frame A's input step is its own to leave out
     let private = gpu.workspace.borrow().is_none() && std::env::var_os("FH_NO_CARRY").is_none();
     let carry = (fast && plan_mid.is_some() && private)
         .then(|| crate::model::graph::frame_carry(&body[..ms], body[ms..].iter().chain(rop)));
@@ -786,8 +748,7 @@ pub(crate) fn build_network_with(
         Some(CarriedPair { copies, skip })
     });
     if net.repair > 0 {
-        // optional periodic-structure repair of the pair flow (see gmhs.rs); the mid ops read the rewritten buffer
-        // `flow` may already be gone from env (its pair-stage readers are built); its buffer lives on in the `flowf` view
+        // `flow` may be gone from env by now; its buffer lives on in the `flowf` view
         let f = env.get("flow").cloned().or_else(|| {
             env.get("flowf").map(|v| Tensor { buf: v.buf.clone(), c: 4, h: v.h, w: v.w, c0: 0, scale: 1.0 })
         });
@@ -840,7 +801,6 @@ pub(crate) fn build_network_with(
     }; // stage exports stay put
     build(&body[ms..], &mut env, tail, &mut cx);
     if let (Some(op), true) = (rop, net.fast_render) {
-        // fast render: the session samples the source textures itself (render_tex.wgsl); export the maps it reads
         let ins = names(op, "in");
         let (rt, s) = gpu.mat(&env[&ins[4]]);
         tail.extend(s);
@@ -908,7 +868,7 @@ pub(crate) fn build_network_with(
     }
     resources.workspace = gpu.workspace.replace(workspace_was);
     if let Some(workspace) = resources.workspace.as_mut() {
-        // Only data that crosses the pair/mid boundary or feeds the GMHS stats/composite must remain pair-local.
+        // only data that crosses the pair/mid boundary or feeds the GMHS stats/composite must stay pair-local
         let mid: HashSet<_> = tail.iter().flat_map(Step::allocations).map(Rc::as_ptr).collect();
         let mut retained: HashSet<_> = pair_live.intersection(&mid).copied().collect();
         retained.extend(env.get("gm_maps").map(|m| Rc::as_ptr(&m.buf.charge)));

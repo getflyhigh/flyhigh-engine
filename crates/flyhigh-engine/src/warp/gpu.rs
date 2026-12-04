@@ -12,10 +12,8 @@ use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
-/// The pyramid, coarse to fine: cells per frame (each spanning the same angle of the view: 3.3, 0.83 and 0.21 degrees
-/// across at the default field of view), the search either way in cells, and the stride of the cells compared. The
-/// coarsest level searches +-40 degrees of yaw and +-20 of pitch between two frames: 2400 degrees a second at 60 fps,
-/// beyond the fastest flick.
+/// Coarse to fine: cells per frame, search range in cells, compared-cell stride. The coarsest covers +-40 degrees of
+/// yaw per frame, 2400 degrees a second at 60 fps.
 const LEVELS: [Level; 3] = [
     Level { grid: (32, 18), range: (12, 6), stride: 1 },
     Level { grid: (128, 72), range: (6, 6), stride: 1 },
@@ -150,8 +148,6 @@ struct RenderP {
 
 type Shift = Option<(f64, f64)>;
 
-/// One pyramid level's buffers: the cell grids of the last two frames (`CameraWarp::cur` is the newer one's), its
-/// search result and the minimum taken from it.
 struct LevelBufs {
     cells: [Buffer; 2],
     p_cells: Buffer,
@@ -242,7 +238,6 @@ impl CameraWarp {
             .map(|(i, l)| {
                 let (gw, gh) = l.grid;
                 let (ncx, ncy) = l.candidates();
-                // a cell in pixels at the centre: the angle it spans times the focal length
                 let (cw, ch) = (f * 2.0 * ha / gw as f32, f * 2.0 * he / gh as f32);
                 let (rx, ry) = l.range;
                 let p_search = if i == 0 {
@@ -436,7 +431,6 @@ impl CameraWarp {
         self.prev = Some((src.0, src.1.clone()));
     }
 
-    // The pyramid search of the pair (prev, src), then the mask from its result.
     fn measure(
         &mut self,
         gpu: &Gpu,

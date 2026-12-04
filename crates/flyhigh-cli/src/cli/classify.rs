@@ -24,7 +24,6 @@ pub struct Args {
     pub out: Option<String>,
 }
 
-/// Width, height and average frame rate of the first video stream.
 fn source_info(input: &str) -> Result<(u32, u32, f64)> {
     let probe = std::process::Command::new("ffprobe")
         .args([

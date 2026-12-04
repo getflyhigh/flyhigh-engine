@@ -1,6 +1,5 @@
 enable f16;
-// Backward warp: out[p] = img[p + flow[p]], flow in pixels. Bilinear, border clamp
-// (grid_sample align_corners=True). f16 I/O, f32 math.
+// Backward warp: out[p] = img[p + flow[p]], flow in px; bilinear, border clamp (grid_sample align_corners=True)
 struct Par { c: u32, h: u32, w: u32, f0: u32, i0: u32, fs: f32, is: f32, _a: u32 };   // flow / image may be views
 @group(0) @binding(0) var<storage, read> img: array<f16>;
 @group(0) @binding(1) var<storage, read> flow: array<f16>;

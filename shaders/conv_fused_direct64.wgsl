@@ -1,9 +1,6 @@
 enable f16;
 enable wgpu_cooperative_matrix;
-// conv_fused_direct32.wgsl blocked twice as deep in M: one subgroup computes 64 pixels (four 16-pixel quarters, each
-// with its own row/x) x 64 output channels with 16 accumulators; per K-step 4 A + 4 B loads feed 16 MMAs (0.5 loads
-// per MMA vs 0.75 in the 32-px kernel). Quarters past the last pixel (m % 64 != 0) read row 0 and are not stored.
-// Same layout contract: shifted input [3][cinp][h+2][w], tap-major K (cin padded to 16), B [kp][np] row-major.
+// conv_fused_direct32.wgsl blocked to 64 px (four 16-px quarters); quarters past m read row 0 and are not stored
 struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32, cinp: u32, ksplit: u32, residual: u32, _pad0: u32 };
 @group(0) @binding(0) var<storage, read> sh: array<f16>;
 @group(0) @binding(1) var<storage, read> Bw: array<f16>;

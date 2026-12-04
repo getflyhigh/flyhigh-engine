@@ -198,11 +198,9 @@ pub struct Stream {
     gen: GenTex,
     opts: StreamOptions,
     classifier: Option<Classifier>,
-    /// (slot, pts) of the frames the generator holds, newest last.
     pushed: VecDeque<(usize, f64)>,
     next_in: usize,
     counters: StreamCounters,
-    /// Created by the first mouse input: a host without one pays nothing.
     warp: Option<CameraWarp>,
     /// The moment each slot shows, in push timestamps: inputs by their own, outputs by their interval and phase.
     in_pts: HashMap<usize, f64>,
@@ -475,7 +473,6 @@ impl Stream {
         self.generate_ex(gpu, t, out, true)
     }
 
-    /// The current interval is a held frame: by the classifier, or by the cadence statistics of its pair.
     fn interval_is_held(&self) -> bool {
         let end = self.interval.and_then(|i| {
             let at = self.pushed.iter().position(|(s, _)| *s == i.base)?;
@@ -489,8 +486,7 @@ impl Stream {
     }
 
     fn generate_ex(&mut self, gpu: &Gpu, t: f32, out: usize, timed: bool) -> Result<(Generated, Option<TimedRun>)> {
-        // the Pacer asks for a held interval next to a moving one, for the cadence to re-time the change across it;
-        // where the cadence does not, its in-betweens would be copies of the frame the host already has
+        // a held interval the cadence does not re-time would only generate copies of the frame the host already has
         let copy = t > 0.0 && self.opts.mode == Mode::Video && self.interval_is_held() && self.gen.retime(t).is_none();
         let (written, run) = if copy {
             (false, None)

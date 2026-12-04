@@ -4,7 +4,6 @@ use crate::ops::step::meta;
 use crate::{workgroups_2d, Binding, Gpu, RgbaParams, Step, Tensor};
 
 impl Gpu {
-    // texture-input step: rgba8unorm texture view -> padded f16 CHW tensor
     pub fn tex_in_step(&self, view: &wgpu::TextureView, dst: &Tensor, w: u32, h: u32) -> Step {
         let rp = RgbaParams { w, h, wp: dst.w, hp: dst.h };
         let pb = self.buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -33,7 +32,6 @@ impl Gpu {
             ),
         }
     }
-    // texture-output step: rendered tensor -> storage texture view (rgba8unorm, or bgra8unorm when `bgra`)
     pub fn tex_out_step(&self, src: &Tensor, view: &wgpu::TextureView, w: u32, h: u32, bgra: bool) -> Step {
         let pipe: &'static str = if bgra { "tex_out_bgra" } else { "tex_out" };
         let rp = RgbaParams { w, h, wp: src.w, hp: src.h };
@@ -63,7 +61,6 @@ impl Gpu {
             ),
         }
     }
-    // an rgba8unorm texture usable as a copyExternalImageToTexture destination, as a sampled input and as a copy source
     pub fn input_texture(&self, w: u32, h: u32) -> wgpu::Texture {
         self.input_texture_l(w, h, "fh_in")
     }
@@ -82,7 +79,6 @@ impl Gpu {
             view_formats: &[],
         })
     }
-    // an rgba8unorm storage texture (offscreen output target: timing, or a generated frame the host samples / copies later)
     pub fn output_texture(&self, w: u32, h: u32) -> wgpu::Texture {
         self.output_texture_l(w, h, "fh_out")
     }

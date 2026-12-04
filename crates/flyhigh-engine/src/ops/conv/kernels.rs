@@ -152,8 +152,7 @@ impl Gpu {
         let cout = c.cout;
         let out = self.alloc((cout * hout * wout) as usize);
         debug_assert!(res.is_none_or(|r| r.is_plain() && r.c == cout && r.h == hout && r.w == wout));
-        // dummy for the unused residual must differ from the `part` dummy: one buffer cannot be bound read-only and
-        // read-write in the same bind group
+        // the residual dummy must differ from the `part` one: a buffer can't be bound read-only and read-write at once
         let resb: &Buffer = res.map(|r| &*r.buf).unwrap_or(&self.ones);
         let res_on = res.is_some() as u32;
         let (ker, tm, tn) = if cout <= 32 {
@@ -249,8 +248,7 @@ impl Gpu {
         );
         (Tensor { buf: out, c: c.cout, h: hout, w: wout, c0: 0, scale: 1.0 }, vec![s])
     }
-    // three x-shifted, y-padded copies of x ([3][cinp][h+2][w]) for the direct conv kernel; the kernel writes the
-    // padding too (arena buffers are not zeroed)
+    // the kernel writes the padding too (arena buffers are not zeroed)
     pub fn xshift3(&self, x: &Tensor, cinp: u32) -> (Rc<Buffer>, Step) {
         let out = self.alloc((3 * cinp * (x.h + 2) * x.w) as usize);
         self.note_scratch(&out);
@@ -275,7 +273,7 @@ impl Gpu {
         let (sh, s0) = self.xshift3(x, c.cinp);
         let out = self.alloc((c.cout * h * w) as usize);
         let ip = self.gemm_params(c, h, w, 0, 0);
-        // 32-pixel register-blocked variant when a tile cannot cross a row; FH_DIRECT16 forces the 16-pixel kernel (A/B)
+        // 32-pixel register-blocked variant when a tile cannot cross a row; FH_DIRECT16 forces the 16-pixel one (A/B)
         let wide = w % 16 == 0 && m % 32 == 0 && std::env::var_os("FH_DIRECT16").is_none();
         let (ker, gy) = if wide { ("fdirect32", m / 32) } else { ("fdirect", m / 16) };
         let s1 = self.compute_step(

@@ -1,6 +1,5 @@
 enable f16;
-// Conv epilogue: C [M, Npad] (f32, GEMM output) -> output [Cout,Hout,Wout] (f16), + bias, PReLU.
-// output[co, oy, ox] = prelu(C[(oy*Wout+ox)*Npad + co] + bias[co]).
+// Conv epilogue: output[co, oy, ox] = prelu(C[(oy*Wout+ox)*Npad + co] + bias[co]), C f32 GEMM output, output f16
 struct P { cout: u32, hout: u32, wout: u32, npad: u32 };
 @group(0) @binding(0) var<storage, read> C: array<f32>;
 @group(0) @binding(1) var<storage, read> bias: array<f16>;

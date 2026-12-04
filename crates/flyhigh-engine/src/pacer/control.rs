@@ -136,11 +136,7 @@ impl AutoController {
             self.strain_penalty = 0;
             self.strain_pressure = 0.0;
         }
-        // Stalls that go on as before at the lower factor are not the in-betweens' doing (Firefox stalls its display
-        // loop 50 to 100 ms a few times a second while any page element lies over the canvas, whatever is generated):
-        // the penalty only took frames away, 21 pictures a second at x1 where x5 showed 44 to 90 between the same
-        // stalls. Two seconds after a step down with the stall load no lower, the penalty is lifted and the drops that
-        // follow a stall are the host's for half a minute; drops without a stall are charged as ever.
+        // stalls that persist at a lower factor are the host's (Firefox, with anything over the canvas): forgive them
         if self.penalty > 0
             && now - self.penalty_t > HOST_BOUND_CHECK_MS
             && self.stall_load >= (0.7 * self.stall_load_at_penalty).max(0.5 * o.stall_rate_limit)

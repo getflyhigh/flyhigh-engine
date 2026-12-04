@@ -1,7 +1,6 @@
 enable f16;
 enable wgpu_cooperative_matrix;
-// Implicit-GEMM conv with a cheap gather: precompute (oy,ox) for the 16 M-rows ONCE into shared
-// (kills the runtime div/mod by Wout from the hot gather loop), then gather A-tiles from input.
+// Implicit-GEMM conv: (oy,ox) of the 16 M-rows precomputed in shared, keeping div/mod by Wout out of the gather loop
 struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read> Bw: array<f16>;

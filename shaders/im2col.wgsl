@@ -1,6 +1,5 @@
 enable f16;
-// im2col: input [Cin,H,W] -> A [M = Hout*Wout, K = Cin*9] row-major, for a 3x3 conv.
-// A[m, ci*9 + ky*3 + kx] = input[ci, oy*stride-pad+ky, ox*stride-pad+kx] (0 if out of bounds).
+// im2col for a 3x3 conv: A[m, ci*9 + ky*3 + kx] = input[ci, oy*stride-pad+ky, ox*stride-pad+kx], 0 outside
 struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read_write> outA: array<f16>;

@@ -1,6 +1,5 @@
 enable f16;
-// Finish a split-K conv (conv_tiled*.wgsl with p.ksplit > 1): sum the f32 partials [z][n][m], add bias, PReLU, f16 out.
-// One thread per 4 consecutive outputs (vec4 loads; n*m is a multiple of 4 whenever w is).
+// Split-K conv finish: sum f32 partials [z][n][m], bias, PReLU; a vec4 per thread (n*m % 4 == 0 whenever w % 4 == 0)
 struct P { n: u32, m: u32, z: u32, res_on: u32 };
 @group(0) @binding(0) var<storage, read> part: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read> bias: array<f16>;

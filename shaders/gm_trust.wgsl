@@ -1,6 +1,4 @@
-// Cadence trust mask: the element mask (or the whole frame on a still shot, `full`) minus the cells where the transition
-// pair's model could not match the frames (a disocclusion: an arm appearing from behind the body). There the re-timed
-// render is a guess, so the plain interpolation of the current interval, which shows the real drawing, is kept instead.
+// Cadence trust mask: the element mask minus disoccluded cells, where the re-timed render is a guess
 struct Par { n: u32, full: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var<storage, read> elem: array<f32>;
 @group(0) @binding(1) var<storage, read> bad: array<f32>;

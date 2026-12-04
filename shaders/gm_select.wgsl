@@ -1,8 +1,5 @@
 enable f16;
-// GMHS selection on the E8 flow grid: a cell adopts the affine hypothesis where it explains the frames better than
-// the model flow (cost margin eps), differs from it by a real motion jump (dmin, network px) and the texture is not
-// flat (tex) — the signature of a periodic structure matched one period off. The E8 flow is rewritten in place; the
-// mid stage (mul_t, upsample, refine, render) then produces every in-between frame from the corrected motion.
+// GMHS selection: adopt the affine flow where cheaper (eps), a real jump (dmin) and textured (tex); E8 flow in place
 struct Par { h8: u32, w8: u32, hc: u32, wc: u32, eps: f32, dmin: f32, tex: f32, _a: u32 };
 @group(0) @binding(0) var<storage, read> maps: array<f32>;
 @group(0) @binding(1) var<storage, read> coef: array<f32>;

@@ -8,12 +8,9 @@ pub fn names(op: &Value, key: &str) -> Vec<String> {
     op[key].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
-/// The weights the FiLM MLP reads by fixed name.
 const FILM_WEIGHTS: [&str; 4] = ["film.film.0.weight", "film.film.0.bias", "film.film.2.weight", "film.film.2.bias"];
 
-/// Checks what the builder takes for granted: every op names itself, its operands are strings, a repeat body is a
-/// list of ops, and every weight an op reads exists in the manifest; so a model that loads can be built without a
-/// panic, whatever directory it came from.
+/// Checks what the builder takes for granted, so that a model that loads builds without a panic.
 pub(crate) fn validate(ops: &[Value], tensors: &Map<String, Value>) -> anyhow::Result<()> {
     for (i, op) in ops.iter().enumerate() {
         let name = op["op"].as_str().ok_or_else(|| anyhow::anyhow!("graph.json: op {i} has no name"))?;
@@ -45,7 +42,7 @@ pub(crate) fn validate(ops: &[Value], tensors: &Map<String, Value>) -> anyhow::R
     Ok(())
 }
 
-// count how many ops read each tensor name (recursing into repeat bodies once: peepholes and dead-output detection)
+// reads per tensor name, repeat bodies counted once
 pub(crate) fn count_uses(ops: &[Value], uses: &mut HashMap<String, usize>) {
     for op in ops {
         for n in names(op, "in") {
@@ -58,7 +55,7 @@ pub(crate) fn count_uses(ops: &[Value], uses: &mut HashMap<String, usize>) {
         }
     }
 }
-// the same over the UNROLLED plan (repeat bodies K times): how many reads each name still has (buffer liveness)
+// reads per name over the unrolled plan (repeat bodies K times): buffer liveness
 pub(crate) fn count_uses_unrolled(ops: &[Value], k: u32, uses: &mut HashMap<String, usize>) {
     for op in ops {
         for n in names(op, "in") {
@@ -117,8 +114,7 @@ pub fn cascade(ops: &[Value], levels: u32, fine_iters: &[u32]) -> Option<Vec<Val
         return None;
     }
     let produced_before: HashSet<String> = ops[..rep].iter().flat_map(|o| names(o, "out")).collect();
-    // what a finer level needs from the ops before the repeat: the closure of the given reads, stopping at the
-    // carried tensors (they come from the level below) and at the graph inputs
+    // the closure of `seed` over the ops before the repeat, stopping at carried tensors and graph inputs
     let closure = |seed: &[String]| -> Vec<bool> {
         let mut need: HashSet<String> =
             seed.iter().filter(|n| produced_before.contains(*n) && !carry.contains(*n)).cloned().collect();
@@ -187,10 +183,8 @@ pub(crate) struct FrameCarry {
     pub pairs: Vec<(String, String)>,
 }
 
-/// Frame B of one pair is frame A of the next, and the encoder runs on each frame separately with the same weights:
-/// what it makes of frame B can be taken over instead of computed again. `pair` is the pair stage, `rest` every
-/// later op that may read its tensors. Twins are found by structure (the same ops with the same attributes over the
-/// same chain down to the frame), so nothing here depends on the graph's names.
+/// Frame B of one pair is frame A of the next, so what the encoder made of it can be taken over. Twins
+/// are found by structure (the same ops and attributes down to the frame), not by name.
 pub(crate) fn frame_carry<'a>(pair: &[Value], rest: impl Iterator<Item = &'a Value>) -> FrameCarry {
     use std::collections::HashSet;
     fn all_outs(ops: &[Value], f: &mut dyn FnMut(String)) {
@@ -257,7 +251,6 @@ pub(crate) fn frame_carry<'a>(pair: &[Value], rest: impl Iterator<Item = &'a Val
     FrameCarry { skip, pairs }
 }
 
-// the first op of the t-dependent (per generated frame) stage: everything from here on is rebuilt per mid in a split plan
 pub fn mid_start(ops: &[Value]) -> usize {
     ops.iter()
         .position(|o| o["op"] == "mul_t" || o["op"] == "film_mlp" || names(o, "in").iter().any(|n| n == "t"))

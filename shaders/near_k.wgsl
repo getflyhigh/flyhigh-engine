@@ -1,6 +1,5 @@
 enable f16;
-// Nearest-source regions, step 2: both maps of near_d averaged over 7 x 7 cells (about 28 px), so whole regions
-// decide together: a per-pixel choice between two frames shows as patches.
+// Nearest-source regions, step 2: near_d's maps averaged over 7 x 7 cells, so whole regions decide together
 struct Par { hq: u32, wq: u32, r: u32, _a: u32 };
 @group(0) @binding(0) var<storage, read> D: array<f16>;
 @group(0) @binding(1) var<storage, read_write> outp: array<f16>;

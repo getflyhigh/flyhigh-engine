@@ -1,6 +1,5 @@
 enable f16;
-// Convex upsample E8->Q (x2): softmax(over 9)-weighted sum of the 3x3 neighbourhood of x
-// (zero-padded), weights from wt[36,h,w] as channel k9*4 + sy*2 + sx. f16 I/O, f32 math.
+// Convex upsample E8->Q (x2): softmax-of-9-weighted 3x3 neighbourhood of x, weight channel k9*4 + sy*2 + sx
 struct Par { c: u32, h: u32, w: u32 };
 @group(0) @binding(0) var<storage, read> wt: array<f16>;
 @group(0) @binding(1) var<storage, read> x: array<f16>;

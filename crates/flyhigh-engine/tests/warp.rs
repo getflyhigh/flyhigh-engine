@@ -1,6 +1,3 @@
-// The camera warp's input calibration on synthetic play: a camera turned by the mouse (flicks and tracking), the picture
-// showing the input 45 ms late, measured image shifts with noise and outliers, and a menu in which the mouse moves but
-// the camera does not.
 use flyhigh_engine::warp::{CalibOptions, CameraWarp, InputCalibrator, WarpOptions};
 
 const FPS: f64 = 60.0;
@@ -18,7 +15,6 @@ impl Lcg {
     }
 }
 
-/// Mouse counts per millisecond over `secs`, and whether the camera follows them at each millisecond.
 fn play(secs: f64, menu: (f64, f64)) -> (Vec<f64>, Vec<bool>) {
     let mut r = Lcg(7);
     let n = (secs * 1000.0) as usize;
@@ -50,8 +46,7 @@ fn play(secs: f64, menu: (f64, f64)) -> (Vec<f64>, Vec<bool>) {
     (rate, follows)
 }
 
-/// Feeds the calibrator; `captured(t)` is what the host reports. Returns per frame (t, on, the shift the warp would
-/// apply to the newest frame right then).
+/// Returns per frame (t, on, the shift the warp would apply to the newest frame right then).
 fn run(secs: f64, menu: (f64, f64), captured: impl Fn(f64) -> bool) -> (InputCalibrator, Vec<(f64, bool, f64)>) {
     let (counts, follows) = play(secs, menu);
     let mut cam = vec![0.0; counts.len() + 1];
@@ -104,7 +99,6 @@ fn the_calibrator_finds_the_lag_and_the_gain_of_a_mouse_turned_camera() {
 
 #[test]
 fn a_released_mouse_turns_the_warp_off_at_once_and_a_menu_without_it_soon() {
-    // the host reports the cursor: off for the whole menu
     let (_, log) = run(16.0, (8000.0, 10000.0), |t| !(8000.0..10000.0).contains(&t));
     assert_eq!(share_on(&log, 8000.0, 10000.0), 0.0, "never on with a released mouse");
     assert!(share_on(&log, 12500.0, 16000.0) > 0.9, "and back on after the menu");
@@ -132,11 +126,9 @@ fn the_shift_is_the_counts_since_the_input_the_frame_shows() {
     assert!(sx.abs() <= CalibOptions::default().max_shift_px);
 }
 
-// --- on a real GPU (ignored by default, like gpu_smoke: `cargo test --release -- --ignored`) ---
-
 const W: u32 = 640;
 const H: u32 = 360;
-/// The weapon in hand: a block in the lower right that stays put while the world pans.
+/// The weapon: a screen-locked block that stays put while the world pans.
 const LOCK: (u32, u32, u32, u32) = (440, 230, 600, 360);
 
 fn engine() -> Option<flyhigh_engine::api::Engine> {
@@ -165,9 +157,8 @@ fn focal() -> f64 {
     0.5 * W as f64 / (53.0f64).to_radians().tan()
 }
 
-/// The world seen by a camera turned by `turn` (pixels at the centre: yaw and pitch times the focal length of the
-/// warp's default 106 degree view; positive moves the content right and down), as a game renders it, with the
-/// screen-locked block drawn over it. The same turn as warp_render.wgsl's.
+/// `turn` is in pixels at the centre (yaw and pitch times the focal length of the default 106 degree view; positive
+/// moves the content right and down), the same turn as warp_render.wgsl's.
 fn frame(turn: (f64, f64)) -> Vec<u8> {
     let f = focal();
     let (ty, tp) = (turn.0 / f, turn.1 / f);
@@ -249,7 +240,6 @@ fn read(e: &flyhigh_engine::api::Engine, t: &wgpu::Texture) -> Vec<u8> {
     flyhigh_engine::gpu::readback::Readback::new(stage, Box::new(|d: &[u8]| d.to_vec()), None).block(&e.gpu).unwrap()
 }
 
-/// The shift measured between two frames panned by `a` and `b`.
 fn measure(e: &flyhigh_engine::api::Engine, a: (f64, f64), b: (f64, f64)) -> (Option<(f64, f64)>, CameraWarp) {
     let mut w = CameraWarp::new(&e.gpu, W, H, WarpOptions::default());
     let (_ta, va) = texture(e, &frame(a));
@@ -266,8 +256,7 @@ fn measure(e: &flyhigh_engine::api::Engine, a: (f64, f64), b: (f64, f64)) -> (Op
 fn the_shift_of_a_panned_frame_is_measured_past_the_screen_locked_weapon() {
     let Some(e) = engine() else { return };
     let mut w = CameraWarp::new(&e.gpu, W, H, WarpOptions::default());
-    // the first turn teaches the mask; until then a weapon with more detail than the world pulls a small shift
-    // towards zero
+    // the first turn teaches the mask; until then a weapon more detailed than the world pulls the shift towards zero
     // back to level yaw before the pitch steps, so that each of them is a pure turn about the camera's x axis
     let pans = [
         (40.0, 0.0),
@@ -326,7 +315,6 @@ fn the_weapon_is_masked_and_the_world_is_not() {
     let (mut lock_in, mut n_in, mut lock_out, mut n_out) = (0.0, 0.0, 0.0, 0.0);
     for (i, v) in m.iter().enumerate() {
         let (bx, by) = ((i as u32 % gw) * 8, (i as u32 / gw) * 8);
-        // blocks wholly inside the weapon, and those clear of it by a block
         if bx >= LOCK.0 && bx + 8 <= LOCK.2 && by >= LOCK.1 && by + 8 <= LOCK.3 {
             lock_in += v;
             n_in += 1.0;
@@ -386,8 +374,7 @@ fn the_stream_learns_the_mouse_and_shows_a_late_frame_where_the_camera_is_now() 
     let mut s = Stream::new(&e.gpu, &e.blob, &e.ops, TexOptions::new(W, H), &StreamOptions::default(), None).unwrap();
     let secs = 5.0;
     let (counts, _) = play(secs, (1e9, 1e9));
-    // the camera in pixels after each millisecond of input (cam[k] holds the counts before ms k); the picture shows it
-    // LAG ms late
+    // camera in pixels after each ms of input (cam[k] holds the counts before ms k), shown LAG ms late
     let mut cam = vec![0.0; counts.len() + 1];
     for i in 0..counts.len() {
         cam[i + 1] = cam[i] + counts[i] * GAIN;
@@ -459,7 +446,6 @@ fn the_stream_learns_the_mouse_and_shows_a_late_frame_where_the_camera_is_now() 
     eprintln!("calibration: {r:?}");
     assert!(r.on && (r.lag_ms - LAG).abs() <= 5.0 && (r.gain_x / GAIN - 1.0).abs() < 0.05, "{r:?}");
     assert!(checked >= 3, "enough turning frames were checked ({checked})");
-    // a released mouse: nothing written, the frame is presented as it is
     s.set_mouse_captured(false);
     let (slot, t) = last.unwrap();
     assert!(!s.warp(&e.gpu, Shown::Input(slot), 0, t + 10.0).unwrap());

@@ -1,9 +1,7 @@
 enable f16;
-// GMHS cost maps on a grid `ds` x coarser than the network input (positions and flows in network px): for every cell,
-// the luma mismatch |A[p + F0] - B[p + F1]| under the model flow (channel 0) and under the affine hypothesis (channel
-// 1; = the model cost where the hypothesis samples outside the frame, so borders never switch), the A->B displacement
-// difference between the two hypotheses (2), the unwarped luma and its square (3, 4: texture), the plain frame change
-// |A - B| (5). f32 maps; the flow is the E8 flow upsampled bilinearly.
+// GMHS cost maps, `ds` x coarser than the network input (network px), f32 channels: 0 luma mismatch under the model
+// flow, 1 under the affine hypothesis (= 0 where it samples outside, so borders never switch), 2 displacement
+// difference of the two, 3 / 4 unwarped luma and its square (texture), 5 plain change |A - B|
 struct Par { h8: u32, w8: u32, h: u32, w: u32, hc: u32, wc: u32, ds: f32, _a: u32 };
 @group(0) @binding(0) var<storage, read> A: array<f16>;
 @group(0) @binding(1) var<storage, read> B: array<f16>;
@@ -35,7 +33,7 @@ fn sampB(gx: f32, gy: f32) -> f32 {
     let top = lumB(y0c, x0c) * (1.0 - ax) + lumB(y0c, x1c) * ax; let bot = lumB(y1c, x0c) * (1.0 - ax) + lumB(y1c, x1c) * ax;
     return top * (1.0 - ay) + bot * ay;
 }
-// E8 flow sampled at network-resolution position (rx, ry), bilinear, align_corners = false
+// E8 flow at network-px position (rx, ry), bilinear, align_corners = false
 fn flow8(c: u32, rx: f32, ry: f32) -> f32 {
     let ix = (rx + 0.5) * f32(pp.w8) / f32(pp.w) - 0.5; let iy = (ry + 0.5) * f32(pp.h8) / f32(pp.h) - 0.5;
     let x0 = i32(floor(ix)); let y0 = i32(floor(iy)); let fx = ix - f32(x0); let fy = iy - f32(y0);
@@ -57,7 +55,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x; let y = gid.y;
     if (x >= pp.wc || y >= pp.hc) { return; }
     let n = pp.hc * pp.wc; let i = y * pp.wc + x;
-    let rx = (f32(x) + 0.5) * pp.ds - 0.5; let ry = (f32(y) + 0.5) * pp.ds - 0.5;   // network-px position of this cell
+    let rx = (f32(x) + 0.5) * pp.ds - 0.5; let ry = (f32(y) + 0.5) * pp.ds - 0.5;
     let f0x = flow8(0u, rx, ry); let f0y = flow8(1u, rx, ry); let f1x = flow8(2u, rx, ry); let f1y = flow8(3u, rx, ry);
     let cm = abs(sampA(rx + f0x, ry + f0y) - sampB(rx + f1x, ry + f1y));
     let g0x = aff(0u, rx, ry); let g0y = aff(1u, rx, ry); let g1x = aff(2u, rx, ry); let g1y = aff(3u, rx, ry);
@@ -69,7 +67,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let l = sampA(rx, ry);
     let dvx = (g1x - g0x) - (f1x - f0x); let dvy = (g1y - g0y) - (f1y - f0y);
     maps[i] = cm; maps[n + i] = ca; maps[2u * n + i] = sqrt(dvx * dvx + dvy * dvy); maps[3u * n + i] = l; maps[4u * n + i] = l * l;
-    // channel 5 (not box-filtered): plain change |A - B| at the cell, no motion hypothesis. A held drawing on a still
-    // shot gives exactly 0; any new drawing, however slow, changes some cells (cadence step detection).
+    // channel 5 is not box-filtered: a held drawing gives exactly 0, any new drawing changes some cells
     maps[5u * n + i] = abs(l - sampB(rx, ry));
 }

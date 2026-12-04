@@ -3,9 +3,7 @@
 use anyhow::Result;
 use flyhigh_engine::*;
 
-// Kernel microbench on the fine.r1 shape (cin 235 -> 80 @ 160x92): fused (16-px tile) vs fused4 (64-px tile)
-// plus fused4 ablations (mode bits: 1 skip A gather, 2 skip B staging, 4 skip MMA) to attribute per-K-step
-// time on the real GPU. Also checks fused4 against fused on identical inputs. Run with FH_BENCH=1.
+// fused4 ablation mode bits: 1 skip A gather, 2 skip B staging, 4 skip MMA
 fn fused_bench(gpu: &Gpu) {
     let (cin, cout, h, w) = (235u32, 80u32, 92u32, 160u32);
     let xin: Vec<f32> = (0..(cin * h * w)).map(|i| ((i * 7919) % 1000) as f32 / 1000.0 - 0.5).collect();
@@ -36,7 +34,6 @@ fn fused_bench(gpu: &Gpu) {
     gpu.wait();
     let r = gpu.readback(&o_ref.buf, o_ref.n());
     {
-        // shifted-input direct kernel: prep (xshift3) + conv, timed together, checked against fused
         let direct =
             ConvArgs { x: &x, weights: &bb4, bias: &bias, slope: &slope, cin, cout, kp: kp4, np: np4, cinp, stride: 1 };
         let (o_d, s_d) = gpu.conv_direct(&direct);
@@ -83,8 +80,6 @@ fn fused_bench(gpu: &Gpu) {
     }
 }
 
-// Portable-path microbench (any device): naive `conv` vs tiled `tconv`/`tconv32` on three real layer shapes,
-// with max|d| between them. Runs when FH_BENCH=1 and the device has no cooperative matrix (or FH_NO_COOP=1).
 fn tiled_bench(gpu: &Gpu) {
     let rep = |st: &Step, n: usize| -> Vec<Step> {
         (0..n)

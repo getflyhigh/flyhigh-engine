@@ -1,8 +1,4 @@
-// Channel-range copy / up-to-7-way concat as a compute dispatch, replacing copy_buffer_to_buffer steps (each of
-// those split the frame's single compute pass and cost a pipeline drain). All tensors are [C][H][W] f16 with the same
-// H, W, viewed as u32 pairs (hw is even). Output channel c (relative to dst0) comes from input k with
-// ends[k-1] <= c < ends[k], read at that input's channel offset o_k (views) and multiplied by s_k when s_k != 1.
-// 7 inputs + 1 output = the WebGPU default limit of 8 storage buffers per stage; unused inputs are bound to a dummy.
+// Channel copy / concat of [C][H][W] f16 as u32 pairs: 7 inputs + 1 output = WebGPU's 8 storage buffers per stage
 struct P { hw2: u32, ctot: u32, e0: u32, e1: u32, e2: u32, e3: u32, e4: u32, e5: u32, e6: u32,
            o0: u32, o1: u32, o2: u32, o3: u32, o4: u32, o5: u32, o6: u32, dst0: u32,
            s0: f32, s1: f32, s2: f32, s3: f32, s4: f32, s5: f32, s6: f32, _a: u32, _b: u32, _c: u32, _d: u32 };

@@ -21,9 +21,7 @@ pub(crate) fn from_js<T: serde::de::DeserializeOwned>(v: &JsValue, what: &str) -
     serde_json::from_str(&text).map_err(|e| JsValue::from_str(&format!("{what}: {e}")))
 }
 
-/// Options and inputs of the Stream and the Pacer come in snake_case (the JSON of the Rust types) or in camelCase
-/// (the JavaScript habit): the top-level keys are folded to snake_case before parsing. Reports and ticks come back
-/// in snake_case.
+/// Folds top-level camelCase keys to snake_case, so options parse in either style.
 pub(crate) fn from_js_snake<T: serde::de::DeserializeOwned>(v: &JsValue, what: &str) -> Result<T, JsValue> {
     if !v.is_object() || js_sys::Array::is_array(v) {
         return from_js(v, what);

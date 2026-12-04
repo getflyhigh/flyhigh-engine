@@ -331,10 +331,7 @@ fn cadence_readbacks_follow_their_pair_and_reset_generation() {
     }
 }
 
-// The fast path counts the static protection's ages from the source textures and keeps its counters packed in one
-// plane; the exact path counts from the tensors with a plane per counter. Over the same frames (a camera that pans,
-// stops and pans again under an overlay, a flat panel and a block that flickers) the two age planes must agree at
-// every pixel after every pair.
+// fast path: counters packed in one plane from the textures; exact path: a plane per counter from the tensors
 #[test]
 #[ignore = "requires a GPU"]
 fn fast_and_exact_paths_count_the_same_ages() {
@@ -390,7 +387,6 @@ fn fast_and_exact_paths_count_the_same_ages() {
             let (slot, rgba) = ((i % 3) as usize, picture(i));
             write(gpu, &fast, slot, &rgba);
             write(gpu, &exact, slot, &rgba);
-            // every fourth pair nothing is generated from: the counters still run
             if i % 4 == 3 {
                 fast.push_slot_idle(gpu, slot).unwrap();
                 exact.push_slot_idle(gpu, slot).unwrap();

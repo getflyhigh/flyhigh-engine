@@ -32,7 +32,7 @@ struct TimingLease {
 impl Drop for TimingLease {
     fn drop(&mut self) {
         if self.mapping {
-            // Cancellation may race a failed map, which has already unmapped the staging buffer.
+            // HACK: a cancel may race a failed map that already unmapped the buffer; swallow the validation error
             let _cancel = self.slot.device.push_error_scope(wgpu::ErrorFilter::Validation);
             self.slot.stage.unmap();
         }
@@ -110,8 +110,6 @@ impl Gpu {
         cfg!(target_os = "macos") && self.adapter.get_info().backend == wgpu::Backend::Metal
     }
 
-    // pure GPU execution time of the whole command buffer, via timestamp queries (best of N).
-    // wall_clock(replay+wait) - this = CPU-side overhead (encode + submit + driver launch + poll).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn gpu_time_ms(&self, plan: &[Step]) -> f64 {
         self.gpu_time_ms_n(plan, 60)
@@ -120,8 +118,6 @@ impl Gpu {
     pub fn gpu_time_ms_n(&self, plan: &[Step], reps: usize) -> f64 {
         pollster::block_on(self.gpu_time_ms_async(plan, reps))
     }
-    // min-of-reps GPU time of `plan` from timestamp queries (encoder-level where available, else pass-level — the
-    // WebGPU-standard kind, which Chrome exposes); NaN when the device has no timestamps at all
     pub async fn gpu_time_ms_async(&self, plan: &[Step], reps: usize) -> f64 {
         if !self.timestamps {
             return f64::NAN;
@@ -182,9 +178,7 @@ impl Gpu {
         }
         best
     }
-    // Timed run in two halves for hosts that must keep GPU submission order: `begin_timed` encodes `plan` with
-    // timestamps, SUBMITS IT NOW and requests the readback; `TimedRun::finish` awaits the result later. (An async
-    // export that submits inside its body runs that body in a microtask — after whatever the host submitted next.)
+    // submits now: an async export would submit in a microtask, after the host's next submit
     pub fn begin_timed(&self, plan: &[Step]) -> Option<TimedRun> {
         self.begin_timed_parts(&[], plan)
     }
@@ -225,8 +219,7 @@ impl Gpu {
         section(plan, index);
         let count = index + 2;
         let read = if deferred {
-            // Metal can resolve a counter before its samples become visible. Keep the query set leased
-            // until a separate resolve is submitted after the sampling command has completed.
+            // Metal can resolve a counter before its samples are visible: resolve separately once sampling completes
             self.queue.submit(Some(enc.finish()));
             TimingRead::Deferred(DeferredResolve {
                 ready: super::readback::queue_done(&self.queue),
@@ -255,9 +248,7 @@ impl Gpu {
         self.replay(plan);
         None
     }
-    // per-step GPU time: one timestamp per step, each compute in its own pass so encoder-level
-    // write_timestamp can bracket it; aggregated by pipeline name, averaged over REPS. Profiling only —
-    // pass splitting adds inter-pass gaps, so the summed total exceeds replay time; the SHARES are the signal.
+    // a pass per step for the timestamps adds gaps: the shares are right, the sum exceeds replay time
     pub fn profile_plan(&self, plan: &[Step]) -> Vec<(String, f64)> {
         if !self.ts_inside {
             println!("  (no encoder-level timestamp queries on this device: per-op profile unavailable)");
@@ -344,7 +335,6 @@ impl Gpu {
     }
 }
 
-// a submitted timed run whose timestamp readback is still in flight (see `Gpu::begin_timed`)
 pub struct TimedRun {
     lease: TimingLease,
     read: TimingRead,

@@ -69,11 +69,8 @@ impl<'a> BuildCtx<'a> {
         let args = ConvArgs { x, weights: &bb, bias, slope, cin, cout, kp, np, cinp: 0, stride };
         g.conv_tiled_with(&args, TiledOpts { variant, ks, tn_small: tn, zero }, res)
     }
-    // Per-shape autotune on tensor-core devices: time every applicable candidate on the real buffers (min of 15,
-    // GPU timestamps) once per (cin, cout, h, w, stride) and keep the fastest. The plan is static, so the cost is
-    // paid once per resolution at build time. EngineOptions::autotune = false (CLI: FH_NO_AUTOTUNE=1) restores the fixed
-    // routing (direct if applicable, else tc, else tiled). Two convs of one shape may differ in their zero channels
-    // (`ConvOp::zero`: the first of several refinement iterations); the choice timed on the first one met serves both.
+    // times each applicable candidate (min of 15) once per shape; FH_NO_AUTOTUNE=1 keeps the fixed routing
+    // PERF: convs of one shape with different zero channels (`ConvOp::zero`) share the choice timed on the first one
     pub fn conv_pick(&mut self, op: &ConvOp, res: Option<&Tensor>) -> OpOutput {
         let ConvOp { x, weight: wname, slope, cin, cout, stride, zero, .. } = *op;
         let g = self.gpu;
@@ -81,7 +78,6 @@ impl<'a> BuildCtx<'a> {
             g.coop && stride == 1 && x.w.is_multiple_of(16) && cout > 32 && std::env::var_os("FH_NO_DIRECT").is_none();
         let key = (cin, cout, x.h, x.w, stride);
         if let Some(list) = self.discover.as_mut() {
-            // discovery build: record the shape, keep the fixed choice
             let (bname, sname) = (
                 format!("{}bias", &wname[..wname.len() - 6]),
                 if std::ptr::eq(slope, &*g.ones) {
@@ -105,7 +101,7 @@ impl<'a> BuildCtx<'a> {
         let cand = if let Some(&c) = self.tune.get(&key) {
             c
         } else {
-            // the autotuner needs blocking GPU timing: native only (the browser pre-tunes asynchronously via `autotune`)
+            // the autotuner needs blocking GPU timing: native only (the browser pre-tunes via async `autotune`)
             let fixed = cfg!(target_arch = "wasm32") || self.discover.is_some() || !g.autotune || !g.timestamps;
             let c = if fixed {
                 if direct_ok {
@@ -154,7 +150,6 @@ impl<'a> BuildCtx<'a> {
     }
 }
 
-// One conv shape met during a discovery build, with everything needed to time its kernel candidates later
 #[derive(Clone)]
 pub struct ConvShape {
     pub w0: String,
@@ -168,9 +163,7 @@ pub struct ConvShape {
     pub zero: (u32, u32),
 }
 
-// Asynchronous autotune (browser: timing must not block): a discovery build records every conv shape of the plan for
-// (w, h, K, t, internal size), then each shape's candidates are timed with pass-level timestamp queries and the
-// best is kept. The result feeds `SessionTex::new` / `build_network` through `tune`.
+// browser path: timing must not block, so a discovery build collects the shapes and they are timed after
 /// What to tune: the frame size, fine iterations, phase and internal size of the plan whose conv shapes are timed,
 /// and how many timed repetitions per candidate.
 #[derive(Clone, Copy, Debug)]
@@ -193,7 +186,6 @@ pub async fn autotune(gpu: &Gpu, blob: &Blob, ops: &[Value], req: &TuneRequest) 
     let (hp, wp) = (h.div_ceil(32) * 32, w.div_ceil(32) * 32);
     let a = Tensor { buf: gpu.alloc((3 * hp * wp) as usize), c: 3, h: hp, w: wp, c0: 0, scale: 1.0 };
     let b = Tensor { buf: gpu.alloc((3 * hp * wp) as usize), c: 3, h: hp, w: wp, c0: 0, scale: 1.0 };
-    // discovery: build with fixed routing, collecting shapes
     let shapes: Vec<ConvShape> = {
         let (ihp, iwp) = (ih.div_ceil(32) * 32, iw.div_ceil(32) * 32);
         let mut env: HashMap<String, Tensor> = HashMap::new();

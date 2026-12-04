@@ -44,7 +44,6 @@ pub(crate) fn pick_adapter(list: Vec<wgpu::Adapter>, sel: &str) -> Result<wgpu::
     Ok(list.into_iter().nth(i).unwrap())
 }
 
-/// What the kernels may use on a device.
 struct Caps {
     f32_mode: bool,
     coop: bool,
@@ -53,8 +52,7 @@ struct Caps {
     bgra_storage: bool,
 }
 
-// The coop kernels are written for 16x16x16 f16 x f16 -> f32 tiles; Metal exposes the feature with 8x8 tiles only and
-// its shader compiler rejects ours, so the feature alone is not enough.
+// the coop kernels need 16x16x16 f16 -> f32 tiles; Metal exposes only 8x8 and its compiler rejects ours
 fn tile16(adapter: &wgpu::Adapter) -> bool {
     adapter.cooperative_matrix_properties().iter().any(|p| {
         p.m_size == 16
@@ -67,9 +65,7 @@ fn tile16(adapter: &wgpu::Adapter) -> bool {
 
 const NVIDIA: u32 = 0x10de;
 
-// The cooperative-matrix kernels have run only on NVIDIA's Vulkan driver. A Radeon RX 9070 XT exposes the same 16x16
-// tiles and loses the device in them, so a driver's word is not enough: other vendors get the portable kernels
-// until the kernels are known to run there. FH_COOP_ANY=1 lifts this, to try them on such a GPU.
+// HACK: the coop kernels only ever ran on NVIDIA; a Radeon RX 9070 XT lost the device in them. FH_COOP_ANY=1 to dare
 fn coop_known_to_run(vendor: u32, any: bool) -> bool {
     vendor == NVIDIA || any
 }
@@ -103,13 +99,12 @@ impl Gpu {
     pub fn new_with(opts: &EngineOptions) -> Result<Gpu> {
         pollster::block_on(Gpu::new_async(opts, false))
     }
-    // `verbose` prints the capability report (CLI); library hosts and the browser shell pass false
     pub async fn new_async(opts: &EngineOptions, verbose: bool) -> Result<Gpu> {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         if let Some(b) = opts.backend {
             desc.backends = b;
-        } // e.g. DX12 for a DirectComposition overlay
-          // WGPU_DX12_COMPILER in the environment is a developer override and wins over the option
+        }
+        // WGPU_DX12_COMPILER in the environment is a developer override and wins over the option
         #[cfg(windows)]
         if matches!(desc.backend_options.dx12.shader_compiler, wgpu::Dx12Compiler::Auto) {
             desc.backend_options.dx12.shader_compiler = super::dxc::choose(opts.dxc_path.as_deref());
@@ -138,7 +133,6 @@ impl Gpu {
         let info = adapter.get_info();
         let f = adapter.features();
         let alim = adapter.limits();
-        // tensor_cores = false (CLI: FH_NO_COOP=1) simulates a WebGPU-class device: the browser leg's kernels
         let caps = caps_of(&adapter, f, opts)?;
         let mut feats = if caps.f32_mode { wgpu::Features::empty() } else { wgpu::Features::SHADER_F16 };
         if caps.timestamps {
@@ -153,7 +147,6 @@ impl Gpu {
         if caps.coop {
             feats |= wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX;
         }
-        // hosts can then import textures from other APIs without a copy (e.g. a D3D11 screen capture into Vulkan)
         if f.contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32) {
             feats |= wgpu::Features::VULKAN_EXTERNAL_MEMORY_WIN32;
         }
@@ -168,8 +161,7 @@ impl Gpu {
                 println!("    {:?}", p);
             }
         }
-        // fused4 (coop-only microbench kernel) stages ~23 KB in shared; the WebGPU default is 16 KB and the portable
-        // kernels fit in it, so ask for 32 KB only where the adapter has it
+        // fused4 stages ~23 KB in shared memory; the portable kernels fit WebGPU's 16 KB, so 32 KB only where available
         let wg_storage = alim.max_compute_workgroup_storage_size.clamp(16384, 32768);
         let desc = wgpu::DeviceDescriptor {
             label: Some("flyhigh"),
@@ -183,7 +175,6 @@ impl Gpu {
             experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
             trace: wgpu::Trace::Off,
         };
-        // hosts on their own Vulkan device hand frames over through external memory and semaphores
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         let opened = crate::vulkan_interop::open_device(&adapter, &desc);
         #[cfg(not(all(any(windows, target_os = "linux"), not(target_arch = "wasm32"))))]
@@ -235,8 +226,7 @@ impl Gpu {
             contents: bytemuck::cast_slice(&[0f32; 256]),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
         });
-        // f16 ones: PReLU slope of 1 turns the fused epilogue into identity, so no-activation convs
-        // (conv2d heads, up.w) run through the same Tensor-Core kernel instead of the naive conv.
+        // a PReLU slope of 1 makes the fused epilogue the identity, so no-activation convs use the same fast kernel
         let ones_bytes: Vec<u8> = if caps.f32_mode {
             bytemuck::cast_slice(&vec![1f32; 1024]).to_vec()
         } else {
@@ -247,7 +237,6 @@ impl Gpu {
             contents: &ones_bytes,
             usage: wgpu::BufferUsages::STORAGE,
         });
-        // the choices depend on the GPU, its driver, the kernel set (precision, tensor cores) and the engine's kernels
         let tune_file = opts.tune_cache.as_ref().map(|d| {
             let drv: u32 = format!("{} {}", info.driver, info.driver_info)
                 .bytes()
@@ -308,7 +297,6 @@ mod tests {
     #[test]
     fn cooperative_matrix_kernels_are_for_the_vendor_they_ran_on() {
         assert!(coop_known_to_run(0x10de, false));
-        // AMD, Intel: the feature may be there, the kernels were never seen to run
         assert!(!coop_known_to_run(0x1002, false) && !coop_known_to_run(0x8086, false));
         assert!(coop_known_to_run(0x1002, true));
     }

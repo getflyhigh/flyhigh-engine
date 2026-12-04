@@ -1,8 +1,5 @@
 enable f16;
-// Global-motion hypothesis (GMHS), fit step 1: per-workgroup partial sums of the weighted normal equations of an
-// affine fit f(x, y) = a0 + a1 x + a2 y for each of the 4 flow channels of the E8 flow (x, y = normalized cell
-// coordinates in [-1, 1]). Weights: 1 on the first iteration, Huber-like delta / max(delta, |r|) afterwards (r = the
-// residual against the previous iteration's coefficients) — a robust fit that ignores the blobs we want to replace.
+// GMHS fit step 1: partial normal equations of a robust (Huber-like) affine fit a0 + a1 x + a2 y per E8 flow channel
 struct Par { h: u32, w: u32, nwg: u32, use_w: u32, delta: f32, _a: u32, _b: u32, _c: u32 };
 @group(0) @binding(0) var<storage, read> flow: array<f16>;
 @group(0) @binding(1) var<storage, read> coef: array<f32>;        // [4][4]: a0, a1, a2, pad per channel

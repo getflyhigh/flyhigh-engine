@@ -5,11 +5,6 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use std::path::PathBuf;
 
-// Quality regression: `flyhigh-dev quality <sets_dir> [baseline.json] [save=out.json] [k=1] [static] [fast]` — runs every triplet
-// of <sets_dir>/manifest.json (entries {set, name}; files <set>/<name>_1.png, _2.png, _3.png) through the library's
-// Generator with default options, generates the middle of _1 and _3 and scores it against _2 (PSNR, 8-bit RGB).
-// Prints per-set means. With a baseline (a file written by save=) it fails when a set mean drops by more than 0.05 dB
-// or a single triplet by more than 0.5 dB.
 #[derive(clap::Args)]
 pub struct Args {
     /// directory with manifest.json and the `<set>/<name>_{1,2,3}.png` triplets
@@ -41,6 +36,7 @@ pub fn run(cmd: Args) -> Result<bool> {
     use flyhigh_engine::api::{Engine, EngineOptions, Generator, Options};
     let dir = cmd.sets.clone();
     let (save, k, keep_static, fast) = (cmd.save, cmd.k, cmd.keep_static, cmd.fast);
+    // HACK: these two flags reach the loop below through env vars set on our own process, although `cmd` is right there
     if let Some(v) = &cmd.internal {
         std::env::set_var("FH_Q_INTERNAL", v);
     }

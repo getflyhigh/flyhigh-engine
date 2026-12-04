@@ -1,8 +1,6 @@
 enable f16;
-// Nearest-source regions, step 1 of 3 (ops/render.rs `render_ex`): per cell of the network's quarter-resolution flow,
-// how far the two frames warped by the flow disagree there (0..1 of the way from agreement at 0.04 to clear
-// disagreement at 0.12, luma), and the cell's estimate of the in-between's phase, |flow to A| / (|flow to A| + |flow
-// to B|) (-1 where the cell barely moves and says nothing). Out: [2][hq][wq].
+// Nearest-source regions, step 1: per flow cell, warped-frame disagreement (0..1 from 0.04 to 0.12 luma) and the phase
+// |flow to A| / (|flow to A| + |flow to B|), -1 where the cell barely moves. Out: [2][hq][wq]
 struct Par { H: u32, W: u32, hq: u32, wq: u32, f0: u32, fsx: f32, fsy: f32, _a: u32 };
 @group(0) @binding(0) var<storage, read> A: array<f16>;
 @group(0) @binding(1) var<storage, read> B: array<f16>;

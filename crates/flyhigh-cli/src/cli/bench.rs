@@ -5,9 +5,6 @@ use anyhow::Result;
 use flyhigh_engine::*;
 use serde_json::Value;
 
-// Resolution sweep: `flyhigh-dev bench W H [K]` — GPU time per generated frame at W x H through a PlanSession (RGBA8
-// in -> graph -> RGBA8 out, exactly the browser/app path) for K = 1, 2, 3 (or the given K). Inputs are procedural
-// frames (smooth pattern + noise, B shifted by a few pixels so the flow and the warps are non-trivial).
 #[derive(clap::Args)]
 pub struct Args {
     /// frame width
@@ -74,8 +71,6 @@ pub fn run(cmd: Args) -> Result<()> {
         println!("  K={} GPU-only {:.3} ms | wall(submit+upload+wait) min {:.2} / p50 {:.2} ms | {} steps | plan built in {:.0} ms | tensor buffers created {:.1} MB",
                  k, gms, wall[0], wall[50], sess.plan.len(), build_ms, (gpu.alloc_bytes.get() - alloc0) as f64 / 1048576.0);
         if std::env::var_os("FH_SPLIT").is_some() {
-            // pair / mid split with dynamic t: cost of the two stages, and parity against the single plan at t = 0.5 and
-            // against a single plan built for t = 0.25 after retargeting the mid stage with set_t
             let (hp, wp) = (h.div_ceil(32) * 32, w.div_ceil(32) * 32);
             let alloc1 = gpu.alloc_bytes.get();
             let ta = Tensor { buf: gpu.alloc((3 * hp * wp) as usize), c: 3, h: hp, w: wp, c0: 0, scale: 1.0 };

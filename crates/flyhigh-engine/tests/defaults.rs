@@ -1,4 +1,3 @@
-// Option defaults and pure helpers: no GPU needed (runs in CI everywhere).
 use flyhigh_engine::api::{default_internal, Mode, Options, DEFAULT_REPAIR};
 use flyhigh_engine::gen_tex::{TexMode, TexOptions};
 use flyhigh_engine::{format_tune, parse_tune, tune_table_from, EngineOptions};

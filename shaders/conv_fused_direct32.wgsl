@@ -1,11 +1,6 @@
 enable f16;
 enable wgpu_cooperative_matrix;
-// Direct (no-gather) Tensor-Core conv, register-blocked in M: one subgroup computes 32 pixels x 64 output
-// channels with 8 accumulators. Per K-step it loads 2 A tiles (two 16-pixel halves of the same image row)
-// and 4 B tiles, and issues 8 MMAs, so each B tile is reused twice and the coop-load issue rate (the
-// measured floor of the 16-pixel kernel: 5 loads per 4 MMAs) drops to 6 loads per 8 MMAs.
-// Same layout contract as conv_fused_direct.wgsl: shifted input [3][cinp][h+2][w], K tap-major with cin padded
-// to 16, B [kp][np] row-major. Requires stride 1 and wout % 32 == 0 (a 32-pixel tile never crosses a row).
+// conv_fused_direct.wgsl blocked to 32 px x 64 ch per subgroup: each B tile feeds 2 MMAs, easing coop-load issue
 struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32, cinp: u32, ksplit: u32, residual: u32, _pad0: u32 };
 @group(0) @binding(0) var<storage, read> sh: array<f16>;
 @group(0) @binding(1) var<storage, read> Bw: array<f16>;
@@ -21,8 +16,7 @@ var<workgroup> tC: array<f32, 2048>;   // [half][nt][16][16]
 fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let m0 = wid.y * 32u;
     let n0 = wid.x * 64u;
-    // each 16-pixel half gets its own (row, x): the two halves may sit in different rows, so only wout % 16 == 0
-    // (and m % 32 == 0) is required, not wout % 32
+    // each 16-px half has its own (row, x), so wout % 16 == 0 (and m % 32 == 0) suffices
     let oy0 = m0 / p.wout; let x0 = m0 % p.wout;
     let oy1 = (m0 + 16u) / p.wout; let x1 = (m0 + 16u) % p.wout;
     let plane = (p.h + 2u) * p.w;

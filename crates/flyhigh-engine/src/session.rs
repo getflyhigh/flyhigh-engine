@@ -275,7 +275,7 @@ pub struct Session {
     ext: SessionExt,
     opts: SessionOptions,
     internal: (u32, u32),
-    /// The slots of the last pair (own slots only; `pair_views` pairs are the caller's to remember).
+    /// Own slots only: `pair_views` pairs are the caller's to remember.
     pair: Cell<Option<(usize, usize)>>,
     /// linear_t: the t = 0.5 maps of the current pair are computed.
     half_done: Cell<bool>,
@@ -500,7 +500,6 @@ impl Session {
         if !self.ext.is_fast() {
             self.ext.mid(&self.gpu, t, out.0, out.1);
         } else if self.opts.linear_t {
-            // the network's t-dependent stage once per pair; each phase is then only a render
             if !self.half_done.get() {
                 self.ext.mid_maps_half(&self.gpu);
                 self.half_done.set(true);

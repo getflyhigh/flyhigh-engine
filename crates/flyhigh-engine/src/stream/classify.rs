@@ -18,47 +18,32 @@ const IN_FLIGHT: usize = 3;
 /// The kernel's unit: the rgb absolute difference of one cell, 0..765 in 1/255 steps.
 const CELL_MAX: f32 = 765.0;
 const STATS_BYTES: u64 = 40;
-/// The grid and the tiles of the movement search (classify_cells.wgsl, classify_move.wgsl), for each of the two frames.
 const CELLS: u64 = 96 * 54;
 const TILES: (u32, u32) = (12, 9);
-/// Pairs under this mean difference are not prepared for the search (and their brightness drift is not taken); the
-/// search itself runs only where it can decide (classify_move.wgsl).
+/// Pairs under this mean difference skip the search preparation and the brightness drift.
 const SEARCH_MEAN: f32 = 0.03;
 /// The kernel sums brightness changes in quarter levels.
 const LUMA_UNITS: f32 = 4.0;
-// A coherent tile must change brightness by at least 32 levels, with enough change across the frame to distinguish
-// a flash from a small moving highlight.
+// a flash: a tile steps by at least 32 levels, and enough changes overall not to be a small moving highlight
 const FLASH_LUMA: u32 = 32;
 const FLASH_MEAN: f32 = 0.045;
-/// A flash leaves tiles that are nowhere in the other frame, and all of the frame gets brighter or all of it darker. A
-/// bright shape that moves is found again and darkens what it left. A drift is the share of the change that goes one
-/// way, less the share that goes the other, -1 to 1.
+/// A flash loses tiles and moves all brightness one way; drift = share one way less share the other, -1 to 1.
 const FLASH_LOST: f32 = 0.15;
 const FLASH_DRIFT: f32 = 0.9;
-/// A fade is a run of such steps in one direction: one that is at most this many times the step before goes on with it.
+/// A fade: steps in one direction, each at most this many times the step before.
 const FADE_STEP: f32 = 2.0;
-/// Two pictures: the share of textured tiles found nowhere in the other frame, plus `CUT_ASTRAY` times the share that
-/// moves unlike every neighbour, plus `CUT_RISE` times how far the change stands out of the moving pairs before it (the
-/// logarithm of the ratio of the means, `RISE_MIN` to `RISE_MAX`), reaches `CUT_SCORE`. Flat tiles are left out: a
-/// black background is found anywhere in another black background, and a cut between two figures on black counted as
-/// one picture. Speed lines, debris and effects drawn anew in every frame lose and scatter tiles as well, but all
-/// through a shot, so the pair does not stand out of the ones before it; a cut does. Weighed on a 24-minute episode
-/// labelled by eye (524 cuts, 884 pairs of fast motion inside one shot).
+/// Cut when lost + `CUT_ASTRAY` * astray + `CUT_RISE` * ln(mean / moving mean) reaches `CUT_SCORE`, on textured
+/// tiles only; the rise term tells a cut from effects redrawn all through a shot.
 const CUT_ASTRAY: f32 = 2.0;
 const CUT_RISE: f32 = 0.2;
 const CUT_SCORE: f32 = 1.55;
 const RISE_MIN: f32 = -1.0;
 const RISE_MAX: f32 = 3.0;
-/// The moving pairs before: the last three that are not a repeated frame; a still shot before a cut counts as this much
-/// motion at least.
+/// Pairs below this are repeats, not motion; a still shot before a cut counts as `RISE_FLOOR` of motion.
 const RISE_MOVING: f32 = 0.0033;
 const RISE_FLOOR: f32 = 0.01;
-/// Effects redrawn in every frame (lightning, fire, smears) look like a cut in one pair out of two or three, all through
-/// one shot; shown as drawn, those pairs turn the shot into a judder between the full rate and the drawn one. Once this
-/// many separate runs of such pairs (a flash and the frame after it are one) fall in the last `BURST_PAIRS` pairs, the
-/// shot is such a burst: only a pair that keeps almost nothing of the frame before (`CUT_LOST_SURE`) is still a cut. On
-/// four 24-minute episodes of two series, sampled by eye, the pairs a burst smooths were mostly redrawn effects; the
-/// few real cuts among them need `nearest_source` to step cleanly.
+/// Redrawn effects look like a cut every few pairs: once `BURST_SUDDEN` runs of sudden pairs fall in the last
+/// `BURST_PAIRS`, only a pair that loses `CUT_LOST_SURE` of its tiles is still a cut.
 const BURST_PAIRS: u32 = 8;
 const BURST_SUDDEN: u32 = 2;
 const CUT_LOST_SURE: f32 = 0.85;
@@ -68,8 +53,7 @@ const CUT_LOST_SURE: f32 = 0.85;
 struct ClassifyParams {
     gw: u32,
     gh: u32,
-    /// Sums of cell differences: from `floor` the frames are averaged for the search and the brightness drift taken,
-    /// from `cut`, or from `flash` with a tile step of `luma`, the search runs.
+    /// Summed cell differences: from `floor` the search is prepared, from `cut` (or `flash` with step `luma`) it runs.
     floor: u32,
     cut: u32,
     flash: u32,
@@ -153,7 +137,6 @@ impl Movement {
         }
     }
 
-    /// How unlike one picture the two frames are (`CUT_SCORE`), for a pair of mean difference `mean` after `before`.
     fn unrelated(&self, mean: f32, before: &Before) -> f32 {
         let moving = before.moving.into_iter().fold(RISE_FLOOR, f32::max);
         let rise = (mean.max(f32::MIN_POSITIVE) / moving).ln().clamp(RISE_MIN, RISE_MAX);
@@ -169,7 +152,6 @@ impl Movement {
 /// The pairs before the one to decide, as their readbacks landed.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Before {
-    /// The mean difference of the last pairs that were not a repeated frame.
     moving: [f32; 3],
     drift: f32,
     mean: f32,
@@ -260,16 +242,12 @@ pub struct Classifier {
     tiles: Buffer,
     params: Buffer,
     stages: Vec<(Rc<Buffer>, Rc<Cell<bool>>)>,
-    /// Per pair of slots: the grid pass and the cells pass, which read the two textures.
     bind_groups: HashMap<(usize, usize), [wgpu::BindGroup; 2]>,
-    /// The search and its sum, which read buffers only.
     search: Option<[wgpu::BindGroup; 2]>,
     thresholds: Thresholds,
     before: Rc<Cell<Before>>,
     last_held: Rc<Cell<bool>>,
-    /// Whether the pair that ends at an input slot was a held frame, as its readback landed.
     held: Rc<RefCell<HashMap<usize, bool>>>,
-    /// Slots whose current frame a classification was begun for.
     classified: HashSet<usize>,
 }
 
@@ -385,8 +363,7 @@ impl Classifier {
                 group(&pipes[3], &[stats.clone(), tiles.clone(), params.clone()]),
             ]
         });
-        // one stats buffer serves overlapping classifications: the zeroing, the dispatch and the copy out are
-        // queue-ordered per submit
+        // one stats buffer for overlapping classifications: zeroing, dispatch and copy are queue-ordered per submit
         gpu.queue.write_buffer(&self.stats, 0, &[0u8; STATS_BYTES as usize]);
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fh_classify") });
         {

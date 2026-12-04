@@ -5,9 +5,6 @@ use anyhow::{Context, Result};
 use flyhigh_engine::*;
 use serde_json::Value;
 
-// Real-frame mode: `flyhigh-dev frames A.png B.png out.png [t=0.5] [K=2] [IW IH]` — generate the frame at phase t
-// between two images of any size through the PlanSession path (RGBA8 in/out on the GPU, replicate pad to /32, crop), the
-// same path the browser and the app use. IW IH = internal network resolution (default: the frame size).
 #[derive(clap::Args)]
 pub struct Args {
     /// first source frame (any image format)

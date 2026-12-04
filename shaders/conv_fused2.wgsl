@@ -1,7 +1,6 @@
 enable f16;
 enable wgpu_cooperative_matrix;
-// Single-pass Tensor-Core conv: implicit-GEMM (register-blocked 16x64) with the bias+PReLU
-// epilogue FUSED in — coopStore the 4 accumulators to shared, then scatter to [Cout,H,W].
+// Tensor-Core implicit-GEMM conv (16x64 blocks) with bias + PReLU fused: accumulators go via shared to [Cout,H,W]
 struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read> Bw: array<f16>;

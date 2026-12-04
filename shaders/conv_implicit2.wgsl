@@ -1,7 +1,6 @@
 enable f16;
 enable wgpu_cooperative_matrix;
-// Implicit-GEMM conv: register-blocked over N (16x64 per workgroup, A gathered once per K-step,
-// reused across 4 N-tiles) + cheap gather (precomputed oy/ox). Both levers combined.
+// Implicit-GEMM conv: A gathered once per K-step for 4 N-tiles (16x64), with conv_implicit's precomputed (oy,ox)
 struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read> Bw: array<f16>;

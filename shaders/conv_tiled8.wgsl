@@ -1,7 +1,5 @@
 enable f16;
-// conv_tiled.wgsl with an 8 (pixels) x 4 (channels) register block per thread: TM = 128 px x TN = 64 ch per 256-thread
-// workgroup, 8 vec4 FMAs per 3 vec4 shared loads (vs 4 per 2 in the 4x4 kernel). Same contracts (ci-major K padded
-// to 16, B [kp][np] row-major f16, split-K partials when p.ksplit > 1). 12 KiB of shared memory.
+// conv_tiled.wgsl with an 8 px x 4 ch register block per thread (fewer shared loads per FMA); same contracts
 struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32, cinp: u32, ksplit: u32, residual: u32, zskip: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read> Bw: array<vec4<f16>>;
@@ -16,10 +14,9 @@ const TX: u32 = 16u; const TY: u32 = 16u;
 const TM: u32 = TX * 8u; const TN: u32 = TY * 4u;
 const KS: u32 = 16u;
 const AW: u32 = TX * 2u;                           // vec4 per k row of As (2 groups of 64 px)
-var<workgroup> As: array<vec4<f32>, KS * AW>;      // [k][m/4]
-var<workgroup> Bs: array<vec4<f32>, KS * TY>;      // [k][n/4]
+var<workgroup> As: array<vec4<f32>, KS * AW>;
+var<workgroup> Bs: array<vec4<f32>, KS * TY>;
 
-// per-thread pixel bases (constant over the K loop): see conv_tiled.wgsl
 struct Pix4 { yb: vec4<i32>, xb: vec4<i32>, ok: vec4<bool> };
 fn pix4(mb: u32) -> Pix4 {
     var r: Pix4;
@@ -82,8 +79,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
     let per = (kt_count + ksplit - 1u) / ksplit;
     let kt0 = wid.z * per; let kt1 = min(kt0 + per, kt_count);
     let px = pix4(m0 + (lid.x % AW) * 4u);   // (TX*TY) % AW == 0: fixed pixel group per thread
-    // p.zskip: K tiles [low 16 bits, high 16 bits) lie wholly inside input channels the host knows to be zero. Each of
-    // their terms is fma(0, w, acc) = acc, so leaving them out changes no bit
+    // p.zskip: K tiles [lo16, hi16) only see known-zero inputs; fma(0, w, acc) = acc, so skipping them is bit-exact
     let zt0 = p.zskip & 0xffffu; let zt1 = p.zskip >> 16u;
     for (var kt: u32 = kt0; kt < kt1; kt = kt + 1u) {
         if (kt >= zt0 && kt < zt1) { continue; }
@@ -96,7 +92,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
             Bs[e] = vec4<f32>(Bw[((kb + kk) * p.np + n0 + nq * 4u) >> 2u]);
         }
         workgroupBarrier();
-        // a thread whose output channels are all padding stages its share but has nothing to accumulate
+        // all-padding output channels still stage their share (barriers), they just skip the FMAs
         if (n0 + ty * 4u < p.n) {
             for (var kk: u32 = 0u; kk < KS; kk = kk + 1u) {
                 let a0 = As[kk * AW + tx];

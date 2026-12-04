@@ -1,6 +1,3 @@
-// A D3D11 texture into the engine without a copy (Windows): a D3D11 device writes two frames into shared textures, the
-// Vulkan engine imports them as a session's inputs and generates the in-between. Ignored by default; needs a GPU with
-// both D3D11 and Vulkan (`cargo test --release --test interop_d3d11 -- --ignored`).
 #![cfg(windows)]
 use flyhigh_engine::interop::{d3d11_import_supported, d3d11_shared_texture, SharedTexture};
 use flyhigh_engine::{Engine, EngineOptions, Model, Session, SessionOptions};
@@ -43,8 +40,7 @@ struct D3d {
 }
 
 impl D3d {
-    /// A device on the engine's own GPU: a shared handle from another adapter (the integrated GPU of a laptop with
-    /// two) does not import, and the driver reports that as out of memory.
+    /// On the engine's own GPU: a shared handle from another adapter fails to import, reported as out of memory.
     fn new(engine: &wgpu::AdapterInfo) -> Option<D3d> {
         let adapter = unsafe {
             let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
@@ -70,7 +66,6 @@ impl D3d {
         Some(D3d { device: device?, ctx: ctx? })
     }
 
-    /// A shared texture holding `rgba`, written and waited for, and its NT handle.
     fn shared(&self, rgba: &[u8]) -> (ID3D11Texture2D, isize) {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: W,

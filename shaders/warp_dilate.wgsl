@@ -1,5 +1,4 @@
-// Camera warp, the mask the render reads (warp/gpu.rs): the screen-locked blocks grown by one block each way, so the
-// render's soft edge falls outside the weapon rather than across it. Once per measured frame instead of per pixel.
+// Camera warp: screen-locked blocks grown by one block, so the render's soft edge falls outside the weapon
 struct P { gw: u32, gh: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var<storage, read> mask: array<f32>;
 @group(0) @binding(1) var<storage, read_write> grown: array<f32>;

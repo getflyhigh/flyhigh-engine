@@ -53,7 +53,7 @@ pub struct WarpParams {
     pub fs: f32,
     pub is: f32,
     pub _a: u32,
-} // flow / image views
+}
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct BinaryParams {
@@ -185,7 +185,7 @@ pub struct RenderParams {
     /// mode word (render.wgsl): bit 0 decisive blend, bit 1 still test, bit 2 nearest-source regions, bit 3 the age
     /// plane's tile map is bound
     pub decisive: u32,
-} // flow_tq / vis_tq views; per-axis flow scale (internal-resolution mode)
+}
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct ImplicitGemmParams {
@@ -242,10 +242,7 @@ pub struct ChannelCopyParams {
     pub _d: u32,
 } // 28 u32: per-input channel offset + scale (views)
 
-// Session: one prepared pipeline for a fixed (W, H, K, t) with RGBA8 frames in and out, entirely on the GPU
-// (rgba_in -> graph -> rgba_out). This is what the browser shell and a desktop overlay drive per frame: upload two
-// RGBA8 frames, submit the static plan, read back (or later: blit) the generated frame. t is baked into the plan
-// (uniforms are built once), so a 3x mode prepares two sessions (t = 1/3, 2/3).
+// t is baked into a Session's plan (uniforms built once), so a 3x mode prepares two sessions
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct RgbaParams {

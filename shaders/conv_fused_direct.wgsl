@@ -1,12 +1,6 @@
 enable f16;
 enable wgpu_cooperative_matrix;
-// Tensor-Core implicit-GEMM 3x3 stride-1 conv with NO gather. The input arrives pre-shifted (xshift3 layout
-// [3][cinp][h+2][w]), so for one K-step (one tap, 16 consecutive channels) and 16 consecutive pixels of one
-// image row the A tile is a column-major 16x16 window of global memory (column stride = one channel plane)
-// loaded with a single coopLoad. B is loaded straight from global as well: no shared memory and no barriers
-// in the K loop. Workgroup = one subgroup = 16 pixels x 64 output channels (4 accumulators).
-// Requirements (checked by the host): stride 1, wout % 16 == 0 (a tile never crosses a row, m % 16 == 0),
-// K tap-major with cin padded to 16 (kcol = tap*cinp + ci). The bias + PReLU epilogue is fused (slope 1 = identity).
+// Tensor-Core 3x3 stride-1 conv on xshift3.wgsl's layout, A tiles as column-major coopLoads; host checks wout % 16 == 0
 struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32, cinp: u32, ksplit: u32, residual: u32, _pad0: u32 };
 @group(0) @binding(0) var<storage, read> sh: array<f16>;      // shifted input [3][cinp][h+2][w]
 @group(0) @binding(1) var<storage, read> Bw: array<f16>;      // [kp][np] row-major, tap-major K
