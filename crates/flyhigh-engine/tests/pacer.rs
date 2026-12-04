@@ -108,8 +108,7 @@ fn exact_grid_shows_a_source_frame_only_where_a_tick_lands_on_it() {
     }
     let cut = plan_source_cadence(0.0, 0.0, 0.0, 1000.0 / 24.0, 60.0, false);
     assert!(cut.slots.iter().all(|s| s.kind != Kind::Interpolate), "a cut keeps the grid on source frames");
-    // and on the frame that is due: the nearest one put the next frame up to half an interval early, a jump of a
-    // whole frame after the in-betweens of the interval before
+    // and on the frame that is due, not the nearest one
     let interval = 1000.0 / 24.0;
     let (mut next_at, mut phase, mut start) = (0.0, 0.0, 1000.0);
     for _ in 0..12 {
@@ -961,9 +960,8 @@ fn a_factor_above_the_display_still_shows_a_frame_on_every_tick() {
     }
 }
 
-// A host in video mode: the Stream generates the interval that starts two frames back, (n - 2, n - 1) after frame n
-// was pushed, whatever ids a request names. Returns the pictures after the first three seconds as `shown` does, the
-// re-timed real slots and the requests that named another interval than the Stream had.
+// A video-mode host: after frame n the Stream generates (n - 2, n - 1) whatever a request names. Returns what `shown`
+// does after the first 3 s, the re-timed real slots and the requests that named another interval.
 fn shown_video(hz: f64, fps: f64, pattern: &[IntervalKind]) -> (Vec<(i64, f64, u32)>, u32, u32) {
     let opts = PacerOptions { lookahead: true, mid_cost_seed_ms: 0.3, ..PacerOptions::default() };
     let mut pacer = Pacer::new(&opts).unwrap();
@@ -1024,8 +1022,7 @@ fn shown_video(hz: f64, fps: f64, pattern: &[IntervalKind]) -> (Vec<(i64, f64, u
 #[test]
 fn video_mode_on_the_grid_generates_the_interval_the_stream_has() {
     use IntervalKind::{Hold, Motion};
-    // 23.976 fps on displays no factor fits: Auto runs the grid. Planned on the newest pair, the in-betweens showed the
-    // interval before (a frame late, back again at the next real frame) and no real slot was re-timed
+    // 23.976 fps on displays no factor fits, so Auto runs the grid
     for hz in [160.0, 165.0, 100.0, 60.0] {
         for pattern in [&[Motion][..], &[Hold, Motion][..], &[Hold, Hold, Motion][..]] {
             let (s, retimed, astray) = shown_video(hz, 24000.0 / 1001.0, pattern);

@@ -458,8 +458,7 @@ pub struct Pacer {
     recording: Option<Trace>,
     grid_next_at: f64,
     grid_phase_ms: f64,
-    /// Video mode on the grid: the source frame a tick of the last interval landed on at its end, with that tick's
-    /// time. Its re-timing needs the next interval, so the next plan asks for it.
+    /// Video mode on the grid: the frame the last interval's final tick landed on, and when; the next plan re-times it.
     grid_end_anchor: Option<(u32, f64)>,
     bridge: bool,
     delay_ms: f64,
@@ -1334,9 +1333,7 @@ impl Pacer {
                 return flush;
             };
             let output_hz = self.on_ticks(plan.output_hz.unwrap_or(0.0));
-            // video mode generates one interval back, (prev2, prev), as the Stream's lookahead does: planned on
-            // (prev, cur), its in-betweens showed the pictures of the interval before, a frame late and back again at
-            // every anchor, and nothing was re-timed (7 re-timed slots where the factors had 717 on anime on twos)
+            // video mode: the Stream generates one interval back, (prev2, prev), so the grid plans that one
             let (first, second, start, span, wanted) = if self.opts.lookahead {
                 let Some(p2) = self.prev2 else {
                     self.advance(prev, cur);
