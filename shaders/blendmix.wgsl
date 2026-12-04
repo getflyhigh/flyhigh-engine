@@ -1,7 +1,5 @@
 enable f16;
-// Fused blend: out[c] = wa[c] * pA + wb[c] * pB, with (pA, pB) the blend weights of the 3-channel visibility logits
-// (softmax; the third class is split half/half) — replaces blend_weights + 2 slices + 2 mul + add. `vis` may be a view
-// (channel offset c0, scale).
+// Fused blend: out[c] = wa[c] * pA + wb[c] * pB, (pA, pB) the softmax blend weights of the 3 visibility logits
 struct Par { h: u32, w: u32, c0: u32, scale: f32 };
 @group(0) @binding(0) var<storage, read> wa: array<f16>;
 @group(0) @binding(1) var<storage, read> wb: array<f16>;

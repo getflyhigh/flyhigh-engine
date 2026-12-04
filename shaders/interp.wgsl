@@ -1,6 +1,5 @@
 enable f16;
-// Bilinear resize. aa=0: bilinear align_corners=False. aa=1: antialias downsample (separable
-// triangle, matches torch F.interpolate antialias=True). f16 I/O, f32 math.
+// Bilinear resize: aa=0 align_corners=False, aa=1 antialias downsample (= torch interpolate antialias=True)
 struct Par { c: u32, ih: u32, iw: u32, oh: u32, ow: u32, aa: u32, c0: u32, scale: f32 };   // input may be a view
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read_write> outp: array<f16>;

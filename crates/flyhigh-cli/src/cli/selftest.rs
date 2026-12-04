@@ -33,7 +33,7 @@ fn test_kernels(gpu: &Gpu, blob: &Blob, fixdir: &std::path::Path) -> Result<bool
         let (out, steps) = match kind {
             "conv" => {
                 let wp = c["weight"].as_str().unwrap();
-                // the conv fixtures were dumped with one checkpoint's weights: another model (other channel widths) can't be checked by them
+                // conv fixtures carry one checkpoint's weights: a model with other channel widths can't use them
                 let wsh = blob.shape(&format!("{}.0.weight", wp));
                 let want_n = std::fs::metadata(fixdir.join(format!("{}_out.f32", tag)))?.len() as usize / 4;
                 let hout = (x.h + 2 - 3) / c["stride"].as_u64().unwrap() as u32 + 1;
@@ -113,7 +113,7 @@ fn test_parity(gpu: &Gpu, blob: &Blob, fixdir: &std::path::Path) -> Result<bool>
         Tensor { buf: gpu.buf(&read_f32(&fixdir.join("parity_B.f32"))?), c: 3, h: hp, w: wp, c0: 0, scale: 1.0 },
     );
     let mut plan: Vec<Step> = Vec::new();
-    // the golden records the sampler its render used; older dumps predate the field and are bilinear
+    // the golden records its render sampler; dumps without the field are bilinear
     let cubic = meta["render_sampling"].as_str() == Some("bicubic");
     if cubic != blob.render_cubic {
         println!(
@@ -150,7 +150,7 @@ fn test_parity(gpu: &Gpu, blob: &Blob, fixdir: &std::path::Path) -> Result<bool>
     let ok = fl1 <= 0.05 && rp >= 50.0;
     println!("  ==> runtime vs torch golden: {}", if ok { "PARITY" } else { "MISMATCH" });
 
-    // timing: min = clean GPU latency without OS/clock noise (the yardstick for optimization)
+    // min: GPU latency without OS/clock noise
     let timeit = |pl: &[Step]| -> (f64, f64, f64) {
         for _ in 0..15 {
             gpu.replay(pl);
@@ -167,8 +167,7 @@ fn test_parity(gpu: &Gpu, blob: &Blob, fixdir: &std::path::Path) -> Result<bool>
         t.sort_by(|a, b| a.partial_cmp(b).unwrap());
         (t[0], t[100], t[190])
     };
-    // latency Pareto: sweep K=1,2,3 at the fixture resolution. The fine block is weight-shared
-    // (re-dispatched K times), so this is free tiering from ONE set of weights: Performance/Balanced/Quality.
+    // the fine block is weight-shared (re-dispatched K times): K = 1, 2, 3 are three tiers from one set of weights
     println!("  latency Pareto @{}x{} (Tensor-Core path):", wp, hp);
     for ksweep in [1u32, 2, 3] {
         let mut envk: HashMap<String, Tensor> = HashMap::new();
@@ -213,8 +212,7 @@ pub fn run() -> Result<()> {
         coop_tests::conv_tc_test();
     }
     let blob = Blob::load(&model_dir())?;
-    // kernel fixtures are model-independent (fixtures/kernels); the full-graph parity golden belongs to one checkpoint:
-    // FH_FIXTURES pins it, else the catalogue names the shipped model's (`parity_fixture` in models/models.json)
+    // the parity golden belongs to one checkpoint: FH_FIXTURES, else the catalogue's `parity_fixture`
     let fixdir = repo_root().join("fixtures").join("kernels");
     let paritydir = std::env::var_os("FH_FIXTURES").map(PathBuf::from).unwrap_or_else(|| {
         let catalogue: Option<Value> = std::fs::read(repo_root().join("models").join("models.json"))

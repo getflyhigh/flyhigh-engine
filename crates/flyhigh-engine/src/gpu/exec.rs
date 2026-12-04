@@ -6,8 +6,7 @@ impl Gpu {
     pub fn encode_plan(&self, enc: &mut wgpu::CommandEncoder, plan: &[Step]) {
         self.encode_plan_ts(enc, plan, None)
     }
-    // with `qs`: pass-level timestamps (the WebGPU-standard kind) at the beginning of the first compute pass
-    // (query 0) and the end of the last one (query 1) — the whole plan's GPU time without encoder-level queries
+    // with `qs`: pass-level timestamps, query 0 at the first compute pass's start and 1 at the last one's end
     pub fn encode_plan_ts(&self, enc: &mut wgpu::CommandEncoder, plan: &[Step], qs: Option<&wgpu::QuerySet>) {
         self.encode_plan_query_range(enc, plan, qs.map(|q| (q, 0)))
     }
@@ -29,8 +28,8 @@ impl Gpu {
                     i += 1;
                 }
                 Step::Compute { .. } => {
-                    let j = (i..plan.len()).find(|&k| matches!(plan[k], Step::Copy { .. })).unwrap_or(plan.len()); // computes run to the next copy
-                    let end = if split > 0 { j.min(i + split) } else { j }; // this pass = plan[i..end)
+                    let j = (i..plan.len()).find(|&k| matches!(plan[k], Step::Copy { .. })).unwrap_or(plan.len());
+                    let end = if split > 0 { j.min(i + split) } else { j };
                     let is_last = last_c.is_some_and(|l| l < end);
                     let tw = match qs {
                         Some((q, start)) if first || is_last => Some(wgpu::ComputePassTimestampWrites {
@@ -57,8 +56,7 @@ impl Gpu {
             }
         }
     }
-    // Submit the plan: one command buffer, or (`submit_split` > 0) one per that many compute steps — a knob for the
-    // shared-GPU latency experiments (a long single submission is preempted differently from several short ones).
+    // `submit_split` > 0: one command buffer per that many compute steps (shared-GPU latency experiments)
     pub fn replay(&self, plan: &[Step]) {
         let ss = self.submit_split.get();
         let mut start = 0;

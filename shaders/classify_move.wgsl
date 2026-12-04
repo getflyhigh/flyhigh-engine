@@ -1,8 +1,4 @@
-// Where each 8 x 6 tile of one frame is found in the other: the best of 33 x 25 shifts (a sixth of the width, over a
-// fifth of the height), by the sum of absolute rgb differences. The two directions of the pair are two layers of tiles.
-// The shift's length costs a little, so a flat tile stays where it is. A flat tile is also found anywhere there is more
-// of the same (a black background, a sky), so each tile says whether it has a texture to be found by. The search runs
-// only for a pair it can decide: one that differs enough to be a cut, or enough with a bright enough step to be a flash.
+// Where each 8 x 6 tile of one frame is found in the other: the best of 33 x 25 shifts by rgb SAD, both directions
 struct Par { gw: u32, gh: u32, floor: u32, cut: u32, flash: u32, luma: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var<storage, read_write> stats: array<atomic<u32>, 10>;
 @group(0) @binding(1) var<storage, read> cells: array<u32>;
@@ -17,7 +13,7 @@ const RX = 16;
 const RY = 12;
 const SPAN = 33;
 const SHIFTS = 825;
-// Levels over the 144 samples of a tile: the length of a shift (per cell), a changed tile, a tile found nowhere.
+// levels summed over a tile's 144 samples: a shift's length cost per cell, a changed tile, a tile found nowhere
 const LENGTH = 6.0;
 const CHANGED = 1152u;
 const LOST = 1728u;

@@ -1,7 +1,5 @@
 enable f16;
-// Static protection: the largest age in every 8 x 8 tile of the plane grown by one pixel.
-// The render reads the age plane nine times around each of a pixel's two sources and once at the pixel itself; where
-// the tile's largest age is below what those reads look for, their answer is known without them.
+// Static protection: the largest age in every 8 x 8 tile (plane grown by one pixel), so the render can skip age reads
 struct P { w: u32, h: u32, wp: u32, tw: u32, th: u32, _a: u32, _b: u32, _c: u32 };
 @group(0) @binding(0) var<storage, read> age: array<f16>;
 @group(0) @binding(1) var<storage, read_write> outp: array<f16>;

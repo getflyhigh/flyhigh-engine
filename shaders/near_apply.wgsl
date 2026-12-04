@@ -1,11 +1,5 @@
 enable f16;
-// Nearest-source regions, the last step: where the smoothed disagreement says the network could not follow the motion
-// (a flick), the in-between becomes the nearer source frame alone, warped by the network's own flow: one coherent
-// frame instead of the blend of two misplaced copies (fog) or a per-pixel choice (patches). Updates the render in
-// place; elsewhere the render stays as it is. A pixel the two source frames agree on (the still test's measure: 3 x 3
-// mean difference under 0.03) keeps the render too: a region the network lost often holds still things next to the
-// motion (a cel over a panned background, a HUD over a flick, statically protected pixels), and the nearer frame
-// warped by the lost flow dragged their outlines along with the motion.
+// Nearest-source regions, last step: where the flow is lost, the nearer source warped alone; still pixels keep it
 struct Par { H: u32, W: u32, hq: u32, wq: u32, f0: u32, fsx: f32, fsy: f32, _a: u32 };
 @group(0) @binding(0) var<storage, read> A: array<f16>;
 @group(0) @binding(1) var<storage, read> B: array<f16>;

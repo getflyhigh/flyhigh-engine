@@ -1,7 +1,4 @@
-// Camera warp, the screen-locked mask (warp/gpu.rs): per 8 x 8 px block, whether the newest pair is explained better
-// standing still (a weapon in hand, a HUD, a cockpit) than turned by the pair's own camera motion (warp_best.wgsl).
-// Those blocks are not warped. Written only after a pair with a valid shift of at least 4 px: a still pair says
-// nothing, and the mask it would replace stays.
+// Camera warp: lock 8 x 8 px blocks that stay with the screen (a weapon, a HUD); only after a valid shift >= 4 px
 struct P { w: u32, h: u32, gw: u32, gh: u32, margin: f32, rel: f32, f: f32, _b: f32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;

@@ -1,5 +1,3 @@
-// The model catalogue (models/models.json) and the shipped manifest (models/flyhighfg.json) agree, and a malformed
-// model directory is refused by the loader instead of reaching the builder; no GPU needed.
 use flyhigh_engine::Model;
 use serde_json::{json, Value};
 use std::path::PathBuf;

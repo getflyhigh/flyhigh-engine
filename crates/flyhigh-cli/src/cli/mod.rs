@@ -48,8 +48,7 @@ pub fn model_dir() -> PathBuf {
     repo_root().join("models")
 }
 
-// Network options of the CLI sessions: the library defaults plus the developer overrides FH_GMHS=0|1|2 (repair level),
-// FH_CUBIC=0|1 (render sampler) and FH_NEAR=1 (nearest-source regions, as hosts get with `nearest_source`).
+// developer overrides: FH_GMHS=0|1|2 (repair level), FH_CUBIC=0|1 (render sampler), FH_NEAR=1 (nearest-source)
 pub fn net_from_env(blob: &Blob) -> NetOpts {
     let mut n = NetOpts::new(blob);
     if let Some(v) = std::env::var_os("FH_GMHS") {

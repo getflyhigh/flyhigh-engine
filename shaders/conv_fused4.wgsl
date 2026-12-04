@@ -1,17 +1,8 @@
 enable f16;
 enable wgpu_cooperative_matrix;
-// Tensor-Core implicit-GEMM 3x3 conv, retiled and software-pipelined. One workgroup = 128 threads = 4 subgroups,
-// each owning a 16-pixel row slab of a 64-pixel M tile, all four sharing one 64-channel N tile:
-//  * the B (weight) tile of a K-step is staged in shared ONCE per workgroup, loaded as one vec4<u32> (8 f16)
-//    per thread instead of eight scalar loads;
-//  * K is tap-major with cin padded to 16 (kcol = tap*cinp + ci), so a 16-wide K block never straddles a
-//    (ky,kx) tap and the bounds test is one per K-step per pixel instead of one per gathered element;
-//  * double-buffered A/B tiles: step k+1 is prefetched into registers before the MMA of step k and staged
-//    after it, so one barrier per K-step and the gather latency overlaps the tensor-core work;
-//  * gathers and stores map thread -> pixel, so image reads/writes along x are coalesced.
-// Shared row strides are multiples of 16 bytes (coop load/store alignment) and padded to spread banks.
-// The bias + PReLU epilogue is fused; a slope of 1 makes it the identity (no-activation convs).
-// p.mode is the microbench ablation mask (uniform): 1 = skip A gather, 2 = skip B load, 4 = skip MMA.
+// Tensor-Core implicit-GEMM 3x3 conv: 4 subgroups own 16-px slabs of a 64 px x 64 ch tile, A/B double-buffered
+// K is tap-major, cin padded to 16 (kcol = tap*cinp + ci): a 16-wide K block never straddles a tap
+// p.mode: microbench ablation mask, 1 = skip A gather, 2 = skip B load, 4 = skip MMA
 struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32, cinp: u32, mode: u32, _pad0: u32, _pad1: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read> Bw: array<vec4<u32>>;   // [kp][np] f16 row-major, 8 f16 per element
@@ -21,13 +12,13 @@ struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32
 @group(0) @binding(5) var<storage, read_write> outp: array<f16>;
 @group(0) @binding(6) var<uniform> p: P;
 
-const TA_STRIDE: u32 = 24u;   // 16 k-columns + pad (48 B rows)
+const TA_STRIDE: u32 = 24u;   // 16 k-columns + pad: rows a 16-byte multiple (coop alignment), padded to spread banks
 const TA_BUF: u32 = 1536u;    // 64 rows x 24 per buffer
 const TB_BUF: u32 = 1024u;    // 16 rows x 64 per buffer
 const TC_STRIDE: u32 = 68u;   // 64 channels + pad (272 B rows)
-var<workgroup> tA: array<f16, 3072>;   // 2 buffers
-var<workgroup> tB: array<f16, 2048>;   // 2 buffers
-var<workgroup> tC: array<f32, 4352>;   // 64 rows x 68
+var<workgroup> tA: array<f16, 3072>;
+var<workgroup> tB: array<f16, 2048>;
+var<workgroup> tC: array<f32, 4352>;
 var<workgroup> oys: array<i32, 64>;
 var<workgroup> oxs: array<i32, 64>;
 var<workgroup> valid: array<u32, 64>;
@@ -64,7 +55,6 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
     var rv: array<f16, 8>;
     var bv: vec4<u32> = vec4<u32>(0u, 0u, 0u, 0u);
 
-    // prefetch + stage step 0 into buffer 0
     {
         let tap = 0u; let ci0 = 0u;
         let yi = oy * i32(p.stride) - i32(p.pad);
@@ -93,7 +83,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
     for (var kt: u32 = 0u; kt < kt_count; kt = kt + 1u) {
         let nxt = cur ^ 1u;
         let has_next = kt + 1u < kt_count;
-        if (has_next) {   // issue next step's loads before this step's MMA
+        if (has_next) {
             let kbase = (kt + 1u) * 16u;
             let tap = kbase / p.cinp;
             let ci0 = kbase - tap * p.cinp;
@@ -121,7 +111,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
             let pb2 = &tB[bb + 32u]; a2 = coopMultiplyAdd(a, coopLoadT<coop_mat16x16<f16, B>>(pb2, 64u), a2);
             let pb3 = &tB[bb + 48u]; a3 = coopMultiplyAdd(a, coopLoadT<coop_mat16x16<f16, B>>(pb3, 64u), a3);
         }
-        if (has_next) {   // stage the prefetched registers into the other buffer
+        if (has_next) {
             let ab = nxt * TA_BUF;
             for (var i: u32 = 0u; i < 8u; i = i + 1u) { tA[ab + r * TA_STRIDE + 2u * i + chalf] = rv[i]; }
             let f01 = unpack2x16float(bv.x); let f23 = unpack2x16float(bv.y);
@@ -133,8 +123,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
         workgroupBarrier();
         cur = nxt;
     }
-    // epilogue: every subgroup stores its 16 x 64 slab into its own tC rows, then all 128 threads write the
-    // 64 x 64 tile with thread -> pixel mapping (64 contiguous pixels per channel).
+    // epilogue: each subgroup writes its slab to tC, then all threads store thread -> pixel (coalesced along x)
     let base = sg * 16u * TC_STRIDE;
     let q0 = &tC[base];        coopStoreT(a0, q0, TC_STRIDE);
     let q1 = &tC[base + 16u];  coopStoreT(a1, q1, TC_STRIDE);

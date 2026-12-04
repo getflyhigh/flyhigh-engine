@@ -324,7 +324,6 @@ impl PacerOptions {
         }
     }
 
-    /// Exact modes place presentations on an output grid; a capped Auto is one too.
     fn exact_cadence(&self) -> bool {
         self.mode.exact() || (self.mode == RateMode::Auto && self.fps_limit.is_some())
     }
@@ -332,22 +331,14 @@ impl PacerOptions {
 
 /// Exact modes let the delay grow to a whole lookahead interval.
 const EXACT_DELAY_MAX_MS: f64 = 2500.0;
-/// Every change of Auto's factor re-times the in-betweens, and the motion ceiling alone used to change it three to five
-/// times a second over game footage, each change a visible hitch (measured: 60 % of the off-pace ticks lay next to
-/// one). A change the factor in use does not force waits until Auto has asked for it `AUTO_ASK_MS` and the last change
-/// is `AUTO_HOLD_MS` old; only a factor that no longer fits gives way at once.
+/// A factor change is a visible hitch: unforced, it waits until asked this long and `AUTO_HOLD_MS` after the last.
 const AUTO_ASK_MS: f64 = 250.0;
 /// Source frames in a row that must agree before Auto moves between factors and the exact grid (see `auto_grid_hz`).
 const AUTO_GRID_VOTES: u32 = 4;
-/// The least rate of Auto's grid as a multiple of the source rate. A factor needs twice the source rate; the grid does
-/// not: 60 fps on a 75 Hz display shows every fourth frame twice, and 75 pictures at their own media time are even.
+/// The grid needs no 2x: 60 fps on 75 Hz is 75 even pictures at their own media time.
 const AUTO_GRID_MIN_RATIO: f64 = 1.15;
 const AUTO_HOLD_MS: f64 = 1000.0;
-/// The time constant of the motion the ceiling works from. The ceiling used to follow the last few frames, and game
-/// footage crosses its thresholds every second or two: Auto then moved between x2 and x4 of a 60 fps video all the
-/// time (measured on a 240 Hz display: 92 to 228 pictures in consecutive seconds, an unsteady rate with hitches at
-/// every change). Averaged over a few seconds the ceiling describes the scene, not one camera move: a run of moves
-/// keeps one factor, and only footage that stays fast is capped.
+/// Long enough to describe the scene, not one camera move, so a run of moves keeps one factor.
 const MOTION_CEILING_MS: f64 = 3000.0;
 /// The motion levels of the ceiling (mean cell difference): above them Auto's factor is capped at 4, 3 and 2.
 const MOTION_LEVELS: [f64; 3] = [16.0, 28.0, 45.0];
@@ -430,11 +421,10 @@ impl PacerReport {
 #[derive(Clone, Copy, Debug)]
 struct Prev {
     id: u32,
-    /// Whether the interval ending at this frame may be interpolated.
+    /// These describe the interval ending at this frame.
     interpolate: bool,
-    /// The interval ending at this frame is a held frame.
     held: bool,
-    /// How long the interval ending at this frame is on the schedule clock.
+    /// Its length on the schedule clock.
     span_ms: f64,
 }
 
@@ -477,14 +467,12 @@ pub struct Pacer {
     late_tail_ms: f64,
     late_tail_t: f64,
     motion_avg: f64,
-    /// The motion the ceiling works from: the average over `MOTION_CEILING_MS`, and when it was last updated.
     motion_ceiling: f64,
     motion_ceiling_at: f64,
     factor: u32,
     /// Since when Auto has asked for a higher (true) or a lower factor than the one in use.
     auto_candidate: Option<(bool, f64)>,
     auto_changed_at: f64,
-    /// Auto runs on the exact grid (see `auto_grid_hz`).
     auto_exact: bool,
     auto_exact_votes: u32,
     /// The latest time any event carried: what the report's `settle_active` is judged at before the first tick.
@@ -641,7 +629,6 @@ impl Pacer {
                 self.queue.fill(request, frame);
             }
             Some(Pending::Retime { source }) => {
-                // the source entry may be gone already (presented late): then it stays what it was
                 let replaced = self.queue.replace_source(source, frame);
                 if replaced {
                     self.stand_ins.insert(frame);
@@ -782,10 +769,7 @@ impl Pacer {
         if self.exact() {
             return self.rate.snapshot().and_then(|p| p.output_hz).unwrap_or(0.0);
         }
-        // fixed factors and uncapped Auto place mids at k / n across the interval: target 0 disables recovery and
-        // drops a one-vsync backlog even when the display keeps up with that rate
-        // by the decoded cadence once it is known: the arrival average wanders (16.3 to 16.6 ms on a 60 fps video in a
-        // browser), which read x4 as 241 to 247 fps, more than a 240 Hz display has, and the backlog was dropped
+        // the decoded cadence once known: the arrival average can read x4 of 60 fps as more than 240 Hz
         let iv = if self.source.ready() { self.source.wall_pair_ms() } else { self.source.wall_ms() };
         if iv > 0.0 {
             self.factor.max(1) as f64 * 1000.0 / iv
@@ -794,15 +778,8 @@ impl Pacer {
         }
     }
 
-    /// The tick lock. A frame due a whole number n of ticks after the one before it is not shown sooner than n ticks
-    /// after that one was shown. Due times carry a few milliseconds of jitter (a browser delivers a 24 fps video up to
-    /// 20 ms early or late frame by frame, and the schedule clock passes part of that on); on the plain rule, the
-    /// first tick past the due time, every crossing of a tick boundary left one picture up for three ticks and the
-    /// next for one: x5 of 24 fps on 240 Hz, 5 % of the pictures off pace on a pan. Held to its n ticks, a frame that
-    /// came a tick late is followed in step, the lateness sits a tick higher, and jitter no longer reaches a boundary.
-    /// The due time stays the long-term reference: past a tick and the jitter's reach late, the frame goes out at
-    /// once, the one slip two drifting clocks force. Spacings that are no whole number of ticks (72 fps on 240 Hz),
-    /// the display's own rate and a backlog keep the plain rule.
+    /// A frame due n whole ticks after the last waits n ticks after it was shown, so jitter at a tick boundary cannot
+    /// hold a picture a tick too long; later than the jitter's reach, it goes out at once.
     fn tick_lock(&self, now: f64, due: Option<usize>) -> Option<usize> {
         if due != Some(0) || !self.display.ready() {
             return due;
@@ -832,8 +809,7 @@ impl Pacer {
                 self.counters.stalls += 1;
                 self.control.stall(now);
             } else if self.display.ready() && d > self.display.floor_ms() * 1.5 {
-                // a missed vsync: at the display's own rate the frame due on the lost tick has nowhere to go, and
-                // that is the compositor's, not the GPU's (the stall budget still charges a run of them)
+                // a missed vsync is the compositor's, not the GPU's (the stall budget still charges a run of them)
                 self.control.stall(now);
             }
         }
@@ -846,6 +822,9 @@ impl Pacer {
         }
         let target_hz = self.presentation_target_hz();
         let capacity_hz = self.display.measure().capacity_hz;
+        // FIXME: a source at exactly the display rate has no spare tick, so a backlog queued at start-up is never
+        // drained and every frame stays ~3 ticks late for good. Catching it up skips frames; nobody has a version
+        // that doesn't yet
         let selection = self.queue.select_due(now, target_hz, capacity_hz, self.opts.lateness_intervals);
         let mut due = self.tick_lock(now, selection.index);
         if due.is_some() && now - self.last_present_wall < self.opts.min_present_interval_ms {
@@ -861,9 +840,7 @@ impl Pacer {
             if self.opts.limit_to_display {
                 self.counters.drops += index as u64;
                 if index == 1 && self.at_display_rate() {
-                    // one frame too many at the display's own rate is the source running a little fast or a clock
-                    // slip: the picture skips one tick either way, and it is no sign of the GPU (the stall budget still
-                    // charges a run of them)
+                    // one too many at the display's own rate is a fast source or a clock slip, not the GPU
                     self.control.stall(now);
                 }
                 match self.control.charge_drops(now, index, &self.control_opts) {
@@ -877,8 +854,7 @@ impl Pacer {
             let entry = self.queue.present(index);
             let late = now - entry.due;
             if self.control.settled(now) {
-                // lateness: learn fast, forget slowly; the tail attacks instantly and decays over ~700 ms so the
-                // delay target can pre-buffer delivery bursts
+                // learn fast, forget slowly; the tail decays over ~700 ms so the delay pre-buffers delivery bursts
                 self.late_avg = if late > self.late_avg {
                     self.late_avg * 0.7 + late * 0.3
                 } else {
@@ -920,8 +896,7 @@ impl Pacer {
         Tick { present, generate, factor: self.factor, dropped }
     }
 
-    /// Just-in-time requests: a mid is asked for `lead` before its slot, so present blits interleave with computes
-    /// instead of the first mid waiting for the whole batch.
+    /// A mid is requested `lead` before its slot, so present blits interleave with computes.
     fn drive_job(&mut self, now: f64) -> Vec<Request> {
         let lead = self.pair_cost() + 2.0 * (self.mid_cost() + self.present_cost.value()) + 8.0;
         let mut out = Vec::new();
@@ -957,7 +932,6 @@ impl Pacer {
         });
     }
 
-    /// Leftovers of the previous pair go out before the pair changes.
     fn flush_job(&mut self) -> Vec<Request> {
         let Some(job) = self.job.take() else { return Vec::new() };
         let rest: Vec<Request> = job.requests[job.next..].to_vec();
@@ -983,7 +957,6 @@ impl Pacer {
                 RateMode::Target(self.auto_grid_hz().unwrap_or(display_hz))
             }
             (RateMode::Auto, Some(limit)) => {
-                // capped Auto: the Auto policy's presentation rate, no higher than the limit
                 let requested = match source_hz {
                     Some(hz) => {
                         let policy = self.auto_policy(hz, self.opts.motion_adaptive);
@@ -1019,8 +992,7 @@ impl Pacer {
             min_ratio: if self.auto_exact { AUTO_GRID_MIN_RATIO } else { 2.0 },
         };
         let mut plan = resolve_output_rate(&inputs);
-        // the GPU looks too slow for 2x: one real pair with tiny assumed costs every 2.5 s measures it, while a
-        // probe is pending for at most two source intervals
+        // a GPU that looks too slow for 2x is measured by one real pair with tiny assumed costs every 2.5 s
         let probe_timeout = source_hz.map_or(1500.0, |hz| (2.0 * 1000.0 / hz + 250.0).max(1500.0));
         if let Some(started) = self.gpu_probe_started {
             if !self.opts.gpu_timestamps || now - started > probe_timeout {
@@ -1054,8 +1026,7 @@ impl Pacer {
         }
         let (plan, transitioned) = self.rate.sync(plan);
         if transitioned {
-            // scheduled frames stay valid under the old grid and drain; future planning switches to the new clock,
-            // and the just-arrived frame gets an arrival-time slot
+            // queued frames drain on the old grid; the just-arrived frame gets an arrival-time slot
             self.counters.rate_plan_resets += 1;
             self.bridge = true;
             self.grid_next_at = 0.0;
@@ -1067,7 +1038,6 @@ impl Pacer {
         plan
     }
 
-    /// Whether every display tick shows a frame of its own: the factor times the source rate is the display's rate.
     fn at_display_rate(&self) -> bool {
         let display_hz = self.display.measure().display_hz;
         self.source
@@ -1079,9 +1049,7 @@ impl Pacer {
         self.opts.exact_cadence() || self.auto_exact
     }
 
-    /// An output rate that is the display's or a whole fraction of it, as the measured tick period has it: a grid one
-    /// part in a thousand off the ticks slips one every four seconds at 240 Hz. A rate that is a whole multiple of the
-    /// source stays as it is, so its ticks keep landing on the source frames.
+    /// Snaps to the measured tick period (0.1 % off slips a tick every 4 s at 240 Hz); a multiple of the source stays.
     fn on_ticks(&self, output_hz: f64) -> f64 {
         let tick_hz = 1000.0 / self.display.period_ms();
         let k = (tick_hz / output_hz).round();
@@ -1096,11 +1064,7 @@ impl Pacer {
         }
     }
 
-    /// The exact output rate Auto runs at, or None where factors serve. Factors put in-betweens at k / n between two
-    /// frames, even on screen only when the display runs at a whole multiple of a regular source; 24 fps on a 60 Hz
-    /// display as x2 is 48 pictures a second on 60 ticks, a quarter of them held twice. There Auto takes the grid in
-    /// media time instead: the display's rate, or the whole fraction of it that the GPU, the motion and the drop
-    /// penalty leave, down to 1.15 times the source. A host that cannot present on every tick keeps the factors.
+    /// Auto's exact grid rate, or None where factors land evenly or the host cannot present on every tick.
     fn auto_grid_hz(&self) -> Option<f64> {
         let source_hz = self.source.source_hz()?;
         let d = self.display.measure();
@@ -1191,8 +1155,6 @@ impl Pacer {
         let display = display::measure_display_hz(self.display.policy_sample_ms(), self.opts.min_present_interval_ms);
         auto_factor(&AutoInputs {
             max_factor: self.opts.max_factor,
-            // the host's seeds until the costs are measured: on the bare default (10 ms a frame) a cold start ran a
-            // second at x4 of 24 fps before the first timestamp query let it reach the even x5
             mid_cost_ms: self.mid_cost(),
             pair_cost_ms: self.pair_cost(),
             source_hz,
@@ -1242,9 +1204,7 @@ impl Pacer {
         };
         self.last_pts = Some(frame.pts_ms);
         if frame.skipped > 0 {
-            // a coalesced callback: never interpolate across the missing frame as though this one followed at the
-            // normal cadence. The clock carries on where the timestamp step spans the missing frame: restarting it
-            // on the late arrival shifted every later picture (a browser decoder under load skips a frame a second)
+            // never interpolate across the missing frame; keep the clock if the timestamp step spans it
             self.history_break();
             if !pts_step.is_some_and(|d| d > 0.5 && d < 500.0) {
                 self.source.reset_clock();
@@ -1252,10 +1212,7 @@ impl Pacer {
         }
         let rate_changed = self.source.push_decoded(decoded);
         if rate_changed {
-            // The frames in the queue stay and are shown in their turn, and the clock and the delay carry on: with the
-            // queue cleared and both restarted, a source whose rate wanders (a desktop capture: a window dragged at
-            // 60 fps between updates 4 ms apart) lost the three or four frames queued at every change, counted
-            // nowhere, and the screen stood for 33 ms.
+            // queue, clock and delay carry on, or a source whose rate wanders loses its queued frames at every change
             self.counters.rate_transitions += 1;
             self.reset_output_cadence(false);
             self.prev = None;
@@ -1264,16 +1221,12 @@ impl Pacer {
         let tick_ms = if self.display.ready() { self.display.floor_ms() } else { 0.0 };
         self.source.advance_clock(now, pts_step, tick_ms);
 
-        // the presentation delay must cover the batch compute time (own plus the previous batch draining), or high
-        // factors drop their early mids as stale; it follows its target at 2 ms per frame (a whole interval in
-        // exact modes, where it also carries the pair lookahead)
+        // the delay must cover the batch compute (own plus the previous draining), or high factors drop early mids
         let wall_pair = self.source.wall_pair_ms();
         self.vote_auto_grid();
         let exact = self.exact();
         if rate_changed && !exact {
-            // in-betweens at k / n of a pair were planned for the old rate, and n times the new one may be more than
-            // the display shows: after a change from 24 to 60 fps the surplus stood in the queue as lateness for good,
-            // or was dropped and charged to the GPU. On the exact grid they sit on the display's own slots and stay
+            // k / n in-betweens planned for the old rate may exceed the display; on the exact grid they stay
             let stand_ins = &self.stand_ins;
             let gone = self.queue.discard(|e| e.mid && !e.frame.is_some_and(|f| stand_ins.contains(&f)));
             self.counters.discarded += gone as u64;
@@ -1281,23 +1234,21 @@ impl Pacer {
         let burst_pad = ((self.late_avg - 4.0) * 2.0).max((self.late_tail_ms - 8.0) * 2.0).clamp(0.0, 60.0);
         let lookahead = if self.opts.lookahead { wall_pair.min(120.0) } else { 0.0 };
         let measured_mid = self.mid_cost.value();
-        // decided on what holds still (the cost, the factor Auto could run at), never on the factor of the moment or
-        // the lateness: either moved the floor by 18 ms several times a second, and the picture's timeline with it
+        // on what holds still, not the factor of the moment: a moving floor moves the picture's timeline
         let fast = measured_mid > 0.0 && measured_mid < 6.0 && self.steady_factor() <= 3;
         let floor = if fast { self.opts.delay_floor_ms * 0.7 } else { self.opts.delay_floor_ms } + lookahead;
         let max = if exact { EXACT_DELAY_MAX_MS } else { self.opts.delay_max_ms } + lookahead;
         let target = if self.opts.low_latency && !exact {
-            // the first in-between after a source frame is due 1/N of an interval after it, and it needs the next
-            // frame: that frame's arrival, its pair and the in-between itself must fit before then (a frame ready a
-            // little after its due time still goes out on the next tick, within the lateness window)
-            let n = self.factor.max(2) as f64;
-            ((1.0 - 1.0 / n) * self.source.wall_ms()
-                + self.pair_cost()
-                + self.mid_cost()
-                + self.present_cost.value()
-                + self.source.arrival_late_ms()
-                + burst_pad)
-                .min(max)
+            // The first in-between is due 1/N of an interval after its source frame and needs the next one.
+            // At factor 1 nothing is generated, so no generation term. No burst pad: at the display's rate
+            // the lateness it would pad is the queue's own backlog, and a longer delay does not shorten it.
+            let n = self.steady_factor().max(self.factor);
+            let work = if n >= 2 {
+                (1.0 - 1.0 / n as f64) * self.source.wall_ms() + self.pair_cost() + self.mid_cost()
+            } else {
+                0.0
+            };
+            (work + self.present_cost.value() + self.source.arrival_late_ms()).min(max)
         } else {
             presentation_delay_ms(
                 exact,
@@ -1309,10 +1260,7 @@ impl Pacer {
                 max,
             )
         };
-        // every millisecond the delay moves stretches or squeezes the picture's timeline by as much: 2 ms per frame is
-        // 12 % faster or slower for a few frames, a visible hitch each time the target moves (a factor change moved it
-        // between 42 and 60 ms). Video drifts at 0.25 ms per frame (1.5 %) and rises fast only while frames run late;
-        // low latency sits close to its target, which follows the arrival jitter, and only falls slowly
+        // each ms the delay moves shifts the picture's timeline: 2 ms per frame is a visible hitch, 0.25 is not
         let (rise, fall) = if exact {
             (wall_pair.max(2.0), 2.0)
         } else if self.opts.low_latency {
@@ -1327,11 +1275,7 @@ impl Pacer {
         if rate_changed {
             self.counters.discarded += self.queue.discard_after(src_at) as u64;
         }
-        // in-betweens are spread over the step the clock took, the spacing of the source frames around them: the
-        // arrival average differs from it by up to a millisecond, and at x4 on 240 Hz that piled the frames up against
-        // the ticks until one was dropped every second or two
-        // on the exact grid a pair is as long as its timestamps say: a source that skips frames (a browser at 1.5x
-        // delivers steps of one and two) gets in-betweens by media time, not as though every pair were the average
+        // the clock's step, not the arrival average; on the exact grid the timestamp step, for sources that skip frames
         let interval = if exact {
             pts_step.filter(|d| *d > 0.5 && *d < 500.0).unwrap_or(wall_pair)
         } else {
@@ -1474,9 +1418,7 @@ impl Pacer {
                 (n, run, probe)
             }
             RateMode::Factor(f) => {
-                // no more frames in flight than the queue holds: past that each new one pushed out the oldest, the
-                // frame about to be shown, and nothing reached its tick (x4 of a 120 fps source: 44 to 54 pictures a
-                // second on a 240 Hz display, and a 60 Hz one stood still for seconds)
+                // no more in flight than the queue holds, or each new one evicts the frame about to be shown
                 let by_queue = (self.queue.capacity_hz(self.delay_ms) / source_hz.max(1.0)).floor().max(1.0) as u32;
                 let f = f.min(by_queue);
                 let (n, run) = fixed_factor(f, mid, present, pair, source_hz, self.source.unique_ms(), wall_pair);
@@ -1487,16 +1429,11 @@ impl Pacer {
         self.factor = n;
         if run && n > 1 {
             if self.opts.lookahead {
-                // the generatable interval is the one before: (prev2, prev). Its real slot (t 0) may be re-timed by
-                // the Stream's cadence logic and then replaces the queued source frame.
+                // the interval before, (prev2, prev); its t 0 slot may be re-timed and replace the queued source
                 if let Some(p2) = self.prev2 {
-                    // a held interval next to a moving one is asked for as well: cadence re-timing spreads the change
-                    // over the frames the drawing is held for. Left out, a drawing on threes moved for one frame time
-                    // out of three and stood for two (40 in-betweens a second where 96 fit)
+                    // a held interval next to a moving one too: re-timing spreads the change over the held frames
                     if prev.interpolate || (prev.held && (cur.interpolate || p2.interpolate)) {
-                        // the pair is as long as the clock's step was when its second frame came, not as the step now:
-                        // spread over the current one, its in-betweens sat 7.2 to 9.5 ms apart at x5 and off their
-                        // frames (8 % of the pictures off pace on a pan)
+                        // the pair's own span (the clock step when its second frame came), not the current step
                         let at = sched_t - interval - prev.span_ms + self.delay_ms;
                         let mut requests = vec![self.request(p2.id, prev.id, 0.0, at, true, probe)];
                         for k in 1..n {

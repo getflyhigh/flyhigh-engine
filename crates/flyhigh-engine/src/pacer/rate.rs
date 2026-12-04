@@ -155,16 +155,14 @@ pub fn resolve_output_rate(i: &RateInputs) -> OutputPlan {
         }
         compute_capacity = source_hz * (max_mids + 1) as f64;
         if present > 0.0 {
-            // a strict ceiling can decimate below the source rate without any mids: bounded by the output frame
-            // cost itself, not by the decoded cadence the pair model above uses
+            // a strict ceiling may decimate without mids: bounded by the output frame cost alone
             compute_capacity = compute_capacity.min(900.0 / present);
         }
     }
     plan.compute_capacity_hz = Some(compute_capacity);
     plan.runtime_capacity_hz = Some(runtime_capacity);
     let tolerance = (minimum * VIDEO_RATE_MATCH_TOLERANCE).max(0.01);
-    // a 120 Hz panel often reports ~118 Hz: the nominal snap accepts that as 120 and the 2x gate uses the same
-    // snap; scheduling stays on the capacity, so a 110 Hz reading still cannot be promoted to 120
+    // the 2x gate uses the nominal snap (120 Hz panels read ~118); scheduling stays on the measured capacity
     let snapped_nominal = d.raw_hz > 0.0
         && d.display_hz != d.capacity_hz
         && ((d.raw_hz - d.display_hz) / d.display_hz).abs() <= NOMINAL_RATE_TOLERANCE;
@@ -186,11 +184,7 @@ pub fn resolve_output_rate(i: &RateInputs) -> OutputPlan {
     } else {
         d.capacity_hz
     };
-    // a request at the ceiling of a host that cannot present on every tick (a present limit below the refresh rate) or
-    // of a strict cap reserves a little presentation service for catch-up; the reserve never violates the strict 2x
-    // floor. On the display's own rate there is nothing to reserve: 97 % of it left a tick without a new frame every
-    // 33 ticks, a held picture twice a second on a 60 Hz display, where the full rate (the Pacer puts the grid on the
-    // measured tick period) holds one only when the clocks have drifted a whole tick apart
+    // catch-up headroom only for a strict cap or a host that cannot present on every tick
     let headroom_display = d.capacity_hz * i.headroom;
     let targets_ceiling = requested >= d.capacity_hz;
     let fill_panel = i.fill_display && !i.strict_ceiling;
@@ -209,8 +203,7 @@ pub fn resolve_output_rate(i: &RateInputs) -> OutputPlan {
         if !i.strict_ceiling && i.mode == RateMode::DisplayHz && i.limit_to_display { display_limit } else { desired };
     let maximum = display_limit.min(compute_capacity).min(runtime_capacity);
     let mut output = adjusted.min(maximum);
-    // the display's own rate as a whole multiple of the source needs no headroom: every tick shows exactly one frame,
-    // due on it, where 97 % of it put three in-betweens in some intervals and four in others (see `auto_factor`)
+    // the display's own rate as a whole multiple of the source needs no headroom: one frame per tick
     if i.mode == RateMode::DisplayHz && i.limit_to_display && !i.strict_ceiling && !fill_panel {
         if let Some(n) = display_multiple(source_hz, d.display_hz) {
             let even = n as f64 * source_hz;
@@ -342,16 +335,12 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
     let unique_hz = if unique > 1.0 { i.source_hz.min(1000.0 / unique) } else { i.source_hz };
     if i.limit_to_display {
         let display_hz = auto_display_budget_hz(i.source_hz, i.display_capacity_hz, i.headroom);
-        // every mid lands inside the current decoded interval: cap the burst at the decoded cadence, since
-        // duplicate-heavy averages alone can hide a one-interval overload when motion returns
+        // cap at the decoded cadence: duplicate-heavy averages can hide a one-interval overload
         factor = cap_factor_for_display(factor, i.source_hz, i.source_hz, display_hz);
     } else {
-        // no display ceiling: only the presentation queue bounds how many frames may be in flight
         let by_queue = (i.queue_capacity_hz / i.source_hz.max(1.0)).floor().max(1.0) as u32;
         factor = factor.min(by_queue).max(1);
     }
-    // fewer mids on fast scenes: interpolation artefacts show most there (the rate swing it causes, x6 to x2 within
-    // a second on anime action, is itself visible, hence the switch)
     let motion_ceiling = if !i.motion_adaptive {
         MAX_FACTOR
     } else if i.motion_avg > 45.0 {
@@ -364,23 +353,14 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
         MAX_FACTOR
     };
     factor = factor.min(motion_ceiling);
-    // An output rate that does not divide the display's lands on the ticks unevenly: x3 of a 60 fps video on a 240 Hz
-    // display shows pictures 4.2, 4.2 and 8.3 ms apart, every third one held twice as long, which reads as judder
-    // however high the rate (measured on game footage: picture pace error 1.36 ms p50 at x2/x3, 0.04 ms at x4; 24 fps
-    // anime at x3/x4 on 240 Hz: 30 % of the pictures off pace). When the display runs at a whole multiple n of the
-    // source rate, the motion ceiling rounds up to the next factor that divides n (anime's x3 and x4 become x5, a
-    // flick's x3 at 60 fps becomes x4) and Auto takes the largest dividing factor the GPU allows; the display's own
-    // rate (factor n) needs no headroom, since every tick then shows exactly one frame, due on it. Only a GPU that
-    // cannot reach the next even rate keeps an uneven one below half the display's rate: 96 fps on 240 Hz varies far
-    // less than it would lose by falling to 48. The drop penalty still steps down from there.
+    // a factor that does not divide n judders (x3 of 60 fps on 240 Hz); an uneven one stays only below half the rate
     let mut even_of = None;
     if i.even_cadence && i.limit_to_display {
         if let Some(n) = display_multiple(i.cadence_hz, i.display_hz) {
             let motion_even = (motion_ceiling..=MAX_FACTOR).find(|f| n % f == 0).unwrap_or(motion_ceiling);
             let ceiling = gpu_factor.min(motion_even).min(MAX_FACTOR);
             let fits = |f: u32| f as f64 * i.cadence_hz <= i.display_capacity_hz * (1.0 + CADENCE_TOLERANCE);
-            // x1 is never the even choice: no in-betweens at all is worse than any uneven rate (24 fps on 120 Hz before
-            // the GPU can afford x5 would otherwise stop generating)
+            // x1 is never the even choice: no in-betweens at all is worse than any uneven rate
             if let Some(even) = (2..=ceiling).rev().find(|&f| n % f == 0 && fits(f)) {
                 if even >= factor || factor as f64 * i.cadence_hz > i.display_hz * 0.5 {
                     factor = even;
@@ -389,9 +369,7 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
             }
         }
     }
-    // the drop penalty steps down through the even factors (x4 to x2 at 60 fps on 240 Hz): x3 there was the judder
-    // the even cadence removes, and a run that had drawn a penalty showed it for six seconds (17 % of the pictures
-    // off pace); with no even factor left above x1 it steps down one at a time
+    // the penalty steps down through the even factors, then one at a time below the last
     let evens: Vec<u32> = even_of.map_or(Vec::new(), |n| (2..=factor).rev().filter(|f| n % f == 0).collect());
     factor = match (evens.get(i.penalty as usize), evens.last()) {
         (Some(&f), _) => f,
@@ -518,8 +496,7 @@ impl RateStabilizer {
             self.candidate_samples = 0;
             return (self.stable(plan), false);
         }
-        // nothing runs on a grid yet (measuring, or no 2x): there is no output clock to protect, and holding the first
-        // real plan back 16 frames kept an exact mode at the source rate for a second after every start and seek
+        // no output clock to protect yet: take the first real plan at once
         let idle = !matches!(previous.state, RateState::Active | RateState::ProbingGpu);
         if idle && next.state == RateState::Active {
             self.identity = Some(next);

@@ -1,6 +1,5 @@
 enable f16;
-// Use the translation where the originals agree on the background motion.
-// Independently moving elements retain the network result already in dst.
+// Use the translation where the originals agree on the background; other pixels keep the network result in dst
 @group(0) @binding(0) var a: texture_2d<f32>;
 @group(0) @binding(1) var b: texture_2d<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
@@ -43,8 +42,7 @@ fn compare_patch(p: vec2<f32>, dims: vec2<f32>, shift_a: vec2<f32>, shift_b: vec
             detail_b[i] = dot(center_b - cb, luma);
         }
     }
-    // A thin edge sampled at different subpixel positions can have different brightness in each
-    // source. Compare the signed local contrast pattern so it survives without accepting unrelated pixels.
+    // compare the signed local contrast: a thin edge at different subpixel positions differs in brightness per source
     let aa = dot(detail_a, detail_a);
     let bb = dot(detail_b, detail_b);
     let ab = dot(detail_a, detail_b);
@@ -79,8 +77,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             if (!colour_match && !(local.same_detail && local.max_error <= 0.13)) { return; }
         }
     } else {
-        // The pan reveals or hides a strip at the frame edge. Only one source sees those pixels.
-        // Check the adjacent overlap before using that source in place of a two-sided warp.
+        // a strip at the frame edge is seen by one source only: check the adjacent overlap before using it
         if (!has_a && !has_b) { return; }
         let overlap_lo = lo - min(shift_a, shift_b) + 2.0;
         let overlap_hi = hi - max(shift_a, shift_b) - 2.0;

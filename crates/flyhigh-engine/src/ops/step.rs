@@ -92,7 +92,7 @@ pub fn workgroups_2d(ow: u32, oh: u32, c: u32) -> (u32, u32, u32) {
 }
 
 impl Gpu {
-    // build a bind group (ins at 0..n, out at n, uniform at n+1, extras at n+2..); the bind group keeps its buffers alive
+    // build a bind group (ins at 0..n, out at n, uniform at n+1, extras at n+2..); it keeps its buffers alive
     pub fn bind(
         &self,
         pipe: &'static str,

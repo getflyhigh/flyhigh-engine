@@ -1,8 +1,4 @@
-// Cadence statistics of a pair from the GMHS maps (f32, network px): per-workgroup partials of (count of cells whose
-// displacement difference (channel `ch`) exceeds `thr`, sum of those values, sum of the model's photometric cost
-// (channel 0) over all cells, count of cells whose plain frame change (channel 5) exceeds `cthr`). The host sums the
-// partials: area and mean residual motion of the "element" that moves against the global affine motion, the mean
-// mismatch that flags a scene cut, and the share of the frame where the drawing changed at all.
+// Cadence statistics: per-workgroup [count d > thr, sum of d, model cost sum, count change > cthr], summed by the host
 struct Par { n: u32, ch: u32, nwg: u32, _a: u32, thr: f32, cthr: f32, _c: u32, _d: u32 };
 @group(0) @binding(0) var<storage, read> maps: array<f32>;
 @group(0) @binding(1) var<storage, read_write> part: array<f32>;   // [nwg][4]

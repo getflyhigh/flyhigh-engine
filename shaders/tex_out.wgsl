@@ -1,6 +1,5 @@
 enable f16;
-// Rendered frame [3][hp][wp] f16 (BGR) -> storage texture (the canvas' current texture or an offscreen target), cropped to
-// w x h, alpha 1. The host derives a bgra8unorm variant of this source for canvases that prefer BGRA.
+// Rendered frame [3][hp][wp] f16 (BGR) -> storage texture cropped to w x h; the host derives a bgra8unorm variant
 struct P { w: u32, h: u32, wp: u32, hp: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var dst: texture_storage_2d<rgba8unorm, write>;

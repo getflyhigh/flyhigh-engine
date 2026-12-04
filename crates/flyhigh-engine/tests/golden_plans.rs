@@ -1,9 +1,4 @@
-// Golden plans: the structure of every plan the engine builds for a fixed set of sessions, compared with a text
-// fixture (`tests/golden/<config>.<class>.txt`). A refactor that drops a step, picks another kernel, changes a
-// buffer size or a parameter word fails here, on any GPU, before parity or quality are run. Autotune is off, so the
-// kernel routing is fixed per class: `tc-f16` (tensor cores), `portable-f16`, `portable-f32` (any device).
-// Ignored by default (needs a wgpu adapter; lavapipe suffices): `cargo test --release -- --ignored`.
-// After a deliberate change: `FH_UPDATE_GOLDENS=1 cargo test --release --test golden_plans -- --ignored`.
+// after a deliberate plan change: `FH_UPDATE_GOLDENS=1 cargo test --release --test golden_plans -- --ignored`
 use flyhigh_engine::api::{default_internal, Engine};
 use flyhigh_engine::gen_tex::{GenTex, TexMode, TexOptions};
 use flyhigh_engine::{plan_dump, EngineOptions, NetOpts, PlanSession, Precision, SessionExt};
@@ -40,7 +35,6 @@ fn golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("golden")
 }
 
-// the realtime texture path as the hosts drive it (web.rs `ext_*`, gen_tex.rs): pair on slots 0 / 1, one mid into slot 0
 fn dump_ext(e: &Engine, c: &Cfg) -> String {
     let (iw, ih) = c.internal.unwrap_or_else(|| default_internal(c.w, c.h));
     let mut net = NetOpts::new(&e.blob);
@@ -83,7 +77,6 @@ fn dump_ext(e: &Engine, c: &Cfg) -> String {
     )
 }
 
-// video mode with cadence: three sessions with the GMHS maps kept; they must be identical
 fn dump_video(e: &Engine) -> String {
     let mut o = TexOptions::new(1280, 720);
     o.mode = TexMode::Video;
@@ -96,7 +89,6 @@ fn dump_video(e: &Engine) -> String {
     format!("# video-720p-cadence 1280x720 k=1 repair>=1 cadence\n{}", d(&g.sess[0]))
 }
 
-// the CPU path (rgba buffers in and out), parity-fixture size
 fn dump_cpu(e: &Engine) -> String {
     let s = PlanSession::new(&e.gpu, &e.blob, &e.ops, 256, 192, 1, 0.5);
     format!("# cpu-256x192 k=1 t=0.5\n{}", plan_dump(&s.plan))
@@ -133,7 +125,7 @@ fn check(name: &str, class: &str, actual: &str) {
 #[ignore]
 fn plans_match_their_goldens() {
     let mut seen = Vec::new();
-    // the three kernel classes; a device without shader-f16 or tensor cores yields fewer (duplicates are skipped)
+    // a device without shader-f16 or tensor cores yields fewer classes (duplicates are skipped)
     for (tensor_cores, precision) in [(false, Precision::F32), (false, Precision::F16), (true, Precision::Auto)] {
         let opts =
             EngineOptions { tensor_cores, precision, autotune: false, tune_cache: None, ..EngineOptions::default() };

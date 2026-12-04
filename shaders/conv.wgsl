@@ -1,8 +1,6 @@
 enable f16;
 // 3x3 conv (stride 1 or 2, pad 1) + per-channel PReLU. f16 I/O, f32 accumulate.
-// (A shared-memory tiled variant gave no clear gain over this naive one — within the ~1 ms
-//  run-to-run noise. The convs are small; the bottleneck is the op-count / barrier chain,
-//  not conv memory latency or bandwidth. The lever is fusion. See the run doc.)
+// PERF: naive; a tiled variant was no faster, the cost is the op-count / barrier chain and fusion is the lever
 struct Params { cin: u32, cout: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, act: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read> wgt: array<f16>;

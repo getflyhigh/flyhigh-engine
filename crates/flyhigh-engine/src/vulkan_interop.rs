@@ -42,8 +42,7 @@ pub fn buffer_size(width: u32, height: u32) -> u64 {
     row_pitch(width) as u64 * height as u64
 }
 
-/// Opens the device with the external memory and semaphore extensions when the adapter has them, else `None` and the
-/// caller requests the device as usual.
+/// None when the adapter is not Vulkan or lacks the extensions: the caller then requests the device as usual.
 pub(crate) fn open_device(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,

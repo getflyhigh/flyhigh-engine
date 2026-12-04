@@ -1,6 +1,5 @@
 enable f16;
-// Rendered frame [3][hp][wp] f16 (BGR, see rgba_in.wgsl) -> RGBA8 [h][w] u32 (crop of the padded working size,
-// alpha 255), ready for putImageData / texture upload.
+// Rendered frame [3][hp][wp] f16 (BGR) -> RGBA8 [h][w] u32, cropped, alpha 255
 struct P { w: u32, h: u32, wp: u32, hp: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read_write> outp: array<u32>;

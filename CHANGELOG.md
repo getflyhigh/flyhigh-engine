@@ -7,16 +7,26 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
-- Video mode (`lookahead`) on the exact grid generates the interval the Stream has. Auto runs the grid where the
-  display is no whole multiple of the source (23.976 fps on 60, 100, 144 Hz for 60 fps, 160 or 165 Hz), and the grid
-  planned the newest pair while the Stream in video mode generates the one before it: every in-between showed the
-  picture of the interval before, a frame late, and the next real frame stepped forward again; no real slot was
-  re-timed and held drawings next to a change were never asked for, so cadence smoothing did nothing there. The grid
-  now covers the interval one frame back with the same requests the factors make. Replayed through the Pacer with the
-  Stream's interval, browser recordings of two anime clips (on twos) and a 720p film on a 160 Hz display: pictures that
-  stepped back 208, 152 and 161 -> 0, pictures off pace by more than half a tick 25 %, 34 % and 12.6 % -> 3.0 %, 6.1 %
-  and 0.2 %, re-timed real slots 7 -> 128 on the first. 165, 100 and 60 Hz alike; displays at a whole multiple of the
-  source (240, 144 Hz for 24 fps, 120 Hz) replay identically.
+- With `low_latency`, a source at the display's rate is shown about a tick after it arrives instead of 25 to 47 ms.
+  Nothing is generated there (factor 1), yet the delay target kept the cost seeds of a pair and an in-between (14 ms
+  that are never measured, so never replaced), and the burst pad fed back on the queue's own backlog: a delay that
+  falls squeezes the due times, at the display's rate no tick is spare, the squeeze stands as two or three frames of
+  lateness and the pad raised the delay by twice that. The first frame after a rest went out at once and the next ones
+  35 ms later, so a window dragged after a pause stood still for 35 ms. On a recorded desktop capture (1920x1080 on a
+  240 Hz display, a window dragged for 1.5 s after 3 s of rest, low latency, Auto) a frame now waits 5.3 ms on average
+  for its tick (p95 9.0) where it waited 34.4 (p95 42.8); on the 0.7.0 drag recording 9.8 ms where it waited 22.6.
+  The low-latency target no longer has a burst pad, and at the steady factor 1 no generation term. The game case
+  (60 fps on 240 Hz with the work charged) is unchanged at 18.2 ms with no drops.
+- Video mode (`lookahead`) on the exact grid generates the interval the Stream has. Auto runs the grid where the display
+  is no whole multiple of the source (23.976 fps on 60, 100, 144 Hz for 60 fps, 160 or 165 Hz), and the grid planned the
+  newest pair while the Stream in video mode generates the one before it: every in-between showed the picture of the
+  interval before, a frame late, and the next real frame stepped forward again; no real slot was re-timed and held
+  drawings next to a change were never asked for, so cadence smoothing did nothing there. The grid now covers the
+  interval one frame back with the same requests the factors make. Replayed through the Pacer with the Stream's
+  interval, browser recordings of two anime clips (on twos) and a 720p film on a 160 Hz display: pictures that stepped
+  back 208, 152 and 161 -> 0, pictures off pace by more than half a tick 25 %, 34 % and 12.6 % -> 3.0 %, 6.1 % and
+  0.16 %, re-timed real slots 7, 6 and 7 -> 75, 50 and 175. 165, 100 and 60 Hz alike; displays at a whole multiple of
+  the source (240, 144 Hz for 24 fps, 120 Hz) replay identically.
 - On the exact grid an interval without in-betweens (a cut, a hold) shows the frame that is due on each tick, not the
   nearest one: that put the next frame up to half an interval early, a jump of a whole frame right after the
   in-betweens before it. 60 fps game recordings with fast turns on 160 Hz: 4.5 % and 5.6 % of the pictures off pace ->

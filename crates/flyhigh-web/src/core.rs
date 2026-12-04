@@ -36,9 +36,7 @@ thread_local! {
     static READABLE: RefCell<Option<(JsValue, String)>> = const { RefCell::new(None) };
 }
 
-// A cross-origin `<video>` or canvas cannot be read (it is "tainted"): WebGPU's copy then throws a SecurityError, which
-// wgpu turns into a panic that kills the module. The same read through a 1 x 1 2D canvas throws the same SecurityError
-// as an ordinary exception, so the host can react (reload the video in CORS mode) and the engine stays alive.
+// HACK: wgpu panics on a tainted (cross-origin) source; a 1 px 2D-canvas read throws the same error catchably first
 fn ensure_readable(src: &wgpu::ExternalImageSource) -> Result<(), JsValue> {
     let (el, key): (JsValue, String) = match src {
         wgpu::ExternalImageSource::HTMLVideoElement(v) => (v.clone().into(), v.current_src()),
@@ -66,7 +64,6 @@ fn ensure_readable(src: &wgpu::ExternalImageSource) -> Result<(), JsValue> {
     Ok(())
 }
 
-/// A video, canvas or ImageBitmap frame into an rgba8 texture of `w` x `h`.
 fn copy_external(
     gpu: &Gpu,
     texture: &wgpu::Texture,
@@ -127,7 +124,6 @@ fn timed_promise(run: Option<TimedRun>) -> js_sys::Promise {
     }
 }
 
-/// `{ precision: 'auto' | 'f16' | 'f32', tensorCores, autotune }`.
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct EngineOptionsJs {
@@ -154,9 +150,6 @@ impl EngineOptionsJs {
     }
 }
 
-/// `{ width, height, internal: 'auto' | 'frame' | [w, h], k, repair, render: 'model' | 'bilinear' | 'bicubic',
-///    staticProtection: false | true | { frames, tolerance }, fastRender, linearT, keepMaps, protectionMask,
-///    nearestSource, preciseMotion, tune }`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SessionOptionsJs {

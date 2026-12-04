@@ -1,7 +1,6 @@
 enable f16;
-// RGBA8 frame (canvas ImageData / RGBA texture readout, [h][w] u32 little-endian R|G<<8|B<<16|A<<24) -> model input
-// [3][hp][wp] f16 in [0,1], replicate-padded to the 32-aligned working size (same as the PyTorch reference pad32).
-// Channel order is BGR: the model was trained on cv2 frames (channel 0 = blue), and luma / render assume it.
+// RGBA8 [h][w] u32 (R|G<<8|B<<16|A<<24) -> model input [3][hp][wp] f16, replicate-padded to the 32-aligned size
+// BGR order: the model was trained on cv2 frames, and luma / render assume it
 struct P { w: u32, h: u32, wp: u32, hp: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<u32>;
 @group(0) @binding(1) var<storage, read_write> outp: array<f16>;

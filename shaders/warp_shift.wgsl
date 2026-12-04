@@ -1,6 +1,4 @@
-// Camera warp, global shift of a pair (warp/gpu.rs): the two frames' cell grids (warp_cells.wgsl) compared under every
-// candidate shift of whole cells; one workgroup per candidate writes the mean absolute difference over the overlap and
-// the overlap's share of the grid (cells outside the frame, -1, left out). Content at cell x in frame A sits at cell x + shift in frame B.
+// Camera warp, global shift: per candidate (a workgroup), mean |A - B| over the overlap and its share; A[x] ~ B[x + s]
 struct P { gw: u32, gh: u32, rx: i32, ry: i32, ncx: u32, _a: u32, _b: u32, _c: u32 };
 @group(0) @binding(0) var<storage, read> cells_a: array<f32>;
 @group(0) @binding(1) var<storage, read> cells_b: array<f32>;
@@ -15,7 +13,6 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid
     let cand = wid.x;
     let dx = i32(cand % p.ncx) - p.rx;
     let dy = i32(cand / p.ncx) - p.ry;
-    // only the cells of A whose shifted position stays inside B
     let x0 = max(0, -dx); let x1 = min(i32(p.gw), i32(p.gw) - dx);
     let y0 = max(0, -dy); let y1 = min(i32(p.gh), i32(p.gh) - dy);
     let ow = max(x1 - x0, 0); let n = u32(ow * max(y1 - y0, 0));

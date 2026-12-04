@@ -1,7 +1,5 @@
 enable f16;
-// Cadence composite: out = bg * (1 - m) + elem * m over the 3 image channels of two rendered frames ([3][hp][wp] f16),
-// with the element mask m (f32, cost grid hc x wc covering the network frame) sampled bilinearly at the full-frame
-// pixel's position in the network frame.
+// Cadence composite: out = bg * (1 - m) + elem * m, m the element mask sampled bilinearly from the cost grid
 struct Par { hp: u32, wp: u32, hc: u32, wc: u32, sx: f32, sy: f32, w: u32, h: u32 };   // sx, sy: cost-grid cells per full-frame px
 @group(0) @binding(0) var<storage, read> bg: array<f16>;
 @group(0) @binding(1) var<storage, read> elem: array<f16>;
@@ -23,7 +21,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bot = mask[y1c * pp.wc + x0c] * (1.0 - fx) + mask[y1c * pp.wc + x1c] * fx;
     let m = clamp(top * (1.0 - fy) + bot * fy, 0.0, 1.0);
     let plane = pp.hp * pp.wp; let i = y * pp.wp + x;
-    // Preserve the old planar buffer's precision rounding before RGBA8 quantization.
+    // f16 rounding before RGBA8 quantization, as through the planar f16 buffer
     var bgr: vec3<f16>;
     for (var c: u32 = 0u; c < 3u; c = c + 1u) {
         let o = c * plane + i;

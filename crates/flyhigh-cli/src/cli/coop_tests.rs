@@ -551,7 +551,6 @@ pub fn conv_tc_test() {
     tci();
     naive();
     let got = rb(&outb, (cout * hout * wout) as usize);
-    // CPU reference
     let mut want = vec![0f32; (cout * hout * wout) as usize];
     for co in 0..cout as usize {
         for oy in 0..hout as usize {

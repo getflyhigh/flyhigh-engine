@@ -24,12 +24,10 @@ use std::rc::Rc;
 #[path = "gen_tex_tests.rs"]
 mod tests;
 
-/// Still shot: some pair of the window changed less than this share of cells (held drawing, maybe with twinkling
-/// effects); a camera move changes most of the frame in every pair.
+/// Still shot: some pair of the window changed less than this share of cells; a camera move changes most.
 const STILL_MAX: f32 = 0.01;
 /// Still-shot cadence: a new drawing changes at least this share of cells (and a quarter of a typical step).
 const STEP_MIN: f32 = 0.0005;
-/// Pair statistics kept for the cadence decision (hold-length estimate).
 const HIST: usize = 16;
 
 /// How an output frame of the current interval is re-timed.
@@ -112,14 +110,14 @@ pub struct GenTex {
     stats: [PairStats; 3],
     scratch: Option<CadenceScratch>,
     pan: Option<RefCell<PanRepair>>,
-    slots: Vec<usize>, // last pushed input slots, newest last (<= 3)
+    slots: Vec<usize>,
     n_pushed: u64,
     pending: Option<PendingPairStats>,
     generation: Rc<()>,
-    hist: VecDeque<PairStats>, // per-pair statistics, oldest first; back = the "next" pair (lookahead)
+    hist: VecDeque<PairStats>, // oldest first; back = the lookahead pair
     half_done: bool,           // linear_t: the t = 0.5 maps of the current pair are computed
     encoded: Option<usize>,    // realtime: the slot whose frame the session last took as frame B
-    idle: bool,                // realtime: the last push left the pair stage out, there is nothing to generate from
+    idle: bool,
 }
 
 struct PairKey {
@@ -175,32 +173,28 @@ pub fn cadence_retime(hist: &VecDeque<PairStats>, order: &[usize; 3], t: f32) ->
     if n < 2 {
         return None;
     }
-    let cur = n - 2; // hist index of the current pair (k, k+1)
+    let cur = n - 2;
     let lo = hist.iter().rposition(|s| s.cut).map_or(0, |i| i + 1);
     if lo > cur {
         return None;
-    } // the current or the next pair is a cut
-      // still shot: some pair in the window barely changed (a camera move changes most of the frame every pair)
+    }
     let still = hist.iter().skip(lo).any(|s| s.changed < STILL_MAX);
-    // a still-shot step changes at least a quarter as much as a typical step of the window (the top third of the
-    // changes): twinkling effects / grain animated on 1s stay below it, slow movers with small steps stay above
+    // at least a quarter of a typical (top-third) step: grain animated on 1s stays below it
     let mut ch: Vec<f32> = hist.iter().skip(lo).map(|s| s.changed).collect();
     ch.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
     let top = &ch[..(ch.len() / 3).max(1)];
     let step_thr = STEP_MIN.max(0.25 * top[top.len() / 2]);
     let step = |s: &PairStats| !s.cut && if still { s.changed > step_thr } else { s.jump };
-    // drawing starts as frame offsets from k: pair i spans frames (i - cur, i - cur + 1); a step starts a drawing
-    // at its second frame
+    // drawing starts as offsets from k: pair i spans (i - cur, i - cur + 1); a step starts one at its second frame
     let rel = |i: usize| i as i32 - cur as i32;
     let known: Vec<i32> = (lo..n).filter(|&i| step(&hist[i])).map(|i| rel(i) + 1).collect();
     if known.is_empty() {
         return None;
-    } // nothing changed in the window: a hold, nothing to re-time
+    }
     let mut d: Vec<i32> = known.windows(2).map(|w| w[1] - w[0]).collect();
     d.sort_unstable();
     let l_est = if d.is_empty() { 2 } else { d[d.len() / 2].clamp(1, 4) };
-    // virtual neighbours: the drawing before the first known start began at least l_est earlier and no later than
-    // the first frame we know about; the next unknown start lies beyond the lookahead (frame k + 2)
+    // virtual neighbours: a hold before the first known start, and the next start beyond the lookahead (k + 2)
     let mut starts = Vec::with_capacity(known.len() + 3);
     starts.push((known[0] - l_est).min(rel(lo)));
     starts.extend_from_slice(&known);
@@ -214,7 +208,7 @@ pub fn cadence_retime(hist: &VecDeque<PairStats>, order: &[usize; 3], t: f32) ->
     let (l0, l1) = (starts[m + 1] - starts[m], starts[m + 2] - starts[m + 1]);
     if l0 == 1 && l1 == 1 {
         return None;
-    } // continuous motion: plain interpolation already is the path
+    }
     let q = starts[m + 1] - 1; // transition pair, as an offset from the current pair
     let qi = cur as i32 + q;
     if !(-1..=1).contains(&q) || qi < lo as i32 || qi >= n as i32 || !step(&hist[qi as usize]) {
@@ -260,10 +254,9 @@ impl GenTex {
             static_tolerance: opts.static_tolerance,
             fast_render: opts.fast_render && opts.mode == TexMode::Realtime,
             protection_mask: opts.protection_mask,
-            // games (realtime); video and anime keep the soft blend until it is measured there
+            // TODO: games (realtime) only; video and anime keep the soft blend until someone measures it there
             decisive: crate::options::decisive_default() && opts.mode == TexMode::Realtime,
             still: crate::options::still_default() && opts.mode == TexMode::Realtime,
-            // the host's choice in either mode: on anime it turns redrawn effects and missed cuts into clean steps
             near: opts.near,
             cascade: crate::options::cascade_for(opts.precise).0,
             cascade_iters: crate::options::cascade_for(opts.precise).1,
@@ -300,7 +293,7 @@ impl GenTex {
             if !resources.layout_mismatch {
                 break;
             }
-            // Cold native autotune can change the allocation trace. Retry with those choices, otherwise keep private arenas.
+            // HACK: cold native autotune can change the allocation trace; retry with its choices, else private arenas
             sess.clear();
             if attempt == 0 {
                 let mut choices = gpu.tune.borrow().clone();
@@ -541,17 +534,6 @@ impl GenTex {
         }
         Ok(())
     }
-    /// Cadence decision for phase `t` of the current interval [k, k+1]: which pair renders the element, at what phase.
-    ///
-    /// Animation drawn on 2s / 3s / 4s holds every drawing for several video frames. The drawings are placed on a
-    /// uniform path: drawing j (first shown at frame f_j, held until f_{j+1}) is reached at the middle of its hold,
-    /// c_j = f_j + (f_{j+1} - f_j - 1) / 2, and between c_j and c_{j+1} the element is rendered from the pair whose
-    /// second frame is f_{j+1} (the transition into the next drawing) at phase (tau - c_j) / (c_{j+1} - c_j).
-    /// Only the prev / cur / next pairs exist, which covers holds of up to 3 frames exactly (one frame of lookahead);
-    /// unknown future holds use the recent hold length. Drawing changes ("steps") come from the plain frame change on a
-    /// still shot (any new drawing, however slow, while a held one is an exact copy) and from the element-vs-global
-    /// motion rule during camera moves. A step between two steps (hold 1) is continuous motion and is left alone;
-    /// nothing is re-timed across a scene cut.
     fn retime_for(&self, t: f32) -> Option<Retime> {
         if self.opts.mode != TexMode::Video || self.scratch.is_none() || self.slots.len() < 3 {
             return None;
@@ -629,7 +611,6 @@ impl GenTex {
                 let (setup, mut steps) = if s.is_fast() {
                     let (a, b) = ((sa, &self.ins[sa].1), (sb, &self.ins[sb].1));
                     if self.opts.linear_t {
-                        // the network's t-dependent stage once per pair; each phase is then only a render
                         let setup = if self.half_done {
                             Vec::new()
                         } else {
@@ -681,8 +662,6 @@ impl GenTex {
     }
 }
 
-/// Runs `steps`; with `timed` and timestamp queries they go out under a timestamp pair instead and the run is
-/// returned to await for the GPU milliseconds.
 fn run(gpu: &Gpu, steps: &[Step], timed: bool) -> Option<TimedRun> {
     gpu.submit_optional_timing(&[], steps, timed)
 }

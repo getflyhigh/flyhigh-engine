@@ -182,10 +182,10 @@ pub struct Generator {
     pub opts: Options,
     gen: GenTex,
     next_slot: usize,
-    frames: VecDeque<Vec<u8>>, // last source frames (bytes), newest last, <= 3
-    out: usize,                // the generator's output slot used for every synthesised frame
-    stage: wgpu::Buffer,       // readback staging, rows padded to `bpr`
-    bpr: u32,                  // bytes per row of the staging copy (texture -> buffer copies need a 256-byte multiple)
+    frames: VecDeque<Vec<u8>>,
+    out: usize,
+    stage: wgpu::Buffer,
+    bpr: u32,
     pub last_pair_ms: f64,
     pub last_mid_ms: f64,
 }

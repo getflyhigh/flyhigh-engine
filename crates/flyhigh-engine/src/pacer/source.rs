@@ -180,7 +180,6 @@ pub struct SourceEstimator {
     sched_t: Option<f64>,
     /// How far the schedule clock moved on the last frame: the interval its in-betweens are spread over.
     sched_step_ms: Option<f64>,
-    /// The last decoded intervals as they came, for `regular`.
     raw: std::collections::VecDeque<f64>,
     /// The last two seconds of (arrival, timestamp step): how fast frames really come against their timestamps.
     steps: std::collections::VecDeque<(f64, f64)>,
@@ -233,8 +232,7 @@ impl SourceEstimator {
         }
         let mut accepted = sample_ms;
         let mut transitioned = false;
-        // the window stays unbiased while deciding whether an abrupt change is a transition: dropping the first
-        // outliers made alternating short / long timestamps converge on the long half and understate the rate
+        // outliers stay in the window while undecided: dropping them biases short / long pairs to the long half
         let outside =
             self.samples.len() >= 8 && ((sample_ms - self.decoded_ms) / self.decoded_ms).abs() > TRANSITION_TOLERANCE;
         if outside {
@@ -313,14 +311,11 @@ impl SourceEstimator {
                 let stamped = step.map(|d| s + d * pace);
                 match stamped {
                     Some(expected) if (now - expected).abs() <= 80.0 && now - expected <= 1.5 * tick_ms => {
-                        // timestamps space the frames exactly, so the arrivals only correct a slow drift: following
-                        // them harder passed their bursts (frames a tick late, or a few delivered at once) on to the
-                        // spacing of the in-betweens
+                        // timestamps space the frames; arrivals only correct a slow drift, so their bursts stay out
                         let gain = if now - expected < -1.5 * tick_ms { 0.05 } else { 0.02 };
                         expected + gain * (now - expected)
                     }
                     _ => {
-                        // no timestamps, or a delivery that wanders further than a tick: follow the arrival rhythm
                         let expected = s + self.wall_ms;
                         if (now - expected).abs() > 80.0 {
                             self.steps.clear();

@@ -4,9 +4,8 @@ use crate::gpu::memory::Buffer;
 use std::rc::Rc;
 
 #[derive(Clone)]
-// A tensor is [c][h][w] f16 in `buf`, or a VIEW of it: channels [c0, c0+c) of the buffer, values x `scale`.
-// Views make slice / scale / neg / mul_t free (no dispatch): kernels that understand them read with the offset and
-// multiply on load; kernels that do not get a materialized copy (Gpu::mat) first.
+// [c][h][w] f16 in `buf`, or a view: channels [c0, c0+c) of it, values x `scale`; kernels that cannot read views
+// get a materialized copy (Gpu::mat) first
 pub struct Tensor {
     pub buf: Rc<Buffer>,
     pub c: u32,

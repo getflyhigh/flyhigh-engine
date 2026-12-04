@@ -121,9 +121,7 @@ pub struct CompP {
 /// cost-map grid: `DS` network px per cell (the decision is smoothed over ~60 px anyway; 2 keeps the stage ~0.2 ms)
 pub const DS: u32 = 2;
 
-// Levels: 0 = off, 1 = safe (a cell switches only on a real motion jump, `dmin`; natural video untouched),
-// 2 = aggressive (no jump gate: ties on repeating texture go to the global motion; +0.4 dB more on the anime clip, but
-// natural video loses ~0.8 dB, so drawn content only).
+// level 2 drops the jump gate: better on drawn content, ~0.8 dB worse on natural video
 
 pub const PIPES: [(&str, &str, &str); 10] = [
     ("gm_fit_reduce", include_str!("../../../shaders/gm_fit_reduce.wgsl"), "main"),
@@ -199,7 +197,6 @@ pub fn gm_steps(
         &maps,
         workgroups_2d(wc, hc, 1),
     ));
-    // texture window (all 5 maps), then the decision window (costs + displacement difference only)
     for (r, c) in [(r_blk, 5u32), (r_dwin, 3u32)] {
         let p = BoxP { c, h: hc, w: wc, r };
         st.push(gpu.compute_step("gm_box_h", &[&maps], bytemuck::bytes_of(&p), &tmp, workgroups_2d(wc, hc, c)));
@@ -217,8 +214,6 @@ pub fn gm_steps(
     let kept = if keep { Some(Tensor { buf: maps, c: 6, h: hc, w: wc, c0: 0, scale: s }) } else { None };
     (st, kept)
 }
-
-// ---------------------------------------------------------------- cadence smoothing (api::Mode::Video) ----
 
 /// Jump / hold classification of a pair: `area` = fraction of the frame whose motion differs from the global affine
 /// motion by more than the jump threshold, `residual` = mean of that difference (network px). A pair is a "jump" of
@@ -255,9 +250,7 @@ const K_STATS: u8 = 0;
 const K_MASK: u8 = 1;
 const K_COMP: u8 = 2;
 const K_TRUST: u8 = 4;
-/// Model cost (box-filtered luma mismatch, 0..1) above which the transition pair's render is a guess. Measured on the
-/// tunnel clip (a disoccluded arm), walk and fence: 0.03 keeps the real drawing there with 2 to 4 % stopped steps,
-/// against 2 % with no exclusion and 26 to 41 % for plain interpolation; 0.05 and up miss the disocclusions.
+/// Model cost (box-filtered luma mismatch, 0..1) above which the transition pair's render is a guess.
 const TRUST_COST: f32 = 0.03;
 fn sid(s: &SessionExt) -> usize {
     s as *const SessionExt as usize
@@ -307,11 +300,9 @@ impl StatsRun {
         self.stage.unmap();
         let area = cnt / self.n as f32;
         let residual = if cnt > 0.0 { sum / cnt / self.s * 2.0 } else { 0.0 }; // residual reported in full-frame px
-        let mean_cost = cost / self.n as f32; // mean box-filtered luma mismatch under the model flow (0..1)
+        let mean_cost = cost / self.n as f32;
         let changed = chg / self.n as f32;
-        // a scene cut: the model cannot match the frames, or (almost) everything changed and moves against any global
-        // motion. A large character walking through a still shot changes a third of the frame and moves fast, but the
-        // model still matches it: not a cut. Never re-time across a cut.
+        // both tests: a big character walking through a still shot changes a lot, but the model still matches it
         let cut = mean_cost > 0.10 || (changed > 0.6 && area > 0.45);
         Ok(PairStats { area, residual, jump: !cut && area > 0.005 && residual > 8.0, cut, changed, cost: mean_cost })
     }
@@ -366,14 +357,14 @@ pub fn composite_frame(
     let s = m.scale;
     let n = m.h * m.w;
     let nbytes = (bg.render.c * bg.render.h * bg.render.w) as u64 * gpu.esize() as u64;
-    // background mid first and copied aside: `bg` and `elem` may be the same session (its t uniform is rewritten in place)
+    // `bg` and `elem` may be one session (t is rewritten in place): render the background first, copy it aside
     bg.set_t(gpu, t);
     let mut st: Vec<Step> = bg.plan_mid.iter().map(clone_step).collect();
     st.push(Step::Copy { src: bg.render.buf.clone(), so: 0, dst: sc.bg_copy.clone(), dof: 0, size: nbytes });
     gpu.replay(&st);
     elem.set_t(gpu, te);
     let mut st: Vec<Step> = elem.plan_mid.iter().map(clone_step).collect();
-    // element mask: threshold the displacement difference (6 full px), dilate (box 15 full px, > 0.3), soften (box 30 full px)
+    // element mask: threshold the displacement difference (6 full px), dilate (box 15, > 0.3), soften (box 30)
     if !full {
         st.extend(sc.cached((K_MASK, sid(mask_from), 0), || {
             let spx = s / 2.0 / DS as f32; // cost cells per full-frame px
@@ -415,8 +406,7 @@ pub fn composite_frame(
             ]
         }));
     }
-    // trust: cells where the transition pair's model cost is high, dilated and softened, are left to the plain
-    // interpolation (`gm_trust.wgsl`)
+    // cells where the transition pair's model cost is high are left to plain interpolation (`gm_trust.wgsl`)
     st.extend(sc.cached((K_TRUST, sid(mask_from), full as usize), || {
         let spx = s / 2.0 / DS as f32;
         let (r1, r2) = (((12.0 * spx).round() as u32).max(1), ((10.0 * spx).round() as u32).max(1));

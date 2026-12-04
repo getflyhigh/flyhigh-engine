@@ -30,7 +30,6 @@ pub struct Model {
     info: ModelInfo,
 }
 
-/// Format versions this engine reads.
 const FORMAT_VERSIONS: std::ops::RangeInclusive<u32> = 1..=1;
 
 impl Model {
@@ -86,9 +85,7 @@ impl Model {
     }
 }
 
-/// A tensor entry of the manifest: an unsigned offset, integer dimensions of at least 1 (a scalar has none), and the
-/// whole tensor inside the f16 blob. Every arithmetic step is checked: the manifest is a file a host may have been
-/// handed, and the blob accessors index the bytes without a second look.
+/// Every step is checked: the manifest may come from anywhere, and the blob accessors index without checks.
 fn check_tensor(name: &str, t: &Value, n_bytes: usize) -> Result<()> {
     let off = t["offset"].as_u64().with_context(|| format!("tensor {name}: offset is not an unsigned integer"))?;
     let shape = t["shape"].as_array().with_context(|| format!("tensor {name}: shape is not an array"))?;

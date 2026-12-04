@@ -5,8 +5,6 @@ use anyhow::Result;
 use flyhigh_engine::*;
 use serde_json::Value;
 
-// Texture-path timing: `flyhigh-dev texbench W H [IW IH] [fast] [static]` — GPU time of one pair and of one
-// generated frame through gen_tex (the desktop / browser path), exact or fast render.
 #[derive(clap::Args)]
 pub struct Args {
     /// frame width
@@ -161,7 +159,6 @@ pub fn run(cmd: Args) -> Result<()> {
     }
     println!("texbench {}x{} internal {}x{} fast={} static={} ({}): pair {:.3} ms, generated frame {:.3} ms | 144 Hz from 30 fps: {:.0} ms of GPU per second | tensors {:.0} MB",
              w, h, o.iw, o.ih, s.is_fast(), o.keep_static, gpu.name, pair, mid, 30.0 * pair + 144.0 * mid, tensors_mb);
-    // `json`: one machine-readable line for the baseline recorder (tools/baseline.py)
     if cmd.json {
         let class =
             format!("{}-{}", if gpu.coop { "tc" } else { "portable" }, if gpu.f32_mode { "f32" } else { "f16" });

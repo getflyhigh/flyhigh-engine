@@ -1,7 +1,5 @@
 enable f16;
-// Nearest-source regions, the in-between's phase for the whole frame (near_d's per-cell estimates where the warped
-// frames agree, averaged): which source frame is the nearer one must be one decision per frame, or regions of one
-// frame come from A and regions next to them from B. 0.5 when nothing moves. Out: [1].
+// Nearest-source regions: one phase for the whole frame (agreeing near_d cells averaged, 0.5 when still). Out: [1]
 struct Par { hq: u32, wq: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var<storage, read> D: array<f16>;
 @group(0) @binding(1) var<storage, read_write> outp: array<f16>;

@@ -1,5 +1,3 @@
-// The Stream: the classifier's decisions without a GPU, then the push / interval / generate contract and the
-// classifier kernel on a real GPU (ignored by default, like gpu_smoke: `cargo test --release -- --ignored`).
 use flyhigh_engine::api::Engine;
 use flyhigh_engine::gen_tex::TexOptions;
 use flyhigh_engine::gpu::readback::Readback;
@@ -31,8 +29,7 @@ fn classification_thresholds_are_pure() {
     assert_eq!(noise.kind, IntervalKind::Hold, "codec noise on a held frame stays a hold");
     let off = Thresholds { cut_mean: None, hold_mean: None, hold_max: 0.0, step_after_hold: false, burst: false };
     assert_eq!(Classification::from_stats(cells * 765, 765, cells, &off).kind, IntervalKind::Motion);
-    // a large difference is a cut when the textured tiles are found nowhere in the other frame, scatter all over it
-    // and the change stands out of the pairs before it
+    // a cut: textured tiles found nowhere in the other frame, scattered all over, and out of line with earlier pairs
     let moved = |lost, astray| Movement {
         lost,
         astray,
@@ -113,7 +110,6 @@ fn classification_thresholds_are_pure() {
         IntervalKind::Cut,
         "a flash is one run, not a burst"
     );
-    // a change after a held frame is animation on twos or threes: shown as drawn, not interpolated
     assert_eq!(motion.after_hold(true, &th).kind, IntervalKind::Cut);
     assert_eq!(motion.after_hold(false, &th).kind, IntervalKind::Motion);
     assert_eq!(noise.after_hold(true, &th).kind, IntervalKind::Hold);
@@ -179,7 +175,6 @@ fn memory_returns_to_baseline_after_stream_drop() {
     assert!(stopped.peak_bytes >= active.live_bytes);
 }
 
-// a soft pattern shifted `dx` px to the right
 fn frame(dx: f32) -> Vec<u8> {
     let mut v = vec![0u8; (W * H * 4) as usize];
     for y in 0..H {
@@ -281,7 +276,6 @@ fn a_local_flash_and_its_clear_frame_are_discontinuities() {
     assert_eq!((onset.kind, clear.kind), (IntervalKind::Cut, IntervalKind::Cut));
 }
 
-/// A dark ground with detail, and a bright detailed shape at `x`.
 fn thrown(x: i32) -> Vec<u8> {
     let mut v = vec![255u8; (W * H * 4) as usize];
     for py in 0..H as i32 {
@@ -332,7 +326,6 @@ fn a_rigid_pan_keeps_thin_repeated_lines_aligned() {
                 let value = if (45..210).contains(&x) && (35..165).contains(&y) && y % 9 < 2 {
                     216
                 } else if !(45..=210).contains(&x) && !(24..166).contains(&y) {
-                    // Fine detail reaches into the strip visible in just one of the source frames.
                     34 + ((x * 19 + y * 31).rem_euclid(79)) as u8
                 } else {
                     let edge = x > 26 + y / 4 && y > 21 && y < 148 - x / 7;
@@ -602,9 +595,7 @@ fn video_mode_has_one_frame_of_lookahead_and_cadence_statistics() {
     assert!(s.report().cadence);
 }
 
-// A pair the host generates nothing from is pushed idle and its pair stage is left out. The frames of the pairs around
-// it must come out to the byte as they do when every pair runs: what an idle pair still has to do is keep the static
-// protection counting, here over an overlay that stands still on a panning picture.
+// an idle pair must still keep the static protection counting
 #[test]
 #[ignore]
 fn frames_do_not_depend_on_the_pairs_left_out() {

@@ -1,19 +1,6 @@
 enable f16;
-// Fused render_pix: upsample flow_tq/vis_tq/R_t (Q res) to full res, warp A/B, visibility
-// blend, + residual, clamp — the whole full-res tail in one kernel. One thread per output
-// pixel (x,y), loops the 3 image channels. f16 I/O, f32 math. (WGSL forbids storage-pointer
-// function params, so samplers read their binding directly.)
-// pp.cubic selects the A/B source sampler: 0 = bilinear, 1 = bicubic (cubic convolution a=-0.75,
-// per-tap border clamp = torch.grid_sample(mode="bicubic", align_corners=True, padding="border")).
-// flow/vis/R upsampling stays bilinear in both modes (the refine-head warps are bilinear too).
-// pp.decisive: where the two warped frames disagree (a motion the network could not follow), the one it trusts more
-// instead of their blend, and no residual there; a blend of two misplaced copies reads as fog, one copy reads as
-// motion. Where they agree the blend is the network's own. Bit 0 of pp.decisive.
-// Still test (pp.decisive bit 1): per pixel, two explanations of the pair compete: the pixel stayed (A and B agree in
-// place, over 3 x 3) or it moved with the network's flow (the two warped frames agree). A still overlay over a moving
-// world (HUD text, a crosshair) is explained far better by staying, but the flow lives on an 8 x 8 px grid and drags
-// it along with the world; where staying wins the in-between keeps the still pixels. Only nearly identical pixels
-// count as still (0.03 of the range), so a world the network got wrong is not frozen into a blend of two frames.
+// Fused render: Q-res flow/vis/R upsampled, A/B warped, visibility blend + residual; one thread per output pixel
+// pp.decisive: bit 0 the trusted frame where the warped frames disagree, bit 1 the still test (keep still pixels)
 // unchanged pairs before the still test (static variant) believes a pixel stayed
 const STILL_RUN: f32 = 3.0;
 struct Par { H: u32, W: u32, hq: u32, wq: u32, f0: u32, v0: u32, fsx: f32, fsy: f32, vs: f32, cubic: u32, min_age: u32, decisive: u32 };   // flow_tq / vis_tq may be views; fsx/fsy: flow scale per axis
@@ -48,14 +35,13 @@ fn wb_s(ch: u32, y0: u32, y1: u32, x0: u32, x1: u32, ax: f32, ay: f32) -> f32 {
     let b = ch * pp.H * pp.W; let w = pp.W;
     return bil4(f32(B[b + y0 * w + x0]), f32(B[b + y0 * w + x1]), f32(B[b + y1 * w + x0]), f32(B[b + y1 * w + x1]), ax, ay);
 }
-// Keys cubic convolution, a = -0.75 (PyTorch bicubic). The four tap weights for a point at
-// fractional offset t in [0,1): taps at floor-1, floor, floor+1, floor+2 -> distances 1+t, t, 1-t, 2-t.
+// Keys cubic convolution, a = -0.75 (PyTorch bicubic): taps at distances 1+t, t, 1-t, 2-t
 fn cub1(x: f32) -> f32 { let a = -0.75; return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0; }   // |x| <= 1
 fn cub2(x: f32) -> f32 { let a = -0.75; return ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a; }   // 1 < |x| < 2
 fn cubw(t: f32) -> vec4<f32> { return vec4<f32>(cub2(t + 1.0), cub1(t), cub1(1.0 - t), cub2(2.0 - t)); }
 fn clampx(v: i32) -> u32 { return u32(max(0, min(v, i32(pp.W) - 1))); }
 fn clampy(v: i32) -> u32 { return u32(max(0, min(v, i32(pp.H) - 1))); }
-// one bicubic row: 4 clamped x-taps on row `yy` of `base`, weighted by cx (caller supplies A or B via the two wrappers)
+// one bicubic row: WGSL forbids storage-pointer params, so A and B each get a copy
 fn rowa(base: u32, yy: u32, px: i32, cx: vec4<f32>) -> f32 {
     return f32(A[base + yy + clampx(px - 1)]) * cx.x + f32(A[base + yy + clampx(px)]) * cx.y
          + f32(A[base + yy + clampx(px + 1)]) * cx.z + f32(A[base + yy + clampx(px + 2)]) * cx.w;
@@ -83,7 +69,6 @@ fn wb_cub(ch: u32, gx: f32, gy: f32) -> f32 {
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x; let y = gid.y;
     if (x >= pp.W || y >= pp.H) { return; }
-    // Q-res sample corners (shared by flow/vis/R)
     let sh = f32(pp.hq) / f32(pp.H); let sw = f32(pp.wq) / f32(pp.W);
     let iy = (f32(y) + 0.5) * sh - 0.5; let ix = (f32(x) + 0.5) * sw - 0.5;
     let qy0 = i32(floor(iy)); let qx0 = i32(floor(ix));
@@ -102,10 +87,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let e0 = exp(v0 - m); let e1 = exp(v1 - m); let e2 = exp(v2 - m); let s = e0 + e1 + e2;
     let wa_w = (e0 + 0.5 * e2) / s; let wb_w = (e1 + 0.5 * e2) / s;
 
-    // warp positions for A (by fwd flow) and B (by bwd flow)
     let gxa = f32(x) + f0; let gya = f32(y) + f1;
     let gxb = f32(x) + f2; let gyb = f32(y) + f3;
-    // bilinear corners (used when pp.cubic == 0)
     let axx0 = i32(floor(gxa)); let axy0 = i32(floor(gya));
     let aax = gxa - f32(axx0); let aay = gya - f32(axy0);
     let ax0 = u32(max(0, min(axx0, i32(pp.W) - 1))); let ax1 = u32(max(0, min(axx0 + 1, i32(pp.W) - 1)));
@@ -133,8 +116,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var own = vec3<f32>(0.0);
     if ((pp.decisive & 2u) != 0u) {
         var es = 0.0;
-        // the weight is zero once the sources differ here by 0.03 or by as much as the warped frames do, and the sum
-        // only grows: after a first row that says so, the other two cannot change it
+        // the weight is zero once es reaches 0.03 or the warped difference; es only grows, so the first row can decide
         var open = true;
         // still hook
         for (var dy = -1; dy <= 1 && open; dy++) {

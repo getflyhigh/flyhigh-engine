@@ -1,6 +1,3 @@
-// The Core API: options validate without a GPU; on a real GPU an Engine, a Model and a Session generate
-// an in-between on their own slots, a host's own wgpu device drives the engine through `Engine::with_device`, and the
-// reports say what was built. GPU tests are ignored by default (`cargo test --release -- --ignored`).
 use flyhigh_engine::{Engine, EngineOptions, Internal, KernelClass, Model, Session, SessionOptions, StaticProtection};
 use std::path::PathBuf;
 
@@ -63,7 +60,6 @@ fn engine() -> Option<Engine> {
     }
 }
 
-// a soft pattern shifted `dx` px to the right: the in-between of two shifts should sit between them
 fn frame(dx: f32) -> Vec<u8> {
     let mut v = vec![0u8; (W * H * 4) as usize];
     for y in 0..H {
@@ -115,14 +111,12 @@ fn engine_model_session_generate_an_inbetween() {
     assert!(er.kernels_compiled > 10 && er.tensor_bytes > 0, "{er:?}");
     assert!(s.generate(0, 1, 0.25, 0).is_ok());
     assert!(s.mid(0.5, 7).is_err(), "a slot the session does not have");
-    // a second session of another size on the same engine shares the compiled kernels
     let before = e.report().kernels_compiled;
     let mut s2 = Session::new(&e, &m, &SessionOptions::new(320, 240)).unwrap();
     s2.warm_up().unwrap();
     assert!(e.report().kernels_compiled <= before + 4, "the same kernel set, a few size-specific variants at most");
 }
 
-// the moving pattern with a sharp vertical bar (a HUD element the host knows the place of) at column `bar`
 fn frame_with_bar(dx: f32, bar: u32) -> Vec<u8> {
     let mut v = frame(dx);
     for y in 40..H - 40 {
@@ -186,7 +180,6 @@ fn the_protection_mask_takes_pixels_from_the_sources() {
 #[test]
 #[ignore]
 fn a_host_device_drives_the_engine() {
-    // the host's own wgpu stack, as a game or a player would have it
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
         Ok(a) => a,

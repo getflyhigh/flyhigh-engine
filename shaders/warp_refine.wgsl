@@ -1,7 +1,4 @@
-// Camera warp, refining the shift one pyramid level down (warp/gpu.rs): around the level above's shift (warp_best.wgsl),
-// the two frames' cell grids at this level compared under every candidate within `rx` x `ry` cells, on every
-// `stride`-th cell each way and leaving out the blocks the mask holds screen-locked (a weapon or HUD would pull small
-// shifts towards zero). Same output as warp_shift.wgsl, for this level's warp_best pass.
+// Camera warp: refine the level above's shift within rx x ry cells, skipping screen-locked blocks (they pull to zero)
 struct P {
     gw: u32, gh: u32, rx: i32, ry: i32, ncx: u32, mgw: u32, mgh: u32, stride: u32,
     cw: f32, ch: f32, ha: f32, he: f32, w: u32, h: u32, _a: u32, _b: u32,
@@ -38,7 +35,6 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid
         let a = cells_a[u32(ay) * p.gw + u32(ax)];
         let b0 = cells_b[u32(by) * p.gw + u32(bx)]; let b1 = cells_b[u32(by + 1) * p.gw + u32(bx)];
         if (a < 0.0 || b0 < 0.0 || b1 < 0.0) { continue; }
-        // the cell's pixel in frame A (warp_cells.wgsl's mapping)
         let el = ((f32(ay) + 0.5) / f32(p.gh) * 2.0 - 1.0) * p.he;
         let px = 0.5 * vec2<f32>(f32(p.w), f32(p.h)) + f * vec2<f32>(tan(az), tan(el) / cos(az));
         let mx = min(u32(max(px.x, 0.0) / 8.0), p.mgw - 1u);

@@ -55,8 +55,7 @@ pub fn measure_display_hz(floor_ms: f64, host_min_present_ms: f64) -> DisplayMea
 
 struct Summary {
     mean: f64,
-    /// A finite quantised window can hold one fewer long interval than the service pattern (4 / 4 / 5 ms); one
-    /// range-per-window unit keeps the estimate conservative rather than faster than the service observed.
+    /// Mean plus range / n: a quantised window (4 / 4 / 5 ms) may hold one long interval too few.
     service: f64,
     cv: f64,
 }
@@ -203,9 +202,7 @@ impl DisplayEstimator {
             self.ready = true;
             return (self.floor_ms - previous).abs() > 1e-9;
         }
-        // Delayed callbacks cannot disprove faster service: up to ten agreeing faster observations survive three
-        // intervening misses, so a missed callback at a harmonic interval cannot latch a slower rate for good, and
-        // the bounded miss budget keeps isolated fast outliers from accumulating into a false transition.
+        // delayed callbacks cannot disprove faster service: fast samples survive `FASTER_MISS_BUDGET` misses
         let faster = d < self.floor_ms;
         if faster {
             self.slower.clear();
@@ -224,8 +221,7 @@ impl DisplayEstimator {
             candidates.remove(0);
         }
         let count = candidates.len();
-        // One or two long callbacks are ordinary scheduling stalls: a confirmed display stays usable through them,
-        // but three agreeing slow samples are a real refresh-rate transition.
+        // one or two long callbacks are stalls; three agreeing slow samples are a refresh-rate change
         let confirmed_slowdown = self.confirmed && !faster && count >= 3;
         if !self.confirmed || confirmed_slowdown {
             self.ready = false;

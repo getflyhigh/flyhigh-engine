@@ -6,7 +6,6 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use wgpu::util::DeviceExt;
 
-// FH_ARENA_TRACE=1: every arena decision on stderr (plan building only; a static plan never allocates afterwards)
 pub(crate) fn arena_trace() -> bool {
     std::env::var_os("FH_ARENA_TRACE").is_some()
 }
@@ -44,7 +43,6 @@ impl Workspace {
                 .collect();
             return true;
         }
-        // Compare the actual liveness of this build, not just its allocation sizes.
         let ok = !self.mismatch
             && self.slots.len() == self.allocated.len()
             && self.slots.iter().zip(&self.allocated).all(|((_, shared), actual)| {
@@ -57,7 +55,6 @@ impl Workspace {
 
 impl Gpu {
     pub fn buf(&self, data: &[f32]) -> Rc<Buffer> {
-        // f16 storage
         let h: Vec<u16> =
             if self.f32_mode { Vec::new() } else { data.iter().map(|&x| half::f16::from_f32(x).to_bits()).collect() };
         let bytes: &[u8] = if self.f32_mode { bytemuck::cast_slice(data) } else { bytemuck::cast_slice(&h) };
@@ -95,7 +92,7 @@ impl Gpu {
 impl Gpu {
     pub fn alloc(&self, n: usize) -> Rc<Buffer> {
         self.alloc_raw((n * self.esize()) as u64)
-    } // n tensor elements
+    }
     /// bytes per tensor element: 2 (f16) or 4 (the f32 path)
     pub fn esize(&self) -> usize {
         if self.f32_mode {
@@ -106,9 +103,8 @@ impl Gpu {
     }
     pub fn alloc_f32(&self, n: usize) -> Rc<Buffer> {
         self.alloc_raw((n * 4) as u64)
-    } // n f32 elements (split-K partials)
-      // kernel scratch (shifted copies, split-K partials, materialized views) lives only inside one op: note it here and
-      // `release_scratch` hands it to the arena once the op is built
+    }
+    // kernel scratch lives only inside one op: `release_scratch` hands it to the arena once the op is built
     pub fn note_scratch(&self, b: &Rc<Buffer>) {
         if self.arena.borrow().is_some() {
             self.scratch.borrow_mut().push(b.clone());
@@ -176,8 +172,7 @@ impl Gpu {
         live.push(Rc::downgrade(&b.charge));
         b
     }
-    // give a dead tensor's buffer back to the arena (only `alloc` buffers, and only when nothing else holds the Rc:
-    // views, aliases, copy steps). Constant buffers (`buf`) never enter: they are written once and read every frame.
+    // only `alloc` buffers, and only when nothing else holds the Rc (views, aliases, copy steps)
     pub fn release(&self, b: Rc<Buffer>) {
         let (count, known) = (
             Rc::strong_count(&b),

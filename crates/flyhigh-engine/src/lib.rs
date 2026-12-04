@@ -18,7 +18,6 @@ pub mod session;
 #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
 pub mod vulkan_interop;
 
-// Every type and function keeps its pre-split path at the crate root.
 #[cfg(not(target_arch = "wasm32"))]
 pub use gpu::device::list_adapters;
 pub use gpu::pipeline::{make_pipe, shader_f32};
@@ -51,7 +50,6 @@ pub use options::{
     DEFAULT_STATIC_TOLERANCE,
 };
 
-// The Core: a device, a model, the plans for one size.
 pub use engine::{DeviceInfo, Engine, EngineReport, KernelClass};
 pub use gpu::dxc::ShaderCompiler;
 pub use model::{Model, ModelInfo};

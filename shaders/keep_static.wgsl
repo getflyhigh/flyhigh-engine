@@ -1,16 +1,5 @@
 enable f16;
-// Static protection (option keep_static). An overlay that did not move (a HUD, chat, buttons, a logo) should stay
-// exactly where it is, but the network warps it along the motion behind it. Two passes:
-// - age (pair stage, once per source pair, keep_static_age.wgsl): the number of consecutive pairs in which the pixel
-//   did not change, capped at 255. A coincidence inside a moving texture does not last 8 pairs; a 1 px crosshair line does.
-// - the render (render.wgsl, static variant) does not take warp sources from protected pixels, so the overlay is not
-//   dragged along the motion onto the world around it (a ghost copy of the crosshair).
-// - mask (option protection_mask): the host's own map of pixels never to interpolate enters the age pass as age 255,
-//   with or without the automatic detection (whose threshold then never matches, min_age 2).
-// - apply (after the render, every generated frame): pixels static for at least `min_age` pairs take the sources'
-//   own value, with a two-pair ramp. Agreement of one pair alone is not enough: an object moving over a background
-//   (a weapon swaying in first person) can sit, in the middle of the pair, where both source frames show background.
-// a, b: [3][hp][wp] padded source frames; age: [hp][wp]; render: [3][hp][wp], rewritten in place.
+// Static protection, apply: pixels static >= `min_age` pairs take the sources' mean (two-pair ramp); render in place
 struct P { w: u32, h: u32, wp: u32, hp: u32, thr: f32, min_age: f32, use_mask: u32, _b: u32 };
 @group(0) @binding(0) var<storage, read> ages: array<f16>;
 @group(0) @binding(1) var<storage, read> sa: array<f16>;

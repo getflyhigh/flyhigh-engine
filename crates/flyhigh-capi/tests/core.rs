@@ -1,5 +1,4 @@
-// The Core and the Stream over C: the option structs map both ways without loss (no GPU), and on a real GPU a C host
-// generates an in-between through fh_engine / fh_model / fh_session and through fh_stream (ignored by default).
+// The Core and the Stream over C; the tests that need a GPU are ignored by default.
 use flyhigh::{
     fh_engine_create, fh_engine_destroy, fh_engine_info, fh_engine_options_default, fh_model_destroy,
     fh_model_from_bytes, fh_model_info, fh_model_load, fh_session_add_input, fh_session_add_output, fh_session_create,
@@ -112,7 +111,6 @@ fn a_c_host_generates_an_inbetween_through_the_core_and_the_stream() {
     let n = unsafe { fh_model_info(m, json.as_mut_ptr() as *mut c_char, json.len()) };
     assert!(n > 0 && std::str::from_utf8(&json[..n as usize]).unwrap().contains("\"graph_ops\""));
 
-    // the Core: own slots, pair, mid, read back
     let so = fh_session_options_default(W, H);
     let s = unsafe { fh_session_create(e, m, &so) };
     assert!(!s.is_null(), "{}", last_error());
@@ -132,7 +130,6 @@ fn a_c_host_generates_an_inbetween_through_the_core_and_the_stream() {
     assert!(n > 0 && std::str::from_utf8(&json[..n as usize]).unwrap().contains("\"pair_steps\""));
     unsafe { fh_session_destroy(s) };
 
-    // the Stream: ring slots, classification, push with a timestamp, generate
     let sto = fh_stream_options_default();
     let st = unsafe { fh_stream_create(e, m, &so, &sto) };
     assert!(!st.is_null(), "{}", last_error());
@@ -155,7 +152,6 @@ fn a_c_host_generates_an_inbetween_through_the_core_and_the_stream() {
     let n = unsafe { fh_stream_read_rgba(st, e, 0, got.as_mut_ptr(), got.len()) };
     assert_eq!(n as usize, got.len(), "{}", last_error());
     assert_inbetween(&got);
-    // a frame nothing is generated before: no interval, and nothing to generate until the next push
     let s2 = unsafe { fh_stream_next_input(st, &[s0 as u32, s1 as u32] as *const u32, 2) };
     assert!(s2 >= 0 && s2 != s0 && s2 != s1);
     assert_eq!(unsafe { fh_stream_write_rgba(st, e, s2 as u32, f0.as_ptr(), f0.len()) }, 0);

@@ -1,7 +1,5 @@
 enable f16;
-// conv_tiled.wgsl with an 8 (pixels) x 8 (channels) register block per thread: TM = 128 px x TN = 64 ch per 128-thread
-// workgroup, 16 vec4 FMAs per 4 vec4 shared loads. The 4x4 and 8x4 kernels are shared-memory-bandwidth bound on
-// NVIDIA (2-3 LDS.128 per 16-32 FMAs); 8x8 balances shared traffic against FMA issue. Same contracts as conv_tiled.
+// conv_tiled.wgsl with an 8 px x 8 ch register block: the 4x4 and 8x4 kernels are shared-bandwidth bound on NVIDIA
 struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32, k: u32, kp: u32, n: u32, np: u32, m: u32, cinp: u32, ksplit: u32, residual: u32, zskip: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read> Bw: array<vec4<f16>>;
@@ -12,13 +10,13 @@ struct P { cin: u32, h: u32, w: u32, hout: u32, wout: u32, stride: u32, pad: u32
 @group(0) @binding(6) var<storage, read_write> part: array<f32>;
 @group(0) @binding(7) var<storage, read> res: array<f16>;   // optional fused residual (p.residual == 1)
 
-const TX: u32 = 16u; const TY: u32 = 8u;           // 128 threads
-const TM: u32 = TX * 8u; const TN: u32 = TY * 8u;  // 128 px x 64 ch
+const TX: u32 = 16u; const TY: u32 = 8u;
+const TM: u32 = TX * 8u; const TN: u32 = TY * 8u;
 const KS: u32 = 16u;
 const AW: u32 = TX * 2u;                           // vec4 per k row of As (2 groups of 64 px)
 const BWD: u32 = TY * 2u;                          // vec4 per k row of Bs (2 groups of 32 ch)
-var<workgroup> As: array<vec4<f32>, KS * AW>;      // 8 KiB
-var<workgroup> Bs: array<vec4<f32>, KS * BWD>;     // 4 KiB
+var<workgroup> As: array<vec4<f32>, KS * AW>;
+var<workgroup> Bs: array<vec4<f32>, KS * BWD>;
 
 struct Pix4 { yb: vec4<i32>, xb: vec4<i32>, ok: vec4<bool> };
 fn pix4(mb: u32) -> Pix4 {
@@ -88,8 +86,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
     let per = (kt_count + ksplit - 1u) / ksplit;
     let kt0 = wid.z * per; let kt1 = min(kt0 + per, kt_count);
     let px = pix4(m0 + (lid.x % AW) * 4u);   // (TX*TY) % AW == 0: fixed pixel group per thread
-    // p.zskip: K tiles [low 16 bits, high 16 bits) lie wholly inside input channels the host knows to be zero. Each of
-    // their terms is fma(0, w, acc) = acc, so leaving them out changes no bit
+    // p.zskip: K tiles [lo16, hi16) only see known-zero inputs; fma(0, w, acc) = acc, so skipping them is bit-exact
     let zt0 = p.zskip & 0xffffu; let zt1 = p.zskip >> 16u;
     for (var kt: u32 = kt0; kt < kt1; kt = kt + 1u) {
         if (kt >= zt0 && kt < zt1) { continue; }
@@ -102,7 +99,7 @@ fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid
             Bs[e] = vec4<f32>(Bw[((kb + kk) * p.np + n0 + nq * 4u) >> 2u]);
         }
         workgroupBarrier();
-        // a half whose output channels are all padding has nothing to accumulate (the second starts 32 channels on)
+        // a half whose output channels are all padding skips its FMAs (the second half starts 32 channels on)
         if (n0 + ty * 4u < p.n) {
             let both = n0 + TY * 4u + ty * 4u < p.n;
             for (var kk: u32 = 0u; kk < KS; kk = kk + 1u) {

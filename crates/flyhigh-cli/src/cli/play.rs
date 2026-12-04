@@ -3,10 +3,6 @@
 use super::{model_dir, parse_size};
 use anyhow::{Context, Result};
 
-// Library path end to end: `flyhigh-dev play <input> <output> [factor=2] [realtime|video] [repair=1] [cadence] [k=1] [IWxIH] [fps=24] [max=N]`
-// — decodes any ffmpeg input (video file or image pattern like dir/f%04d.png), pushes the frames through
-// `api::Generator` and writes every output frame (real slots and in-betweens, in display order) to any ffmpeg output
-// (mp4, or an image pattern). The host contract a desktop app would use, with ffmpeg standing in for capture/present.
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum PlayMode {
     /// no lookahead: games, capture
@@ -76,7 +72,6 @@ pub fn run(cmd: Args) -> Result<()> {
         PlayMode::Realtime => Mode::Realtime,
         PlayMode::Video => Mode::Video,
     };
-    // probe: size and rate
     let probe = std::process::Command::new("ffprobe")
         .args([
             "-v",

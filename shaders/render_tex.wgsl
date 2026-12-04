@@ -1,15 +1,6 @@
 enable f16;
-// Fast render (option render "fast", texture path): the in-between at full resolution straight from the two source
-// textures into the output texture. The exact render reads A / B from three f16 planes per tap and writes a
-// full-resolution tensor that tex_out converts afterwards; here a tap is one RGBA8 texel (all three channels), the
-// result goes straight to the output, and `cubic` = 0 takes one hardware-filtered bilinear sample per source instead
-// of 16 bicubic taps (cheaper, but softer than the bicubic render the model was trained with). Static protection (age buffer, use_static) is folded in: warp sources near protected pixels are
-// not used, and protected pixels keep the sources' own value.
-// flow_tq / vis_tq / R_t: the network's quarter-resolution maps over the padded plane (wp x hp); R_t is BGR.
-// sa / sb / sr: linear-t reuse of maps computed at t = 0.5 (option linear_t): the flows to A and B scale by 2t and
-// 2(1 - t), the blend leans towards the nearer frame, the residual fades out towards the source frames; 1 / 1 / 1 = as computed.
-// decisive bit 0: where the two warped frames disagree, the one the network trusts more instead of their blend;
-// bit 1: the still test (render.wgsl).
+// Fast render (option render "fast"): render.wgsl from the source textures straight to the output, static folded in
+// sa / sb / sr: linear-t reuse of t = 0.5 maps (option linear_t), 1 / 1 / 1 = as computed; R_t is BGR
 struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u32, fsx: f32, fsy: f32, vs: f32, min_age: f32, use_static: u32, sa: f32, sb: f32, sr: f32, cubic: u32, decisive: u32, tw: u32, _c: u32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
@@ -37,8 +28,7 @@ fn q(buf_sel: u32, ch: u32, y0: u32, y1: u32, x0: u32, x1: u32, fx: f32, fy: f32
     let b = ch * plane;
     return bil4(f32(R_t[b + y0 * w + x0]), f32(R_t[b + y0 * w + x1]), f32(R_t[b + y1 * w + x0]), f32(R_t[b + y1 * w + x1]), fx, fy);
 }
-// pixel position (x + 0.5, y + 0.5) in texels: a bilinear sample between the four neighbours, edges clamped
-// (= grid_sample bilinear, align_corners=True, border padding, for a position given in pixel indices)
+// = grid_sample bilinear, align_corners=True, border padding, at pixel indices (x, y)
 fn sample(t: texture_2d<f32>, gx: f32, gy: f32) -> vec3<f32> {
     if (pp.cubic != 0u) { return sample_cubic(t, gx, gy); }
     return textureSampleLevel(t, samp, vec2<f32>((gx + 0.5) / f32(pp.w), (gy + 0.5) / f32(pp.h)), 0.0).rgb;
@@ -91,8 +81,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var stillw = 0.0;
     if ((pp.decisive & 2u) != 0u) {
         var es = 0.0;
-        // the weight is zero once the sources differ here by 0.03 or by as much as the warped frames do, and the sum
-        // only grows: after a first row that says so, the other two cannot change it
+        // the weight is zero once es reaches 0.03 or the warped difference; es only grows, so the first row can decide
         var open = true;
         for (var dy = -1; dy <= 1 && open; dy++) {
             for (var dx = -1; dx <= 1; dx++) {

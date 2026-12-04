@@ -1,7 +1,5 @@
 enable f16;
-// GPU texture (rgba8unorm, e.g. a video frame copied with copyExternalImageToTexture) -> model input [3][hp][wp] f16,
-// replicate-padded to the 32-aligned working size, BGR channel order (the training order, see rgba_in.wgsl).
-// No CPU round trip.
+// rgba8unorm texture -> model input [3][hp][wp] f16 (BGR), replicate-padded to the 32-aligned working size
 struct P { w: u32, h: u32, wp: u32, hp: u32 };
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var<storage, read_write> outp: array<f16>;

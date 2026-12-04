@@ -43,14 +43,12 @@ impl Gpu {
     }
 }
 
-// the map_async result and the waker of whoever awaits it
 type MapState =
     std::sync::Arc<std::sync::Mutex<(Option<Result<(), wgpu::BufferAsyncError>>, Option<std::task::Waker>)>>;
-// one-shot future resolved by the map_async callback (no executor dependency; works on native and wasm)
 pub struct MapWait {
     st: MapState,
 }
-// request a read mapping of the whole buffer; await the returned future (native: after device.poll)
+// native: poll the device before awaiting
 pub fn map_read(buf: &wgpu::Buffer) -> MapWait {
     let st: MapState = std::sync::Arc::new(std::sync::Mutex::new((None, None)));
     let st2 = st.clone();
@@ -142,7 +140,6 @@ impl<T> Readback<T> {
     }
 }
 
-// one-shot future resolved when everything submitted so far has completed on the GPU (queue.onSubmittedWorkDone)
 pub struct QueueWait {
     st: std::sync::Arc<std::sync::Mutex<(bool, Option<std::task::Waker>)>>,
 }

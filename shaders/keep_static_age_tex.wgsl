@@ -1,36 +1,23 @@
 enable f16;
-// Static protection, age pass on the fast render path: as keep_static_age.wgsl, reading the pair's two source textures
-// (replicate-padded to the working size) instead of full-resolution tensors.
+// Static protection, age pass on the fast path: keep_static_age.wgsl reading the two source textures
 struct P { w: u32, h: u32, wp: u32, hp: u32, thr: f32, min_age: f32, use_mask: u32, _b: u32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read_write> outp: array<f16>;
 @group(0) @binding(3) var<uniform> p: P;
-// the host's protection mask (option protection_mask): 1 where never to interpolate, read as age 255; the zero
-// buffer stands in when the session has none (use_mask 0)
+// protection mask (option protection_mask): 1 = never interpolate, read as age 255; zeros when use_mask is 0
 @group(0) @binding(4) var<storage, read> mask: array<f16>;
 @group(0) @binding(5) var<storage, read_write> state: array<f16>;   // [2][hp][wp]
 
-// state: [0] consecutive unchanged pairs plus 256 times the number of those in which something changed around the
-// pixel (the 3 x 3 neighbourhood, or 8 directions at 4, 8, 16 and 32 px, so the inside of a large HUD panel counts
-// too), counted up to VERIFIED: one plane to read and write instead of two, at most 767, exact in f16. A pixel is
-// protected only after it stayed unchanged while its surroundings moved, twice: that is what an overlay over moving
-// content looks like, while a pixel of a moving texture that matches by coincidence (most likely in the first pair after
-// the camera stood still, when every pixel carries a high age) does not repeat it. [1]: the run of unchanged pairs.
+// state: [0] unchanged pairs + 256 x those with change around (up to VERIFIED, max 767, exact in f16), [1] the run
 const R: i32 = 1;
 const DIRS = array<vec2<i32>, 8>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
                                  vec2<i32>(1, 1), vec2<i32>(-1, 1), vec2<i32>(1, -1), vec2<i32>(-1, -1));
 const FAR = array<i32, 4>(4, 8, 16, 32);
 const VERIFIED: f32 = 2.0;
-// A pixel whose 3 x 3 neighbourhood is one flat colour in both frames carries no evidence of standing still: in a
-// panned flat fill it reads unchanged while the content moves, and between where a thin line is in the two frames it
-// is fill in both, so protecting it erased the in-between's line there (a dotted, broken outline on anime pans). An
-// overlay has an edge of its own (a crosshair line, text, a panel's border); a flat panel inside needs no protection.
+// a flat 3 x 3 is no evidence of standing still (a panned flat fill); an overlay has an edge of its own
 const FLAT: f32 = 0.03;
-// `same`: the pixel did not change in this pair, flat or not. Its run length goes out negated where the pixel is not
-// protected: the render's still test trusts "this pixel stayed" only after it stayed for several pairs, because one
-// pair cannot tell an overlay from a moving flat detail that covers the same place in both frames.
-// A counter that starts over is not read first: on moving content that is every pixel.
+// the run goes out negated where unprotected: the still test only trusts several unchanged pairs
 fn decide(o: u32, plane: u32, still: bool, moved: bool, same: bool) -> f16 {
     var raw = 0.0; var seen = 0.0; var run = 0.0;
     if (still) {
@@ -68,7 +55,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let hi = vec2<i32>(i32(p.w) - 1, i32(p.h) - 1);
     let o = gid.y * p.wp + gid.x;
     let same = change(t) < p.thr;
-    // only a pixel that stood still asks what happened around it: a changed or flat one drops its counters either way
     var still = false;
     if (same) { still = spread(t, hi) >= FLAT; }
     var moved = false;

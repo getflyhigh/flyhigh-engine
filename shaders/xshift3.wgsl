@@ -1,11 +1,6 @@
 enable f16;
-// Build the three x-shifted, y-padded copies of a [cin][h][w] f16 tensor that let the direct conv kernel load
-// its A tile with one column-major coopLoad straight from global memory:
-//   out[kx][ci][y + 1][x] = inp[ci][y][x + kx - 1]   (zero outside the image; channels >= cin are zero)
-// Layout [3][cinp][h + 2][w]. Every element is written, padding rows / channels included: the buffer comes from the
-// plan's arena and holds a dead tensor's data (stale f32 maps read as f16 are NaN).
-// Vectorised: one thread per 8 consecutive x (requires w % 8 == 0), gathers 8 shifted f16 and writes them as
-// a single vec4<u32> (8x fewer store instructions than one thread per element).
+// Three x-shifted, y-padded copies [3][cinp][h + 2][w]: out[kx][ci][y + 1][x] = inp[ci][y][x + kx - 1], zero outside
+// every element is written: the arena buffer holds a dead tensor's data (stale f32 read as f16 is NaN)
 struct P { cin: u32, cinp: u32, h: u32, w: u32 };
 @group(0) @binding(0) var<storage, read> inp: array<f16>;
 @group(0) @binding(1) var<storage, read_write> outp: array<vec4<u32>>;

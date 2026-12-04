@@ -1,7 +1,3 @@
-// Frames from another Vulkan device: a host device of its own writes two frames into exported buffers, signals a
-// timeline semaphore, the engine copies them in after the wait, generates the in-between, copies it out and signals;
-// the host waits and reads it back. It must match the engine's own upload path byte for byte. Ignored by default; needs
-// a Vulkan GPU (`cargo test --release --test interop_vulkan -- --ignored`).
 #![cfg(any(windows, target_os = "linux"))]
 use ash::vk;
 use flyhigh_engine::vulkan_interop::{self, buffer_size, row_pitch};
@@ -223,7 +219,6 @@ impl Host {
         v
     }
 
-    /// Copies `copies` (from, to) on the GPU after `wait` and signals `signal` on `semaphore`, then returns.
     fn submit(
         &self,
         copies: &[(&HostBuffer, &HostBuffer)],

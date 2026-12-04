@@ -1,5 +1,4 @@
-// Retain the best candidate for the next refinement. Only a close match with a large gain over zero shift
-// can replace the network's motion in the renderer.
+// Keep the best candidate for the next refinement; only a close match well ahead of zero shift replaces the flow
 struct Search { w: u32, h: u32, width: u32, divisor: u32, initial: u32, finish: u32, _a: u32, _b: u32 }
 @group(0) @binding(0) var<storage, read> errors: array<f32>;
 @group(0) @binding(1) var<storage, read_write> fit: vec4<f32>;

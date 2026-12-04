@@ -1,5 +1,4 @@
-// The two frames of a pair averaged on a 96 x 54 grid (16 bilinear samples per cell) for classify_move.wgsl, and the
-// brightness the frame gained and lost between them. Nothing is done for a pair that barely changed.
+// A pair's frames averaged on a 96 x 54 grid for classify_move.wgsl, with the brightness gained and lost between them
 struct Par { gw: u32, gh: u32, floor: u32, cut: u32, flash: u32, luma: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;

@@ -1,6 +1,4 @@
-// How many tiles of the pair were found nowhere in the other frame, and how many changed tiles moved unlike every
-// neighbour: what moves, moves together, and the tiles of an unrelated picture match all over the place. Both again
-// among the tiles that have a texture, with their number.
+// Counts of tiles found nowhere in the other frame and of changed tiles moving unlike every neighbour, all and textured
 struct Par { gw: u32, gh: u32, floor: u32, cut: u32, flash: u32, luma: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var<storage, read_write> stats: array<atomic<u32>, 10>;
 @group(0) @binding(1) var<storage, read> tiles: array<u32>;

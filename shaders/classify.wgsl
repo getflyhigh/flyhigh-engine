@@ -1,6 +1,4 @@
-// Pair classification for the Stream (stream/classify.rs): the two source frames sampled on a gw x gh grid (one
-// bilinear sample at each cell centre), the sum over cells of the rgb absolute difference in 1/255 steps (0..765 per
-// cell), its maximum, and the strongest coherent brightness change in an 8 x 9 tile.
+// Pair classification (stream/classify.rs): rgb difference over a grid, and the strongest coherent brightness change
 struct Par { gw: u32, gh: u32, floor: u32, cut: u32, flash: u32, luma: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
@@ -33,7 +31,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation
             signed += change;
             total += abs(change);
         }
-        // Motion normally makes both brighter and darker samples in a tile. A flash changes them in one direction.
+        // motion makes a tile both brighter and darker; a flash changes it one way
         if (abs(signed) >= 0.74 * total) {
             atomicMax(&stats[2], u32(round(abs(signed) * 255.0 / 72.0)));
         }

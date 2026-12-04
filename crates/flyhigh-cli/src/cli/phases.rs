@@ -3,9 +3,6 @@
 use super::model_dir;
 use anyhow::Result;
 
-// Phase quality: `flyhigh-dev phases <video> [factor=4] [max=N] [fast] [linear]` — keeps every factor-th frame
-// of a high-frame-rate video, generates the factor-1 in-betweens of each kept pair through api::Generator and scores
-// them against the dropped real frames (PSNR per phase, 8-bit RGB). Measures the phases away from the middle.
 #[derive(clap::Args)]
 pub struct Args {
     /// a high-frame-rate video (any ffmpeg input)
