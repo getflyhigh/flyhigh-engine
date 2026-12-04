@@ -468,6 +468,9 @@ pub struct Pacer {
     recording: Option<Trace>,
     grid_next_at: f64,
     grid_phase_ms: f64,
+    /// Video mode on the grid: the source frame a tick of the last interval landed on at its end, with that tick's
+    /// time. Its re-timing needs the next interval, so the next plan asks for it.
+    grid_end_anchor: Option<(u32, f64)>,
     bridge: bool,
     delay_ms: f64,
     late_avg: f64,
@@ -522,6 +525,7 @@ impl Pacer {
             recording: None,
             grid_next_at: 0.0,
             grid_phase_ms: 0.0,
+            grid_end_anchor: None,
             bridge: false,
             delay_ms: opts.start_delay_ms(),
             late_avg: 0.0,
@@ -763,6 +767,7 @@ impl Pacer {
     fn reset_output_cadence(&mut self, clear_queue: bool) {
         self.grid_next_at = 0.0;
         self.grid_phase_ms = 0.0;
+        self.grid_end_anchor = None;
         self.rate.reset();
         self.last_plan = None;
         self.job = None;
@@ -1055,6 +1060,7 @@ impl Pacer {
             self.bridge = true;
             self.grid_next_at = 0.0;
             self.grid_phase_ms = 0.0;
+            self.grid_end_anchor = None;
             self.job = None;
         }
         self.last_plan = Some(plan.clone());
@@ -1212,6 +1218,7 @@ impl Pacer {
         self.prev2 = None;
         self.grid_next_at = 0.0;
         self.grid_phase_ms = 0.0;
+        self.grid_end_anchor = None;
     }
 
     /// A source frame arrived, its interval kind known. Returns the requests that must be generated before the pair
@@ -1383,17 +1390,39 @@ impl Pacer {
                 return flush;
             };
             let output_hz = self.on_ticks(plan.output_hz.unwrap_or(0.0));
-            let interpolate = cur.interpolate && target_needs_interpolation(1000.0 / wall_pair, output_hz);
-            let grid =
-                plan_source_cadence(self.grid_next_at, self.grid_phase_ms, start_at, interval, output_hz, interpolate);
+            // video mode generates one interval back, (prev2, prev), as the Stream's lookahead does: planned on
+            // (prev, cur), its in-betweens showed the pictures of the interval before, a frame late and back again at
+            // every anchor, and nothing was re-timed (7 re-timed slots where the factors had 717 on anime on twos)
+            let (first, second, start, span, wanted) = if self.opts.lookahead {
+                let Some(p2) = self.prev2 else {
+                    self.advance(prev, cur);
+                    return flush;
+                };
+                let at = sched_t - interval - prev.span_ms + self.delay_ms;
+                (
+                    p2.id,
+                    prev.id,
+                    at,
+                    prev.span_ms,
+                    prev.interpolate || (prev.held && (cur.interpolate || p2.interpolate)),
+                )
+            } else {
+                (prev.id, cur.id, start_at, interval, cur.interpolate)
+            };
+            let interpolate = wanted && target_needs_interpolation(1000.0 / wall_pair, output_hz);
+            let grid = plan_source_cadence(self.grid_next_at, self.grid_phase_ms, start, span, output_hz, interpolate);
             self.grid_next_at = grid.next_at;
             self.grid_phase_ms = grid.next_phase_ms;
-            self.schedule_anchors(&grid.slots, prev.id, cur.id);
+            self.schedule_anchors(&grid.slots, first, second);
             self.factor = grid.slots.len().max(1) as u32;
+            let end_anchor = self.grid_end_anchor.take().filter(|(id, _)| *id == first);
             if grid.overflowed {
-                self.enqueue_source(cur.id, src_at);
+                self.enqueue_source(second, start + span);
                 self.advance(prev, cur);
                 return flush;
+            }
+            if self.opts.lookahead {
+                self.grid_end_anchor = grid.slots.last().filter(|s| s.kind == Kind::Current).map(|s| (second, s.at));
             }
             let mids: Vec<Slot> = grid.slots.iter().copied().filter(|s| s.kind == Kind::Interpolate).collect();
             if !interpolate || mids.is_empty() {
@@ -1406,11 +1435,22 @@ impl Pacer {
                 self.counters.pairs_skipped_gpu += 1;
                 let mut anchors = mids.clone();
                 plan::fallback_to_anchors(&mut anchors);
-                self.schedule_anchors(&anchors, prev.id, cur.id);
+                self.schedule_anchors(&anchors, first, second);
                 self.advance(prev, cur);
                 return flush;
             }
-            let requests = mids.iter().map(|s| self.request(prev.id, cur.id, s.t, s.at, false, plan.probe)).collect();
+            let mut requests = Vec::new();
+            if self.opts.lookahead {
+                let real = end_anchor
+                    .map(|(_, at)| at)
+                    .or_else(|| grid.slots.iter().find(|s| s.kind == Kind::Previous).map(|s| s.at));
+                if let Some(at) = real {
+                    requests.push(self.request(first, second, 0.0, at, true, plan.probe));
+                }
+            }
+            for s in &mids {
+                requests.push(self.request(first, second, s.t, s.at, false, plan.probe));
+            }
             self.job = Some(Job { requests, next: 0 });
             self.advance(prev, cur);
             return flush;

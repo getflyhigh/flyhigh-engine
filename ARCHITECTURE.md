@@ -222,8 +222,11 @@ Inside, in the order a tick runs:
 4. **Presentation planner** (`plan.rs`). Exact modes: target ticks on the exact output grid in media phase, carried
    across intervals, each pair as long as its timestamps say (a browser at 1.5x delivers steps of one and two frames);
    each tick becomes one presentation, an anchor (`previous` / `current`) or an `interpolate` at phase t; cuts and holds
-   disable interpolation but keep the grid; a tick that lands on a source frame (within 5 % of a step) shows that frame,
-   every other tick interpolates at its own phase. Factor modes: mids at k / n of the interval and the source frame at
+   disable interpolation but keep the grid, each tick showing the frame that is due; a tick that lands on a source frame
+   (within 5 % of a step) shows that frame, every other tick interpolates at its own phase. With `lookahead` (the
+   Stream's video mode) the grid covers the interval one frame back, the one the Stream generates, with the same
+   requests as the factors: a tick that lands on its real frame asks for the cadence's re-timing of it, and held
+   intervals next to a moving one are asked for. Factor modes: mids at k / n of the interval and the source frame at
    its arrival plus the delay. The delay target (pair lookahead in exact modes + pair cost + 2 x mid cost + 25 ms +
    burst pad, floor 60 ms or 42 ms when a frame is cheap and the steady factor is 3 or less, max 180 ms) sets how far
    ahead frames are due; it drifts 0.25 ms per frame and rises 2 ms per frame only while frames run late (exact modes: a

@@ -29,12 +29,14 @@ pub struct GridPlan {
 /// Interpolations everywhere except a tick that lands on a source frame (within 5 % of a step), which shows that frame.
 /// Snapping the nearest tick to its source frame wherever it stood put the picture up to half a step off its time:
 /// 23.976 fps at 60 showed phases 0, .41, .81, 1.0, 1.61 instead of 0, .4, .8, 1.2, 1.6, a shake on slow pans.
+/// Without interpolation (a cut, a hold) a tick shows the frame that is due: the nearest one put the next frame up to
+/// half an interval early, a jump of a whole frame after the in-betweens before it.
 pub fn assign_kinds(slots: &mut [Slot], interpolate: bool, source_interval_ms: f64, step_ms: f64) {
     let on_frame = |t: f64| t.min(1.0 - t).abs() * source_interval_ms <= 0.05 * step_ms;
     for s in slots.iter_mut() {
         s.kind = if interpolate && !on_frame(s.t) {
             Kind::Interpolate
-        } else if s.t < 0.5 {
+        } else if s.t < 0.5 || (!interpolate && !on_frame(s.t)) {
             Kind::Previous
         } else {
             Kind::Current
