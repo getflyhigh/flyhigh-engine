@@ -5,6 +5,19 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- With `low_latency`, a source at the display's rate is shown about a tick after it arrives instead of 25 to 47 ms.
+  Nothing is generated there (factor 1), yet the delay target kept the cost seeds of a pair and an in-between (14 ms
+  that are never measured, so never replaced), and the burst pad fed back on the queue's own backlog: a delay that
+  falls squeezes the due times, at the display's rate no tick is spare, the squeeze stands as two or three frames of
+  lateness and the pad raised the delay by twice that. The first frame after a rest went out at once and the next ones
+  35 ms later, so a window dragged after a pause stood still for 35 ms. On a recorded desktop capture (1920x1080 on a
+  240 Hz display, a window dragged for 1.5 s after 3 s of rest, low latency, Auto) a frame now waits 5.3 ms on average
+  for its tick (p95 9.0) where it waited 34.4 (p95 42.8); on the 0.7.0 drag recording 9.8 ms where it waited 22.6.
+  The low-latency target no longer has a burst pad, and at the steady factor 1 no generation term. The game case
+  (60 fps on 240 Hz with the work charged) is unchanged at 18.2 ms with no drops.
+
 ## [0.8.0] - 2026-12-03
 
 ### Changed

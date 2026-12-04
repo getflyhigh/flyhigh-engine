@@ -1280,17 +1280,16 @@ impl Pacer {
         let floor = if fast { self.opts.delay_floor_ms * 0.7 } else { self.opts.delay_floor_ms } + lookahead;
         let max = if exact { EXACT_DELAY_MAX_MS } else { self.opts.delay_max_ms } + lookahead;
         let target = if self.opts.low_latency && !exact {
-            // the first in-between after a source frame is due 1/N of an interval after it, and it needs the next
-            // frame: that frame's arrival, its pair and the in-between itself must fit before then (a frame ready a
-            // little after its due time still goes out on the next tick, within the lateness window)
-            let n = self.factor.max(2) as f64;
-            ((1.0 - 1.0 / n) * self.source.wall_ms()
-                + self.pair_cost()
-                + self.mid_cost()
-                + self.present_cost.value()
-                + self.source.arrival_late_ms()
-                + burst_pad)
-                .min(max)
+            // The first in-between is due 1/N of an interval after its source frame and needs the next one.
+            // At factor 1 nothing is generated, so no generation term. No burst pad: at the display's rate
+            // the lateness it would pad is the queue's own backlog, and a longer delay does not shorten it.
+            let n = self.steady_factor().max(self.factor);
+            let work = if n >= 2 {
+                (1.0 - 1.0 / n as f64) * self.source.wall_ms() + self.pair_cost() + self.mid_cost()
+            } else {
+                0.0
+            };
+            (work + self.present_cost.value() + self.source.arrival_late_ms()).min(max)
         } else {
             presentation_delay_ms(
                 exact,

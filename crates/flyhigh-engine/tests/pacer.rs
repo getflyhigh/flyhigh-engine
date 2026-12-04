@@ -993,3 +993,97 @@ fn a_factor_above_the_display_still_shows_a_frame_on_every_tick() {
         }
     }
 }
+
+/// Each source frame's wait from its arrival to its first presentation, in arrival order, with the arrival time.
+fn source_waits(trace: &Trace, opts: &PacerOptions) -> Vec<(f64, f64)> {
+    let mut p = Pacer::new(opts).unwrap();
+    let mut arrived = std::collections::HashMap::new();
+    let mut waits = Vec::new();
+    let mut outputs = 0;
+    for e in &trace.events {
+        match *e {
+            TraceEvent::Tick { t } => {
+                let tick = p.display_tick(t);
+                if let Some(Frame::Source(id)) = tick.present.map(|present| present.frame) {
+                    if let Some(at) = arrived.remove(&id) {
+                        waits.push((at, t - at));
+                    }
+                }
+                for r in tick.generate {
+                    outputs += 1;
+                    p.generated(t, r.id, Frame::Output(outputs));
+                }
+            }
+            TraceEvent::Source { t, id, pts, kind, motion, skipped } => {
+                arrived.insert(id, t);
+                for r in p.source_frame(t, SourceFrame { id, pts_ms: pts, kind, motion, skipped }) {
+                    outputs += 1;
+                    p.generated(t, r.id, Frame::Output(outputs));
+                }
+            }
+            TraceEvent::Cost { t, stage, ms } => {
+                p.cost_sample(t, stage, ms);
+            }
+            TraceEvent::Stall { t, ms } => p.host_stall(t, ms),
+            TraceEvent::ModeChange { t } => p.mode_change(t),
+            TraceEvent::Reset { t } => p.reset(t),
+            TraceEvent::Options { t, ref options } => p.set_options(t, options).unwrap(),
+        }
+    }
+    waits.sort_by(|a, b| a.0.total_cmp(&b.0));
+    waits
+}
+
+#[test]
+fn low_latency_shows_a_desktop_capture_a_tick_after_each_frame_arrives() {
+    // A desktop captured at 240 Hz, a window dragged for 1.5 s after 3 s of rest, four times; factor 1.
+    let trace = recorded("desktop-idle-drag-low-latency");
+    let opts = trace.options.clone().expect("the host recorded its options");
+    assert!(opts.low_latency && !opts.lookahead);
+    let waits = source_waits(&trace, &opts);
+    let t0 = waits[0].0;
+    // Split at the rests; the first two seconds are the start-up.
+    let mut drags: Vec<Vec<f64>> = Vec::new();
+    let mut last = f64::NEG_INFINITY;
+    for &(at, wait) in waits.iter().filter(|(at, _)| at - t0 > 2000.0) {
+        if at - last > 300.0 {
+            drags.push(Vec::new());
+        }
+        drags.last_mut().unwrap().push(wait);
+        last = at;
+    }
+    drags.retain(|d| d.len() > 30);
+    assert_eq!(drags.len(), 4, "{drags:?}");
+    for (i, drag) in drags.iter().enumerate() {
+        let mut sorted = drag.clone();
+        sorted.sort_by(f64::total_cmp);
+        let (median, max) = (sorted[sorted.len() / 2], sorted[sorted.len() - 1]);
+        assert!(median < 6.5, "drag {i}: a frame waits {median:.1} ms for its tick (median)");
+        assert!(max < 12.0, "drag {i}: up to {max:.1} ms");
+        let start = drag.iter().take(8).fold(0.0f64, |a, w| a.max(*w));
+        assert!(start < 10.0, "drag {i}: the first frames of a move wait up to {start:.1} ms: {:?}", &drag[..8]);
+    }
+    // Every frame after the start-up is shown, but for the few still queued at the end.
+    let arrived = trace.events.iter().filter(|e| matches!(e, TraceEvent::Source { t, .. } if t - t0 > 2000.0)).count();
+    let shown: usize = drags.iter().map(Vec::len).sum();
+    assert!(arrived - shown <= 4, "{shown} of {arrived} frames shown after the start-up");
+}
+
+#[test]
+fn low_latency_at_factor_1_holds_no_reserve_for_work_it_does_not_do() {
+    // A source just under the display's rate: nothing is generated and no pair or frame cost is measured.
+    let mut trace = synth(6000.0, 236.0, 0.3, 1.5, |_| 1000.0 / 240.0);
+    trace.events.retain(|e| !matches!(e, TraceEvent::Cost { .. }));
+    let opts = PacerOptions { low_latency: true, ..PacerOptions::default() };
+    let r = run(&trace, &opts);
+    assert!(r.seconds.iter().skip(1).all(|s| s.factor == 1 && s.mids == 0), "nothing generated: {:?}", r.seconds);
+    eprintln!("latency {:?}, delay {:.1}", r.latency, r.report.delay_ms);
+    assert!(
+        r.latency.mean_ms < 6.0,
+        "source frame to screen {:.1} ms (p95 {:.1})",
+        r.latency.mean_ms,
+        r.latency.p95_ms
+    );
+    assert!(r.report.delay_ms < 4.0, "delay {:.1} ms", r.report.delay_ms);
+    assert!(r.seconds.iter().skip(1).all(|s| s.drops == 0), "{:?}", r.seconds);
+}
