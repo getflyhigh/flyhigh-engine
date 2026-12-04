@@ -593,6 +593,17 @@ fn a_mode_change_settles_without_penalty() {
 }
 
 #[test]
+fn a_mode_change_forgets_the_present_cost() {
+    let mut p = Pacer::new(&PacerOptions::default()).unwrap();
+    for i in 0..4 {
+        assert!(p.cost_sample(1000.0 + i as f64, Stage::Present, 26.0));
+    }
+    assert!((p.report().present_cost_ms - 26.0).abs() < 0.01);
+    p.mode_change(2000.0);
+    assert_eq!(p.report().present_cost_ms, 0.0, "the host may no longer run what it measured");
+}
+
+#[test]
 fn display_hz_mode_places_frames_on_the_display_grid() {
     let trace = synth(10_000.0, 24.0, 2.0, 3.0, |_| 1000.0 / 60.0);
     let opts = PacerOptions { mode: RateMode::DisplayHz, ..PacerOptions::default() };

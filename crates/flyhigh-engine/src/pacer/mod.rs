@@ -585,7 +585,9 @@ impl Pacer {
     }
 
     /// A fullscreen change, a resize: the reflow stalls ticks and delivery, which is not a GPU limit. Drops are
-    /// exempt for `settle_ms`, the controller and the cost estimates restart.
+    /// exempt for `settle_ms`, the controller and the cost estimates restart. The present cost restarts as well: an
+    /// upscale at fullscreen size kept its cost after the window was small again and the host had stopped running it,
+    /// and with 26 ms a present nothing was generated any more.
     pub fn mode_change(&mut self, now: f64) {
         self.log(TraceEvent::ModeChange { t: now });
         self.seen = self.seen.max(now);
@@ -593,6 +595,7 @@ impl Pacer {
         self.control.reset(now, &self.control_opts);
         self.mid_cost.reset();
         self.pair_cost.reset();
+        self.present_cost.reset();
     }
 
     /// The host's loop stood still for `ms` (the Pacer also infers stalls from tick gaps).

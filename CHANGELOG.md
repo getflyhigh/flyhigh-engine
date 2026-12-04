@@ -5,6 +5,15 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-04
+
+### Fixed
+
+- A mode change (`mode_change`: a fullscreen change, a resize) restarts the present cost as well as the pair and
+  in-between costs. A host that upscales at fullscreen size and not in a small window kept the upscale's cost after
+  leaving fullscreen: with 26 ms a present (Firefox, a 2x upscale) nothing was generated any more until a restart, and
+  a 30 fps video came out at 25.
+
 ## [0.8.1] - 2026-12-04
 
 ### Fixed
