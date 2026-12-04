@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-04
+
 ### Fixed
 
 - With `low_latency`, a source at the display's rate is shown about a tick after it arrives instead of 25 to 47 ms.
