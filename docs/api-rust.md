@@ -134,6 +134,6 @@ uploads and reads back every frame; GPU hosts use the Core and the Stream instea
 
 ## Lower level
 
-`Gpu`, `gen_tex::GenTex` (the generator under the Stream), `PlanSession` (byte frames, one fixed t), `SessionTex`
-(ping-pong textures), `SessionExt` (the plans under `Session`) and `build_network_ex` are public for tools and
+`Gpu`, `gen_tex::GenTex` (the generator under the Stream), `PlanSession` (byte frames, one fixed t),
+`SessionExt` (the plans under `Session`) and `build_network_ex` are public for tools and
 experiments. Their network options travel in `NetOpts`. They are not a stable interface.

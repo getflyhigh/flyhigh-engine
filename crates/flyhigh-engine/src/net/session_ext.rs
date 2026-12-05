@@ -495,12 +495,6 @@ impl SessionExt {
         s.push(self.tex_out_cached(gpu, slot, out));
         s
     }
-    // not cached: the canvas' current texture changes every frame
-    pub fn mid_steps_view(&self, gpu: &Gpu, out: &wgpu::TextureView, bgra: bool) -> Vec<Step> {
-        let mut s: Vec<Step> = self.plan_mid.iter().map(clone_step).collect();
-        s.push(gpu.tex_out_step(&self.render, out, self.w, self.h, bgra));
-        s
-    }
     pub fn set_t(&self, gpu: &Gpu, t: f32) {
         if t != self.cur_t.get() {
             set_t(gpu, &self.t_deps, t);
@@ -513,9 +507,5 @@ impl SessionExt {
     pub fn mid(&self, gpu: &Gpu, t: f32, slot: usize, out: &wgpu::TextureView) {
         self.set_t(gpu, t);
         gpu.replay(&self.mid_steps(gpu, slot, out));
-    }
-    pub fn mid_view(&self, gpu: &Gpu, t: f32, out: &wgpu::TextureView, bgra: bool) {
-        self.set_t(gpu, t);
-        gpu.replay(&self.mid_steps_view(gpu, out, bgra));
     }
 }

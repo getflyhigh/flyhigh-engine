@@ -284,8 +284,6 @@ impl Gpu {
             reused: Default::default(),
             scratch: std::cell::RefCell::new(Vec::new()),
             alloc_bytes: std::cell::Cell::new(0),
-            pass_split: std::cell::Cell::new(0),
-            submit_split: std::cell::Cell::new(0),
         }
     }
 }

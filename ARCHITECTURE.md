@@ -70,7 +70,7 @@ included at compile time, so there is one copy of every kernel for all targets.
 | `gpu/` | `Gpu`: device setup and adapter choice (`device`), the DX12 shader compiler discovery (`dxc`), shader compilation and the f32 rewrite (`pipeline`), buffers and the per-plan arena (`alloc`), recording and submitting a plan (`exec`), GPU timing (`timing`), readback (`readback`) |
 | `ops/` | the kernels as plan steps: `step`, `tensor`, `params`, `elementwise`, `interp`, `network`, `render`, `texture` |
 | `ops/conv/` | convolutions: the kernels (`kernels`), the candidates (`candidates`), per-shape autotune (`autotune`), the persisted table (`tune_cache`) |
-| `net/` | graph to plan (`build`), the plan sessions underneath the Core (`session` on byte frames, `session_ext` on textures with the fast render, `session_tex` ping-pong) |
+| `net/` | graph to plan (`build`), the plan sessions underneath the Core (`session` on byte frames, `session_ext` on textures with the fast render) |
 | `gen_tex.rs` | the texture-path generator with modes (realtime, video with lookahead, cadence) that the Stream wraps |
 | `gmhs.rs` | the repair stage and the cadence statistics and composite |
 | `interop.rs` | Windows: a D3D11 shared texture into the Vulkan device without a copy |

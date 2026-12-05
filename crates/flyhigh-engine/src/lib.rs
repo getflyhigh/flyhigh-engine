@@ -29,7 +29,6 @@ pub use model::graph::{mid_start, names};
 pub use net::build::{build, build_network, build_network_ex, set_t, BuildCtx, PhaseDep};
 pub use net::session::Session as PlanSession;
 pub use net::session_ext::SessionExt;
-pub use net::session_tex::SessionTex;
 pub use ops::conv::autotune::{autotune, ConvOp, ConvShape, TuneRequest};
 pub use ops::conv::candidates::{
     cand_list, cand_name, CAND_DIRECT, CAND_DIRECT64, CAND_NAMES, CAND_TC, CAND_TILED, CAND_TILED16, CAND_TILED8,

@@ -45,7 +45,4 @@ pub struct Gpu {
     pub(crate) reused: std::cell::RefCell<std::collections::HashSet<usize>>,
     pub scratch: std::cell::RefCell<Vec<Rc<Buffer>>>,
     pub alloc_bytes: std::cell::Cell<u64>,
-    // 0 = one compute pass / submit per plan; n = split every n dispatches (shared-GPU experiments)
-    pub pass_split: std::cell::Cell<usize>,
-    pub submit_split: std::cell::Cell<usize>,
 }

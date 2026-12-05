@@ -1,4 +1,4 @@
-//! Recording a plan into a command encoder and submitting it (pass and submit splitting for experiments).
+//! Recording a plan into a command encoder and submitting it.
 
 use crate::{Gpu, Step};
 
@@ -18,7 +18,6 @@ impl Gpu {
         qs: Option<(&wgpu::QuerySet, u32)>,
     ) {
         let last_c = plan.iter().rposition(|s| matches!(s, Step::Compute { .. }));
-        let split = self.pass_split.get();
         let mut first = true;
         let mut i = 0;
         while i < plan.len() {
@@ -28,8 +27,7 @@ impl Gpu {
                     i += 1;
                 }
                 Step::Compute { .. } => {
-                    let j = (i..plan.len()).find(|&k| matches!(plan[k], Step::Copy { .. })).unwrap_or(plan.len());
-                    let end = if split > 0 { j.min(i + split) } else { j };
+                    let end = (i..plan.len()).find(|&k| matches!(plan[k], Step::Copy { .. })).unwrap_or(plan.len());
                     let is_last = last_c.is_some_and(|l| l < end);
                     let tw = match qs {
                         Some((q, start)) if first || is_last => Some(wgpu::ComputePassTimestampWrites {
@@ -56,31 +54,12 @@ impl Gpu {
             }
         }
     }
-    // `submit_split` > 0: one command buffer per that many compute steps (shared-GPU latency experiments)
     pub fn replay(&self, plan: &[Step]) {
-        let ss = self.submit_split.get();
-        let mut start = 0;
-        while start < plan.len() {
-            let end = if ss == 0 {
-                plan.len()
-            } else {
-                let mut n = 0;
-                let mut e = start;
-                while e < plan.len() {
-                    if matches!(plan[e], Step::Compute { .. }) {
-                        n += 1;
-                    }
-                    e += 1;
-                    if n >= ss {
-                        break;
-                    }
-                }
-                e
-            };
-            let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-            self.encode_plan(&mut enc, &plan[start..end]);
-            self.queue.submit(Some(enc.finish()));
-            start = end;
+        if plan.is_empty() {
+            return;
         }
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        self.encode_plan(&mut enc, plan);
+        self.queue.submit(Some(enc.finish()));
     }
 }
