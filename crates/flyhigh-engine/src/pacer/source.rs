@@ -29,6 +29,16 @@ const TRANSITION_TOLERANCE: f64 = 0.12;
 const TRANSITION_SAMPLES: u32 = 4;
 const FAST_SIGNAL_WINDOW: usize = 4;
 
+/// A step between two frames that can be a frame interval: not two frames handed over at once, not below 2 fps.
+pub(crate) fn plausible_frame_step(ms: f64) -> bool {
+    ms > 0.5 && ms < 500.0
+}
+
+/// A decoded interval that can still describe a frame rate, down to 0.5 fps.
+fn plausible_decoded_interval(ms: f64) -> bool {
+    ms > 0.5 && ms < 2000.0
+}
+
 pub fn normalize_video_rate(hz: f64, tolerance: f64) -> f64 {
     let nearest = nearest_rate(&COMMON_VIDEO_RATES, hz);
     if ((hz - nearest) / nearest).abs() <= tolerance {
@@ -51,7 +61,7 @@ pub struct CadenceEstimate {
 /// cadence is established it is held through 3 % noise; a sustained real change still moves the window outside
 /// that band and acquires the new cadence.
 pub fn estimate_source_cadence(samples: &[f64], fallback_interval_ms: f64) -> CadenceEstimate {
-    let mut valid: Vec<f64> = samples.iter().copied().filter(|v| *v > 0.5 && *v < 2000.0).collect();
+    let mut valid: Vec<f64> = samples.iter().copied().filter(|v| plausible_decoded_interval(*v)).collect();
     valid.sort_by(f64::total_cmp);
     if valid.is_empty() {
         let hz = normalize_video_rate(1000.0 / fallback_interval_ms, VIDEO_RATE_NORMALIZE_TOLERANCE);
@@ -93,7 +103,7 @@ pub fn estimate_auto_source_hz(
     wall_interval_ms: f64,
     playback_rate: f64,
 ) -> f64 {
-    let valid: Vec<f64> = decoded_samples.iter().copied().filter(|v| *v > 0.5 && *v < 2000.0).collect();
+    let valid: Vec<f64> = decoded_samples.iter().copied().filter(|v| plausible_decoded_interval(*v)).collect();
     let mut recent: Vec<f64> = valid[valid.len().saturating_sub(FAST_SIGNAL_WINDOW)..].to_vec();
     recent.sort_by(f64::total_cmp);
     let recent_fast = if valid.len() < 8 {
@@ -108,7 +118,7 @@ pub fn estimate_auto_source_hz(
     let fastest = [Some(decoded_interval_ms), recent_fast, wall_media]
         .into_iter()
         .flatten()
-        .filter(|v| *v > 0.5 && *v < 2000.0)
+        .filter(|v| plausible_decoded_interval(*v))
         .fold(f64::INFINITY, f64::min);
     if fastest.is_finite() {
         playback_rate * 1000.0 / fastest
@@ -226,7 +236,7 @@ impl SourceEstimator {
         if self.raw.len() > 16 {
             self.raw.pop_front();
         }
-        if !(sample_ms > 0.5 && sample_ms < 2000.0) {
+        if !plausible_decoded_interval(sample_ms) {
             self.transition = Transition::default();
             return false;
         }
@@ -269,7 +279,7 @@ impl SourceEstimator {
     /// The arrival of a frame on the host clock: the wall interval EMA. Returns the gap to the previous arrival.
     pub fn wall_sample(&mut self, now: f64) -> f64 {
         let dt = self.last_arrival.map_or(f64::INFINITY, |l| now - l);
-        if dt > 0.5 && dt < 500.0 {
+        if plausible_frame_step(dt) {
             self.wall_ms = self.wall_ms * 0.9 + dt * 0.1;
         }
         self.last_arrival = Some(now);
@@ -289,7 +299,7 @@ impl SourceEstimator {
     /// Stepping by the arrival EMA alone left the clock about 1 % slow on a 60 fps video whose callbacks land on a
     /// 240 Hz display's ticks, so the due times slid across the ticks.
     pub fn advance_clock(&mut self, now: f64, step_ms: Option<f64>, tick_ms: f64) -> f64 {
-        let step = step_ms.filter(|d| *d > 0.5 && *d < 500.0);
+        let step = step_ms.filter(|d| plausible_frame_step(*d));
         match step {
             Some(d) => {
                 self.steps.push_back((now, d));

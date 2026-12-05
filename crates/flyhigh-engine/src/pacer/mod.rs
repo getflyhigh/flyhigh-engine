@@ -1224,7 +1224,7 @@ impl Pacer {
         if frame.skipped > 0 {
             // never interpolate across the missing frame; keep the clock if the timestamp step spans it
             self.history_break();
-            if !pts_step.is_some_and(|d| d > 0.5 && d < 500.0) {
+            if !pts_step.is_some_and(source::plausible_frame_step) {
                 self.source.reset_clock();
             }
         }
@@ -1261,7 +1261,7 @@ impl Pacer {
         }
         // the clock's step, not the arrival average; on the exact grid the timestamp step, for sources that skip frames
         let interval = if exact {
-            pts_step.filter(|d| *d > 0.5 && *d < 500.0).unwrap_or(wall_pair)
+            pts_step.filter(|d| source::plausible_frame_step(*d)).unwrap_or(wall_pair)
         } else {
             self.source.sched_step_ms().unwrap_or(self.source.wall_ms())
         };
