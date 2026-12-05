@@ -1,7 +1,7 @@
 //! Reading GPU buffers back: map futures, queue completion, blocking helpers.
 
 use crate::{Gpu, Tensor};
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 impl Gpu {
     /// A tensor (or view) back as f32 `[c][h][w]`.
@@ -15,6 +15,11 @@ impl Gpu {
 impl Gpu {
     pub fn wait(&self) {
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok();
+    }
+    /// Waits for the queue and reports a failed poll (a lost device) here rather than as a later map error.
+    pub fn wait_idle(&self) -> Result<()> {
+        self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).context("device poll")?;
+        Ok(())
     }
     pub fn readback(&self, buf: &wgpu::Buffer, n: usize) -> Vec<f32> {
         let stage = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -135,7 +140,7 @@ impl<T> Readback<T> {
     /// Native: poll the device and wait for the result.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn block(self, gpu: &Gpu) -> Result<T> {
-        gpu.wait();
+        gpu.wait_idle()?;
         pollster::block_on(self.finish())
     }
 }

@@ -528,7 +528,7 @@ impl GenTex {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn resolve_stats(&mut self, gpu: &Gpu) -> Result<()> {
         if let Some(run) = self.pending.take() {
-            gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok();
+            gpu.wait_idle()?;
             let st = pollster::block_on(run.finish())?;
             self.set_stats(st);
         }

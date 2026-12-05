@@ -261,7 +261,7 @@ impl Generator {
         );
         gpu.queue.submit(Some(enc.finish()));
         let fut = map_read(&self.stage);
-        gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok();
+        gpu.wait_idle()?;
         pollster::block_on(fut).map_err(|e| anyhow::anyhow!("map_async: {e:?}"))?;
         let v = {
             let d = self.stage.slice(..).get_mapped_range().map_err(|e| anyhow::anyhow!("mapped range: {e:?}"))?;

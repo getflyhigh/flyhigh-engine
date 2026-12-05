@@ -87,7 +87,7 @@ impl Session {
     pub async fn read_rgba(&self, gpu: &Gpu) -> Result<Vec<u8>> {
         let (stage, fut) = self.begin_read(gpu);
         #[cfg(not(target_arch = "wasm32"))]
-        gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok();
+        gpu.wait_idle()?;
         fut.await.map_err(|e| anyhow::anyhow!("map_async: {e:?}"))?;
         let v = {
             let d = stage.slice(..).get_mapped_range().map_err(|e| anyhow::anyhow!("mapped range: {e:?}"))?;

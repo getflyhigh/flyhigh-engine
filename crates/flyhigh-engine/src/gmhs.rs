@@ -334,7 +334,7 @@ pub fn pair_stats_begin(gpu: &Gpu, sess: &SessionExt, sc: &CadenceScratch) -> an
 #[cfg(not(target_arch = "wasm32"))]
 pub fn pair_stats(gpu: &Gpu, sess: &SessionExt, sc: &CadenceScratch) -> anyhow::Result<PairStats> {
     let run = pair_stats_begin(gpu, sess, sc)?;
-    gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok();
+    gpu.wait_idle()?;
     pollster::block_on(run.finish())
 }
 
