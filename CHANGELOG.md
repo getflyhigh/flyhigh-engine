@@ -17,6 +17,15 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   where they waited 15.8, with 1363 in-betweens where there were 1413 and no drops. The 0.7.0 drag recording goes
   from 9.8 to 5.8 ms; the game case (60 fps on 240 Hz with the work charged) from 18.2 to 18.1 ms, with no drops.
 
+## [0.8.2] - 2026-12-04
+
+### Fixed
+
+- A mode change (`mode_change`: a fullscreen change, a resize) restarts the present cost as well as the pair and
+  in-between costs. A host that upscales at fullscreen size and not in a small window kept the upscale's cost after
+  leaving fullscreen: with 26 ms a present (Firefox, a 2x upscale) nothing was generated any more until a restart, and
+  a 30 fps video came out at 25.
+
 ## [0.8.1] - 2026-12-04
 
 ### Fixed
