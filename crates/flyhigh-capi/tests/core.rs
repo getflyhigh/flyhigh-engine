@@ -185,11 +185,21 @@ fn a_malformed_model_is_an_error_message_over_c() {
 }
 
 #[test]
+fn an_unknown_option_value_is_refused_not_replaced() {
+    let o = flyhigh::FhEngineOptions { precision: 7, ..fh_engine_options_default() };
+    assert!(unsafe { fh_engine_create(&o) }.is_null());
+    assert!(last_error().contains("precision 7"), "{}", last_error());
+}
+
+#[test]
+fn a_missing_model_directory_is_an_error() {
+    let missing = CString::new("no such model directory").unwrap();
+    assert!(unsafe { fh_model_load(missing.as_ptr()) }.is_null());
+    assert!(!last_error().is_empty());
+}
+
+#[test]
 fn a_panic_inside_a_call_becomes_an_error_not_an_abort() {
-    // a NUL in the path cannot become a CString: the one way to make fh_model_load panic from the outside
-    let bad = CString::new("x").unwrap();
-    let m = unsafe { fh_model_load(bad.as_ptr()) };
-    assert!(m.is_null());
     let r = flyhigh::guard(-1, || -> i32 { panic!("boom") });
     assert_eq!(r, -1);
     assert!(last_error().contains("boom"), "{}", last_error());

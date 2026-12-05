@@ -135,6 +135,10 @@ pub unsafe extern "C" fn fh_generator_create(
             return std::ptr::null_mut();
         }
         let (e, m, o) = unsafe { (&*e, &*m, &*o) };
+        let refuse = |message: String| {
+            set_err(message);
+            std::ptr::null_mut()
+        };
         let mut opts = Options::new(o.width, o.height);
         if o.k > 0 {
             opts.k = o.k;
@@ -142,13 +146,21 @@ pub unsafe extern "C" fn fh_generator_create(
         if o.internal_w > 0 && o.internal_h > 0 {
             opts.internal = Some((o.internal_w, o.internal_h));
         }
-        opts.mode = if o.mode == 1 { Mode::Video } else { Mode::Realtime };
-        opts.repair = o.repair.min(2);
+        opts.mode = match o.mode {
+            0 => Mode::Realtime,
+            1 => Mode::Video,
+            m => return refuse(format!("unknown mode {m} (0 realtime, 1 video)")),
+        };
+        if o.repair > 2 {
+            return refuse(format!("unknown repair {} (0 off, 1 safe, 2 aggressive)", o.repair));
+        }
+        opts.repair = o.repair;
         opts.cadence = o.cadence != 0;
         opts.cubic = match o.render_sampling {
+            0 => None,
             1 => Some(false),
             2 => Some(true),
-            _ => None,
+            s => return refuse(format!("unknown render_sampling {s} (0 the model's, 1 bilinear, 2 bicubic)")),
         };
         opts.keep_static = o.keep_static != 0;
         if o.static_frames > 0 {
