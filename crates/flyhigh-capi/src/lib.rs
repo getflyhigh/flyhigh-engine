@@ -9,7 +9,6 @@
 //! - pacer.rs: `fh_pacer_*` (what to present on this tick, what to generate)
 //! - vulkan.rs: `fh_vk_*`, `fh_*_copy_in` / `fh_*_copy_out` (frames from the host's own Vulkan device)
 //! - here: `fh_generator_*`, the CPU convenience over `api::Generator`, and `fh_last_error`
-/// Sets "null argument" and returns -1 for a null handle, else rebinds the name to the reference it stands for.
 macro_rules! live {
     (mut $p:ident) => {
         if $p.is_null() {

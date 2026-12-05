@@ -34,7 +34,6 @@ pub(crate) fn plausible_frame_step(ms: f64) -> bool {
     ms > 0.5 && ms < 500.0
 }
 
-/// A decoded interval that can still describe a frame rate, down to 0.5 fps.
 fn plausible_decoded_interval(ms: f64) -> bool {
     ms > 0.5 && ms < 2000.0
 }
@@ -343,8 +342,7 @@ impl SourceEstimator {
         t
     }
 
-    /// Pulls the schedule clock back to `now` when it runs ahead of the arrival: a frame is never due later than it
-    /// came for smoothing's sake.
+    /// A frame is never due later than it came for smoothing's sake.
     pub fn clock_not_after(&mut self, now: f64) {
         if let Some(ahead) = self.sched_t.map(|t| t - now).filter(|d| *d > 0.0) {
             self.sched_step_ms = self.sched_step_ms.and_then(|d| self.plausible_step(d - ahead));

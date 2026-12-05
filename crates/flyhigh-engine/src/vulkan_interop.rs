@@ -75,7 +75,6 @@ pub(crate) fn open_device(
     Some(unsafe { adapter.create_device_from_hal(open, desc) }.map_err(|e| anyhow::anyhow!("no wgpu device: {e:?}")))
 }
 
-/// Whether this engine's device can take buffers and semaphores from another Vulkan device.
 pub fn supported(engine: &Engine) -> bool {
     let device = &engine.gpu().device;
     match unsafe { device.as_hal::<Vulkan>() } {
