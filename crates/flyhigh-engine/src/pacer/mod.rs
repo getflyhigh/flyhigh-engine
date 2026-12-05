@@ -24,7 +24,7 @@ use display::DisplayEstimator;
 pub use display::{DisplayMeasure, DISPLAY_RATES};
 use plan::{plan_source_cadence, Kind, Slot};
 pub use queue::Frame;
-use queue::{Entry, PresentationQueue};
+use queue::{Entry, PresentationQueue, Selection};
 use rate::{
     auto_factor, fixed_factor, pair_gpu_cost, presentation_delay_ms, resolve_output_rate, AutoInputs, RateInputs,
     RateStabilizer,
@@ -342,6 +342,11 @@ const AUTO_GRID_MIN_RATIO: f64 = 1.15;
 const AUTO_HOLD_MS: f64 = 1000.0;
 /// Long enough to describe the scene, not one camera move, so a run of moves keeps one factor.
 const MOTION_CEILING_MS: f64 = 3000.0;
+/// A backlog this old is not jitter: the display's rate leaves no tick to drain it, so a frame is skipped where it
+/// shows no difference.
+const BACKLOG_QUIET_MS: f64 = 500.0;
+/// With `low_latency` the delay outweighs one visible skip: after this long without a quiet chance, any source frame.
+const BACKLOG_FORCE_MS: f64 = 2000.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counters {
@@ -368,6 +373,8 @@ pub struct Counters {
     pub late_fallbacks: u64,
     /// Presents held back by the host's present spacing limit.
     pub held_by_host_limit: u64,
+    /// Frames skipped to drain a backlog the display's own rate gives no spare tick for: repeats, the last before a cut.
+    pub backlog_skips: u64,
     pub cuts: u64,
     pub holds: u64,
     pub stalls: u64,
@@ -494,6 +501,8 @@ pub struct Pacer {
     seen: f64,
     last_tick: Option<f64>,
     last_present_wall: f64,
+    /// Since when every tick has had more than one frame due.
+    backlog_since: Option<f64>,
     last_pts: Option<f64>,
     prev: Option<Prev>,
     prev2: Option<Prev>,
@@ -545,6 +554,7 @@ impl Pacer {
             seen: f64::NEG_INFINITY,
             last_tick: None,
             last_present_wall: f64::NEG_INFINITY,
+            backlog_since: None,
             last_pts: None,
             prev: None,
             prev2: None,
@@ -598,6 +608,7 @@ impl Pacer {
         self.prev = None;
         self.prev2 = None;
         self.last_present_wall = f64::NEG_INFINITY;
+        self.backlog_since = None;
     }
 
     /// A fullscreen change, a resize: the reflow stalls ticks and delivery, which is not a GPU limit. Drops are
@@ -759,12 +770,17 @@ impl Pacer {
     }
 
     fn enqueue_source(&mut self, id: u32, at: f64) {
+        self.enqueue_source_quiet(id, at, false);
+    }
+
+    fn enqueue_source_quiet(&mut self, id: u32, at: f64, quiet_skip: bool) {
         self.enqueue(Entry {
             due: at,
             frame: Some(Frame::Source(id)),
             fallback: Frame::Source(id),
             request: None,
             mid: false,
+            quiet_skip,
         });
     }
 
@@ -817,6 +833,25 @@ impl Pacer {
         due.filter(|_| elapsed >= n || now - head.due > reach)
     }
 
+    /// Whether this tick skips the oldest due frame: the output runs at the display's rate off the grid (no spare tick
+    /// drains a backlog), more than one frame has been due on every tick for `BACKLOG_QUIET_MS` and skipping this one
+    /// shows no difference, or with `low_latency` for `BACKLOG_FORCE_MS` and it is a source frame. On the grid two due
+    /// frames are its own timing, not a backlog.
+    fn backlog_skip(&mut self, now: f64, selection: &Selection) -> bool {
+        if selection.index != Some(0) || selection.due_count < 2 || self.exact() || !self.at_display_rate() {
+            self.backlog_since = None;
+            return false;
+        }
+        let since = *self.backlog_since.get_or_insert(now);
+        let head = &self.queue.entries()[0];
+        let skip = (now - since >= BACKLOG_QUIET_MS && head.quiet_skip)
+            || (self.opts.low_latency && now - since >= BACKLOG_FORCE_MS && !head.mid);
+        if skip {
+            self.backlog_since = None;
+        }
+        skip
+    }
+
     /// The display tick: the heartbeat.
     pub fn display_tick(&mut self, now: f64) -> Tick {
         self.log(TraceEvent::Tick { t: now });
@@ -843,11 +878,9 @@ impl Pacer {
         }
         let target_hz = self.presentation_target_hz();
         let capacity_hz = self.display.measure().capacity_hz;
-        // FIXME: a source at exactly the display rate has no spare tick, so a backlog queued at start-up is never
-        // drained and every frame stays ~3 ticks late for good. Catching it up skips frames; nobody has a version
-        // that doesn't yet
         let selection = self.queue.select_due(now, target_hz, capacity_hz, self.opts.lateness_intervals);
-        let mut due = self.tick_lock(now, selection.index);
+        let backlog_skip = self.backlog_skip(now, &selection);
+        let mut due = if backlog_skip { Some(1) } else { self.tick_lock(now, selection.index) };
         if due.is_some() && now - self.last_present_wall < self.opts.min_present_interval_ms {
             due = None;
             self.counters.held_by_host_limit += 1;
@@ -858,7 +891,9 @@ impl Pacer {
         let mut dropped = 0;
         if let Some(index) = due {
             dropped = index as u32;
-            if self.opts.limit_to_display {
+            if backlog_skip {
+                self.counters.backlog_skips += 1;
+            } else if self.opts.limit_to_display {
                 self.counters.drops += index as u64;
                 if index == 1 && self.at_display_rate() {
                     // one too many at the display's own rate is a fast source or a clock slip, not the GPU
@@ -950,6 +985,7 @@ impl Pacer {
             fallback: Frame::Source(anchor),
             request: Some(r.id),
             mid: true,
+            quiet_skip: false,
         });
     }
 
@@ -1267,8 +1303,11 @@ impl Pacer {
         let start_at = sched_t - interval + self.delay_ms;
         let plan = if exact { Some(self.rate_plan(now)) } else { None };
         let cadence_mode = plan.as_ref().is_some_and(|p| p.interpolation_allowed);
+        if frame.kind == IntervalKind::Cut {
+            self.queue.mark_last_source_quiet();
+        }
         if !cadence_mode || self.bridge {
-            self.enqueue_source(frame.id, src_at);
+            self.enqueue_source_quiet(frame.id, src_at, frame.kind == IntervalKind::Hold);
         }
         self.bridge = false;
 

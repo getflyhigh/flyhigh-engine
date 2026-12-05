@@ -124,7 +124,14 @@ fn exact_grid_shows_a_source_frame_only_where_a_tick_lands_on_it() {
 }
 
 fn entry(due: f64, id: u32) -> Entry {
-    Entry { due, frame: Some(Frame::Source(id)), fallback: Frame::Source(id), request: None, mid: false }
+    Entry {
+        due,
+        frame: Some(Frame::Source(id)),
+        fallback: Frame::Source(id),
+        request: None,
+        mid: false,
+        quiet_skip: false,
+    }
 }
 
 #[test]
@@ -1185,4 +1192,49 @@ fn low_latency_shows_the_first_frames_of_a_motion_after_a_rest_without_a_backlog
     let r = run(&trace, &opts);
     assert_eq!(r.report.counters.drops, 0);
     assert!(r.report.counters.presented_mids > 1300, "in-betweens: {}", r.report.counters.presented_mids);
+}
+
+// 60 fps on 60 Hz with the ticks 50 ms late from 1 s on; every `hold_every`th interval a repeat. The mean ticks from a
+// shown source frame's arrival to its tick over the last 5 s, and the backlog skips.
+fn display_rate_after_stall(opts: &PacerOptions, hold_every: u32) -> (f64, u64) {
+    let mut pacer = Pacer::new(opts).unwrap();
+    let tick = 1000.0 / 60.0;
+    let (mut next, mut outputs) = (0u32, 0u32);
+    let mut arrivals = std::collections::HashMap::new();
+    let mut waits = Vec::new();
+    for i in 0..1800 {
+        let now = i as f64 * tick + if i >= 60 { 50.0 } else { 0.0 };
+        while 5.0 + next as f64 * tick <= now {
+            let at = 5.0 + next as f64 * tick;
+            let held = hold_every > 0 && next % hold_every == hold_every - 1;
+            let kind = if held { IntervalKind::Hold } else { IntervalKind::Motion };
+            let f = SourceFrame { id: next % 64, pts_ms: next as f64 * tick, kind, motion: Some(8.0), skipped: 0 };
+            arrivals.insert(next % 64, at);
+            for r in pacer.source_frame(at, f) {
+                outputs += 1;
+                pacer.generated(at, r.id, Frame::Output(outputs));
+            }
+            next += 1;
+        }
+        let t = pacer.display_tick(now);
+        if let (Some(Frame::Source(id)), true) = (t.present.map(|p| p.frame), i >= 1500) {
+            waits.push((now - arrivals[&id]) / tick);
+        }
+    }
+    (waits.iter().sum::<f64>() / waits.len() as f64, pacer.report().counters.backlog_skips)
+}
+
+#[test]
+fn a_display_rate_source_drains_its_backlog_where_a_skip_does_not_show() {
+    let base = PacerOptions::default();
+    let (wait, skips) = display_rate_after_stall(&base, 40);
+    assert!(wait < 5.0 && skips > 0, "repeats give the backlog up: {wait:.2} ticks, {skips} skips");
+    let (wait, skips) = display_rate_after_stall(&base, 0);
+    assert!(skips == 0 && wait > 6.0, "without a repeat or a cut nothing is skipped: {wait:.2} ticks, {skips} skips");
+    let low = PacerOptions { low_latency: true, ..PacerOptions::default() };
+    let (wait, skips) = display_rate_after_stall(&low, 0);
+    assert!(
+        wait < 1.0 && skips > 0,
+        "low_latency shows a frame the tick after it came: {wait:.2} ticks, {skips} skips"
+    );
 }

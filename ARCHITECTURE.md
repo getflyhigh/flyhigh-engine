@@ -244,7 +244,10 @@ Inside, in the order a tick runs:
    requested mid that is not there in time shows its anchor instead (`fallback`). The tick lock: a frame due a whole
    number n of ticks (2 to 8) after the one before it is not presented sooner than n ticks after that one was, so
    due-time jitter crossing a tick boundary no longer leaves one picture up three ticks and the next one; past a tick
-   plus 4 to 8 ms late it goes out at once, the slip two drifting clocks force.
+   plus 4 to 8 ms late it goes out at once, the slip two drifting clocks force. Off the grid at the display's own rate
+   no tick is spare, so a backlog (a stall, the start) never drains by itself: once more than one frame has been due
+   on every tick for 500 ms, the oldest is skipped where that shows no difference, a repeat of the frame before or the
+   last frame before a cut; with `low_latency`, after 2 s without such a frame, any source frame.
 6. **Auto controller** (`control.rs`, AIMD). Drop pressure is a leaky integrator (tau 300 ms); several frames due in one
    tick count as one event; drops within 20 ms after a host stall are not charged while stalls are rarer than 4 per 2 s,
    and a missed vsync (a tick gap over 1.5 floors) or a single drop at the display's own rate counts as such a stall;
