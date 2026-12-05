@@ -21,6 +21,14 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- A source at the display's own rate (60 fps on 60 Hz, 30 fps x2 on 60 Hz) no longer stays behind after a stall or
+  the start: with no spare tick the queued frames never drained, so every frame was shown up to 3 ticks late for good
+  (with `low_latency`, 2.7 ticks after it came where it is meant to be the next tick). Once more than one frame has
+  been due on every tick for 500 ms, the oldest is skipped where that shows nothing: a repeat of the frame before or
+  the last frame before a cut; with `low_latency`, after 2 s without one, any source frame. 60 fps on 60 Hz after a
+  50 ms stall, a repeat every 40 frames: 6.7 ticks from arrival to the screen become 4.7; `low_latency` 2.7 become
+  0.7. A source always in motion with no cut keeps its delay outside `low_latency`. The exact grid is unchanged. The
+  report counts the skips (`backlog_skips`); a queue `Entry` carries `quiet_skip`.
 - With `low_latency`, the first frames of a motion after a rest are no longer held back. A frame that reaches the host
   late against its timestamp, then one on time, left the schedule clock 10 to 20 ms ahead of the arrivals (it follows
   them slowly, for smooth video), so each frame was due that much later than it came; and the delay rose 2 ms per

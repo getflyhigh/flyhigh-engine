@@ -19,6 +19,8 @@ pub struct Entry {
     pub fallback: Frame,
     pub request: Option<u64>,
     pub mid: bool,
+    /// A repeat of the frame before, or the last before a cut.
+    pub quiet_skip: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +166,12 @@ impl PresentationQueue {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    pub fn mark_last_source_quiet(&mut self) {
+        if let Some(e) = self.entries.iter_mut().rev().find(|e| !e.mid) {
+            e.quiet_skip = true;
+        }
     }
 
     pub fn entries(&self) -> &[Entry] {
