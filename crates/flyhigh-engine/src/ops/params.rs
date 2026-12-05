@@ -242,7 +242,6 @@ pub struct ChannelCopyParams {
     pub _d: u32,
 } // 28 u32: per-input channel offset + scale (views)
 
-// t is baked into a Session's plan (uniforms built once), so a 3x mode prepares two sessions
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct RgbaParams {

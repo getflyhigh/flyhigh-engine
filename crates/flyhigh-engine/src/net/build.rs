@@ -70,8 +70,9 @@ pub struct BuildCtx<'a> {
     // by name, never by buffer: an arena buffer comes back under another tensor
     zero_names: HashSet<String>,
     zero_ch: HashMap<String, (u32, u32)>, // concats of `zero_names`: the longest run of channels that are zeros
+    /// Some: record conv shapes, pick fixed kernels (autotune discovery).
     pub discover: Option<Vec<ConvShape>>,
-} // Some: record conv shapes, pick fixed kernels (autotune discovery)
+}
 
 impl<'a> BuildCtx<'a> {
     pub fn new(gpu: &'a Gpu, blob: &'a Blob, k: u32, t: f32, hs: u32, ws: u32) -> BuildCtx<'a> {
@@ -764,10 +765,11 @@ pub(crate) fn build_network_with(
             (Some(f), Some(ai), Some(bi)) if f.is_plain() => {
                 let (st, kept) = gmhs::gm_steps(gpu, ai, bi, &f, wp, net.repair, net.keep_maps);
                 plan.extend(st);
+                // cadence smoothing reads the maps after the pair
                 if let Some(m) = kept {
                     cx.pin(&m);
                     env.insert("gm_maps".into(), m);
-                } // cadence smoothing reads the maps after the pair
+                }
             }
             _ => eprintln!("gmhs: pair flow not found in the graph env (keys: {:?}); stage skipped", {
                 let mut k: Vec<&String> = env.keys().collect();
@@ -800,13 +802,14 @@ pub(crate) fn build_network_with(
     };
     let tail: &mut Vec<Step> = match plan_mid {
         Some(pm) => {
+            // the pair stage's exports stay put for the mid plan
             for v in env.values() {
                 cx.pin(v);
             }
             pm
         }
         None => plan,
-    }; // stage exports stay put
+    };
     build(&body[ms..], &mut env, tail, &mut cx);
     if let (Some(op), true) = (rop, net.fast_render) {
         let ins = names(op, "in");

@@ -280,15 +280,15 @@ pub fn cascade_default() -> (u32, [u32; 3]) {
     }
     (levels, iters)
 }
-/// The decisive blend: off by default (on screen its patches at a failed motion were no better than the blend's
-/// fog); FH_BLEND=decisive turns it on for comparisons.
+/// The decisive blend: off by default, its patches at a failed motion look no better than the blend's fog;
+/// FH_BLEND=decisive turns it on for comparisons.
 pub fn decisive_default() -> bool {
     std::env::var("FH_BLEND").is_ok_and(|v| v.trim() == "decisive")
 }
 /// The default of `SessionOptions::nearest_source`: off, FH_NEAR=1 turns it on. On a flick
 /// the network cannot follow, the blend of two misplaced copies reads as fog and the nearer frame, warped, reads as a
-/// short hold; measured on captured 120 fps video (FlyHigh-Bench, UVG, 14 clips) the regions cost 0.53 dB and gain no
-/// sharpness, so they wait for a test that separates the flicks they help from the motion they hurt.
+/// short hold; on ordinary motion the regions cost quality, so they wait for a test that separates the flicks they
+/// help from the motion they hurt.
 pub fn near_default() -> bool {
     std::env::var("FH_NEAR").is_ok_and(|v| v.trim() == "1")
 }

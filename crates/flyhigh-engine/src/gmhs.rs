@@ -7,8 +7,7 @@
 //! place with the affine hypothesis where it explains the frames better, differs from the model by a real jump
 //! (`dmin`, level 1) and the texture is not flat. Every in-between frame of the pair then comes from the corrected
 //! motion (mul_t / upsample / refine / render are untouched). The level is a per-session option (`NetOpts::repair`,
-//! default 1). Measured 2026-10-26 on anime at 1080p (rung 480): the window-facade scroll goes 34.2 -> 40.1 dB;
-//! CS2 / ATD / natural sets unchanged at level 1; +0.2 ms per pair.
+//! default 1).
 //!
 //! The same maps feed cadence smoothing (`api::Mode::Video`): the displacement-difference channel is the motion of
 //! an element against the global motion, which classifies a pair as a jump / hold of an element animated on 2s and
@@ -120,8 +119,6 @@ pub struct CompP {
 
 /// cost-map grid: `DS` network px per cell (the decision is smoothed over ~60 px anyway; 2 keeps the stage ~0.2 ms)
 pub const DS: u32 = 2;
-
-// level 2 drops the jump gate: better on drawn content, ~0.8 dB worse on natural video
 
 pub const PIPES: [(&str, &str, &str); 10] = [
     ("gm_fit_reduce", include_str!("../../../shaders/gm_fit_reduce.wgsl"), "main"),
@@ -252,9 +249,10 @@ const K_COMP: u8 = 2;
 const K_TRUST: u8 = 4;
 /// Model cost (box-filtered luma mismatch, 0..1) above which the transition pair's render is a guess.
 const TRUST_COST: f32 = 0.03;
+// the address is an id: sessions live in GenTex::sess and never move
 fn sid(s: &SessionExt) -> usize {
     s as *const SessionExt as usize
-} // sessions live in GenTex::sess and never move
+}
 impl CadenceScratch {
     pub fn new(gpu: &Gpu, sess: &SessionExt) -> Option<CadenceScratch> {
         let (m, _, _) = maps_of(sess)?;

@@ -199,11 +199,9 @@ impl Classification {
     }
 
     /// The same pair once it is known whether the pair before it was a held frame. A change that follows a held frame
-    /// is animation drawn on twos or threes (a mouth, a blink, a character against a still background), not motion:
-    /// its in-betweens morphed one drawing into the next within one frame time and then stood still for two, four
-    /// generated frames in 41 ms and none for 83, which read as a smeared mouth and as a rate jumping between 24 and
-    /// 120. Such a pair is shown as it is drawn (a cut for the scheduler: no in-betweens, a new frame). Motion that
-    /// goes on from frame to frame is interpolated as ever, from its second pair.
+    /// is animation drawn on twos or threes (a mouth, a blink), not motion: in-betweens would morph one drawing into
+    /// the next and then stand still, so the pair is shown as drawn (a cut for the scheduler). Motion that goes on
+    /// from frame to frame is interpolated from its second pair.
     pub fn after_hold(mut self, held_before: bool, th: &Thresholds) -> Classification {
         if th.step_after_hold && held_before && self.kind == IntervalKind::Motion {
             self.kind = IntervalKind::Cut;

@@ -245,9 +245,9 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
 }
 
 impl Gpu {
-    /// The compute pipeline of a kernel, compiled on first use: a session only pays for the kernels it runs. (Firefox
-    /// compiles pipelines serially in its GPU process at 0.1-2 s each, so compiling all of them up front cost 14 s
-    /// before the first frame.) FH_PIPE_TIMES=1 prints the compile time of each (native).
+    /// The compute pipeline of a kernel, compiled on first use: a session only pays for the kernels it runs, and a
+    /// browser that compiles pipelines one at a time does not hold the first frame for all of them. FH_PIPE_TIMES=1
+    /// prints the compile time of each (native).
     pub fn pipeline(&self, name: &'static str) -> Rc<wgpu::ComputePipeline> {
         if let Some(p) = self.p.borrow().get(name) {
             return p.clone();
@@ -280,8 +280,8 @@ impl Gpu {
 
     /// Compiles the named kernels that are not compiled yet and returns how many it compiled; a name that is not a
     /// kernel is skipped, so a list recorded with another version of the engine stays usable. A browser compiles
-    /// pipelines in the process that also composites the page, and a whole stream's worth at once (about a second on
-    /// a site whose shader cache is cold) freezes the video playing under it: a host passes a few names per frame
+    /// pipelines in the process that also composites the page, and a whole stream's worth at once freezes the video
+    /// playing under it: a host passes a few names per frame
     /// instead, ahead of `Stream::open`, which then finds them compiled.
     pub fn precompile(&self, names: &[&str]) -> usize {
         let mut compiled = 0;

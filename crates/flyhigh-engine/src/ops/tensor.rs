@@ -3,9 +3,9 @@
 use crate::gpu::memory::Buffer;
 use std::rc::Rc;
 
+/// `[c][h][w]` f16 in `buf`, or a view: channels `[c0, c0 + c)` of it, values times `scale`. Kernels that cannot read
+/// views get a materialized copy (`Gpu::mat`) first.
 #[derive(Clone)]
-// [c][h][w] f16 in `buf`, or a view: channels [c0, c0+c) of it, values x `scale`; kernels that cannot read views
-// get a materialized copy (Gpu::mat) first
 pub struct Tensor {
     pub buf: Rc<Buffer>,
     pub c: u32,

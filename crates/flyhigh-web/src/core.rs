@@ -1,8 +1,7 @@
 //! The engine's layers as JavaScript classes (ARCHITECTURE.md): `FhEngine` (the device), `FhModel`, `FhSession` (two frames
 //! in, one frame out), `FhStream` (frames with timestamps in, intervals out); `FhPacer` lives in pacer.rs. Options,
 //! infos and reports are plain objects with the JSON shapes of the Rust types; unknown option keys are rejected.
-//! The `fh_*` function families are the previous surface and stay for one release; do not mix them with the classes
-//! on one page (each `FhEngine.create` makes a device).
+//! Each `FhEngine.create` makes a device.
 use crate::pacer::{from_js, from_js_snake, to_js};
 use flyhigh_engine::gpu::readback::Readback;
 use flyhigh_engine::stream::{Classification, Generated, Push, Shown, Stream, StreamOptions};
@@ -277,8 +276,7 @@ impl FhEngine {
     /// `{ code, entry }`: the WGSL and entry point of a kernel exactly as this device compiles it, or null for a name
     /// that is not a kernel. Hand them to `device.createComputePipelineAsync({ layout: 'auto', compute: { module:
     /// device.createShaderModule({ code }), entryPoint: entry } })` all at once: the browser compiles them in parallel
-    /// off the thread that composites the page (a cold site: about 0.5 s for a stream's kernels instead of about 2 s
-    /// one by one), and `precompile` and `stream` then find them in its cache.
+    /// off the thread that composites the page, and `precompile` and `stream` then find them in its cache.
     #[wasm_bindgen(js_name = kernelSource)]
     pub fn kernel_source(&self, name: String) -> Result<JsValue, JsValue> {
         #[derive(serde::Serialize)]
@@ -293,8 +291,8 @@ impl FhEngine {
     }
 
     /// Compiles the named kernels not compiled yet and returns how many; unknown names are skipped. Chrome compiles in
-    /// the process that composites the page and caches per site: a stream's worth at once freezes the video for about a
-    /// second on a new site. Pass a few names per animation frame (awaiting `device.queue.onSubmittedWorkDone()`
+    /// the process that composites the page and caches per site: a stream's worth at once freezes the video on a new
+    /// site. Pass a few names per animation frame (awaiting `device.queue.onSubmittedWorkDone()`
     /// between) before `stream`, which then finds them compiled; `kernelSource` first makes that a cache hit.
     pub fn precompile(&self, names: Vec<String>) -> u32 {
         let names: Vec<&str> = names.iter().map(String::as_str).collect();

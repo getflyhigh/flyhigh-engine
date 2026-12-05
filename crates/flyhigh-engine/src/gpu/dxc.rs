@@ -1,6 +1,6 @@
 //! The HLSL compiler behind wgpu's DX12 backend. wgpu compiles the kernels for D3D12 through FXC unless it finds
-//! `dxcompiler.dll` (with `dxil.dll` beside it): FXC takes 139 s for the kernel set where DXC takes 4 s, and it has no
-//! shader-f16, so the f32 kernels run (docs/platforms.md). wgpu looks for the DLL on the process's search path, which
+//! `dxcompiler.dll` (with `dxil.dll` beside it): FXC is far slower on this kernel set and has no shader-f16, so the
+//! f32 kernels run (docs/platforms.md). wgpu looks for the DLL on the process's search path, which
 //! is the executable's directory and PATH, not the directory of `flyhigh.dll`; this module looks there as well.
 use serde::Serialize;
 #[cfg(windows)]

@@ -14,6 +14,11 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   above 2 (was automatic), and in `FhOptions` a `mode` above 1 (was realtime), a `repair` above 2 (was 2) and a
   `render_sampling` above 2 (was the model's sampler).
 
+### Removed
+
+- From the low-level interface, which nothing called: `SessionTex`, `SessionExt::mid_view` / `mid_steps_view` and the
+  `Gpu::pass_split` / `submit_split` experiment fields (always 0; a plan is one submit, a pass per run of dispatches).
+
 ### Fixed
 
 - With `low_latency`, the first frames of a motion after a rest are no longer held back. A frame that reaches the host

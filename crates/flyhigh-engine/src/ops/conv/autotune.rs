@@ -163,9 +163,9 @@ pub struct ConvShape {
     pub zero: (u32, u32),
 }
 
-// browser path: timing must not block, so a discovery build collects the shapes and they are timed after
 /// What to tune: the frame size, fine iterations, phase and internal size of the plan whose conv shapes are timed,
-/// and how many timed repetitions per candidate.
+/// and how many timed repetitions per candidate. In a browser timing must not block, so a discovery build collects
+/// the shapes and they are timed after.
 #[derive(Clone, Copy, Debug)]
 pub struct TuneRequest {
     pub w: u32,

@@ -296,8 +296,7 @@ impl SourceEstimator {
     /// scaled by how fast frames have really come against their timestamps over the last two seconds, and follows the
     /// arrivals only slowly. A source without timestamps or with a delivery that wanders further steps by the
     /// arrival EMA and follows the arrivals at 8 %. Both resync hard on seeks and stalls (more than 80 ms off).
-    /// Stepping by the arrival EMA alone left the clock about 1 % slow on a 60 fps video whose callbacks land on a
-    /// 240 Hz display's ticks, so the due times slid across the ticks.
+    /// Timestamps lead because arrivals land on the display's ticks, and an average of them drifts across the ticks.
     pub fn advance_clock(&mut self, now: f64, step_ms: Option<f64>, tick_ms: f64) -> f64 {
         let step = step_ms.filter(|d| plausible_frame_step(*d));
         match step {
@@ -430,9 +429,8 @@ impl SourceEstimator {
     }
 
     /// A seek or a decoder gap: the clock and the arrival history go, the decoded cadence stays. A video keeps its
-    /// frame rate across a seek, and relearning it (eight frames, a third of a second at 24 fps) left every seek and
-    /// every change of speed without in-betweens that long; another source with another rate is picked up as any
-    /// rate change is.
+    /// frame rate across a seek, and relearning it would leave the first eight frames without in-betweens; another
+    /// source with another rate is picked up as any rate change is.
     pub fn reset(&mut self) {
         let (rate, decoded, samples) = (self.playback_rate, self.decoded_ms, std::mem::take(&mut self.samples));
         let known = samples.len() >= 8;

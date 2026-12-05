@@ -273,8 +273,7 @@ impl DisplayEstimator {
     }
 
     /// By the tick period once it is known: the floor reads a 240 Hz display on a 0.1 ms clock as 238.6 Hz, under
-    /// what x4 of 60 fps needs, and the queue then dropped the frames a display at its own rate would have shown a
-    /// tick later (the drops drew a penalty: no in-betweens for six seconds of fast motion).
+    /// what x4 of 60 fps needs.
     pub fn measure(&self) -> DisplayMeasure {
         measure_display_hz(self.period_ms(), self.host_min_present_ms)
     }

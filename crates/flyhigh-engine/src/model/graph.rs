@@ -161,7 +161,7 @@ fn renamed(op: &Value, suffix: &str) -> Value {
 /// body) continues from the flow, visibility and hidden state of the level below, upsampled: `fine_iters[i]` times
 /// at the i-th level above the coarsest (the last entry repeats).
 /// The coarse level keeps the motion range of a low internal size; the fine levels give the flow the precision of the
-/// frame's own resolution, which a low internal size alone lacks (0.4 px of error at 1080p from a 480-line grid).
+/// frame's own resolution, which a low internal size alone lacks.
 /// The mid stage is unchanged and reads the finest level under the graph's own names. `None` when the graph has no
 /// repeat with carried tensors before its mid stage.
 pub fn cascade(ops: &[Value], levels: u32, fine_iters: &[u32]) -> Option<Vec<Value>> {

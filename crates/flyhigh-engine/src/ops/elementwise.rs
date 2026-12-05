@@ -34,7 +34,7 @@ impl Gpu {
 }
 
 impl Gpu {
-    // one `chcopy` dispatch keeps the frame in one compute pass (buffer copies split passes, ~10% of K=2 time)
+    // one `chcopy` dispatch keeps the frame in one compute pass; a buffer copy would split it
     fn chcopy(&self, ins: &[&Tensor], first: (u32, u32), out: &Rc<Buffer>, dst0: u32, size: (u32, u32)) -> Step {
         let ((off0, nch0), (h, w)) = (first, size);
         debug_assert!(!ins.is_empty() && ins.len() <= 7 && (h * w).is_multiple_of(2));
