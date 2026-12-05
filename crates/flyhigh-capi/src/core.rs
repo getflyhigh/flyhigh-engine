@@ -1,6 +1,5 @@
 //! The Core over C: `fh_engine_*` (the device), `fh_model_*`, `fh_session_*` (two frames in, one frame out, CPU RGBA8
-//! frames; GPU textures through the import calls). Single-threaded use per handle; a failed call returns -1 or null and
-//! `fh_last_error` has the message.
+//! frames; GPU textures through the import calls). Threads and errors: the crate documentation.
 use crate::{guard, set_err, write_json};
 use flyhigh_engine::{
     Engine, EngineOptions, Internal, Model, RenderSampling, Session, SessionOptions, StaticProtection,

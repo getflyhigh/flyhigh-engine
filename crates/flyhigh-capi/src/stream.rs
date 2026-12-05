@@ -1,5 +1,5 @@
 //! The Stream over C: frames with timestamps in, intervals out (CPU RGBA8 frames until the texture interop of phase
-//! 4). Single-threaded use per handle; a failed call returns -1 or null and `fh_last_error` has the message.
+//! 4). Threads and errors: the crate documentation.
 use crate::core::FhSessionOptions;
 use crate::{guard, set_err, write_json};
 use flyhigh_engine::stream::{Generated, HeldFrames, IntervalKind, Mode, SceneCut, Shown, Stream, StreamOptions};

@@ -9,7 +9,9 @@
  *   FhGenerator  the CPU convenience (fh_generator_*): source frames in, the frames to display out, in order
  * Frames cross this ABI as RGBA8 bytes (width * height * 4); GPU frames come in through the interop calls
  * (fh_session_import_d3d11, fh_stream_import_d3d11; fh_vk_* from the host's own Vulkan device).
- * Single-threaded use per handle. Errors: a call returns NULL or -1 and fh_last_error() holds the message.
+ * Threads: an engine, the models given to it and every session, stream and generator made from them share state;
+ * use that group from one thread at a time. A pacer shares nothing.
+ * Errors: a call returns NULL or -1 and fh_last_error() holds the message.
  * Options: always start from the fh_*_options_default() struct and change what you need.
  */
 #ifndef FLYHIGH_RUNTIME_H

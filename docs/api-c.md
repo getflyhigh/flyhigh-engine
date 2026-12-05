@@ -5,8 +5,9 @@ is `include/flyhigh.h`. C++, C#, Python and other FFI hosts call the same functi
 layers are opaque handles: `FhEngine` (the device), `FhModel`, `FhSession` (two frames in, one frame at phase `t`
 out), `FhStream` (frames with timestamps in, intervals out), `FhPacer` (what to present on this tick, what to
 generate) and `FhGenerator` (the CPU convenience: source frames in, the frames to display out, in order). Frames cross
-the ABI as RGBA8 bytes (`width * height * 4`); GPU frames come in through the interop calls (`fh_session_import_d3d11`, `fh_stream_import_d3d11`; [Vulkan interop](#vulkan-interop) from the host's own Vulkan device). Single-threaded use per
-handle; a failed call returns `NULL` or `-1` and `fh_last_error()` has the message. Options always start from the
+the ABI as RGBA8 bytes (`width * height * 4`); GPU frames come in through the interop calls (`fh_session_import_d3d11`, `fh_stream_import_d3d11`; [Vulkan interop](#vulkan-interop) from the host's own Vulkan device). An engine, the models
+given to it and every session, stream and generator made from them share state: use that group from one thread at a
+time (a pacer shares nothing). A failed call returns `NULL` or `-1` and `fh_last_error()` has the message. Options always start from the
 `fh_*_options_default()` struct. All options and defaults: [options.md](options.md).
 
 ## Core
