@@ -1194,8 +1194,6 @@ fn low_latency_shows_the_first_frames_of_a_motion_after_a_rest_without_a_backlog
     assert!(r.report.counters.presented_mids > 1300, "in-betweens: {}", r.report.counters.presented_mids);
 }
 
-// 60 fps on 60 Hz with the ticks 50 ms late from 1 s on; every `hold_every`th interval a repeat. The mean ticks from a
-// shown source frame's arrival to its tick over the last 5 s, and the backlog skips.
 fn display_rate_after_stall(opts: &PacerOptions, hold_every: u32) -> (f64, u64) {
     let mut pacer = Pacer::new(opts).unwrap();
     let tick = 1000.0 / 60.0;
