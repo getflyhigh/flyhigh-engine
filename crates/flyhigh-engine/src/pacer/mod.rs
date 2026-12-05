@@ -428,6 +428,22 @@ struct Prev {
     span_ms: f64,
 }
 
+/// The source interval being planned: `prev` began it, `cur` ends it, `span_ms` long on the schedule clock.
+struct SourceInterval {
+    prev: Prev,
+    cur: Prev,
+    sched_t: f64,
+    span_ms: f64,
+    start_at: f64,
+    wall_pair: f64,
+}
+
+/// Whether the interval before (prev2, prev) gets in-betweens: a held interval next to a moving one does too, so
+/// re-timing spreads the change over the held frames.
+fn interpolates_back(p2: Prev, prev: Prev, cur: Prev) -> bool {
+    prev.interpolate || (prev.held && (cur.interpolate || p2.interpolate))
+}
+
 #[derive(Debug, Clone)]
 struct Job {
     requests: Vec<Request>,
@@ -1236,6 +1252,62 @@ impl Pacer {
             let gone = self.queue.discard(|e| e.mid && !e.frame.is_some_and(|f| stand_ins.contains(&f)));
             self.counters.discarded += gone as u64;
         }
+        self.update_delay(exact, wall_pair);
+
+        let sched_t = self.source.sched_t();
+        let src_at = sched_t + self.delay_ms;
+        if rate_changed {
+            self.counters.discarded += self.queue.discard_after(src_at) as u64;
+        }
+        // the clock's step, not the arrival average; on the exact grid the timestamp step, for sources that skip frames
+        let interval = if exact {
+            pts_step.filter(|d| *d > 0.5 && *d < 500.0).unwrap_or(wall_pair)
+        } else {
+            self.source.sched_step_ms().unwrap_or(self.source.wall_ms())
+        };
+        let start_at = sched_t - interval + self.delay_ms;
+        let plan = if exact { Some(self.rate_plan(now)) } else { None };
+        let cadence_mode = plan.as_ref().is_some_and(|p| p.interpolation_allowed);
+        if !cadence_mode || self.bridge {
+            self.enqueue_source(frame.id, src_at);
+        }
+        self.bridge = false;
+
+        self.note_motion(now, frame.motion);
+        match frame.kind {
+            IntervalKind::Cut => {
+                self.counters.cuts += 1;
+                self.source.mark_unique_at(now);
+            }
+            IntervalKind::Hold => self.counters.holds += 1,
+            IntervalKind::Motion => self.source.note_unique(now),
+        }
+        let cur = Prev {
+            id: frame.id,
+            interpolate: frame.kind == IntervalKind::Motion,
+            held: frame.kind == IntervalKind::Hold,
+            span_ms: interval,
+        };
+        let Some(prev) = self.prev else {
+            if cadence_mode {
+                self.enqueue_source(frame.id, src_at);
+            }
+            self.prev = Some(cur);
+            return Vec::new();
+        };
+        let flush = self.flush_job();
+        let iv = SourceInterval { prev, cur, sched_t, span_ms: interval, start_at, wall_pair };
+        if exact {
+            self.plan_exact_interval(plan.filter(|p| p.interpolation_allowed), &iv);
+        } else {
+            self.plan_factor_interval(now, &iv);
+        }
+        self.advance(prev, cur);
+        flush
+    }
+
+    /// Moves the presentation delay towards its target, by at most `rise` up and `fall` down per source frame.
+    fn update_delay(&mut self, exact: bool, wall_pair: f64) {
         let burst_pad = ((self.late_avg - 4.0) * 2.0).max((self.late_tail_ms - 8.0) * 2.0).clamp(0.0, 60.0);
         let lookahead = if self.opts.lookahead { wall_pair.min(120.0) } else { 0.0 };
         let measured_mid = self.mid_cost.value();
@@ -1275,32 +1347,15 @@ impl Pacer {
             (if burst_pad > 0.0 { 2.0 } else { 0.25 }, 0.25)
         };
         self.delay_ms += (target - self.delay_ms).clamp(-fall, rise);
+    }
 
-        let sched_t = self.source.sched_t();
-        let src_at = sched_t + self.delay_ms;
-        if rate_changed {
-            self.counters.discarded += self.queue.discard_after(src_at) as u64;
-        }
-        // the clock's step, not the arrival average; on the exact grid the timestamp step, for sources that skip frames
-        let interval = if exact {
-            pts_step.filter(|d| *d > 0.5 && *d < 500.0).unwrap_or(wall_pair)
-        } else {
-            self.source.sched_step_ms().unwrap_or(self.source.wall_ms())
-        };
-        let start_at = sched_t - interval + self.delay_ms;
-        let plan = if exact { Some(self.rate_plan(now)) } else { None };
-        let cadence_mode = plan.as_ref().is_some_and(|p| p.interpolation_allowed);
-        if !cadence_mode || self.bridge {
-            self.enqueue_source(frame.id, src_at);
-        }
-        self.bridge = false;
-
-        if let Some(m) = frame.motion {
+    fn note_motion(&mut self, now: f64, motion: Option<f64>) {
+        if let Some(m) = motion {
             if m < 90.0 {
                 self.motion_avg = self.motion_avg * 0.7 + m * 0.3;
             }
         }
-        if let Some(m) = frame.motion.filter(|m| *m < 90.0) {
+        if let Some(m) = motion.filter(|m| *m < 90.0) {
             if self.motion_ceiling_at == f64::NEG_INFINITY {
                 self.motion_ceiling = m;
             } else {
@@ -1309,101 +1364,76 @@ impl Pacer {
             }
             self.motion_ceiling_at = now;
         }
-        match frame.kind {
-            IntervalKind::Cut => {
-                self.counters.cuts += 1;
-                self.source.mark_unique_at(now);
-            }
-            IntervalKind::Hold => self.counters.holds += 1,
-            IntervalKind::Motion => self.source.note_unique(now),
-        }
-        let cur = Prev {
-            id: frame.id,
-            interpolate: frame.kind == IntervalKind::Motion,
-            held: frame.kind == IntervalKind::Hold,
-            span_ms: interval,
+    }
+
+    /// The pair video mode generates, one interval back (prev2, prev), starts here: by the pair's own span (the clock
+    /// step when its second frame came), not the current step.
+    fn lookahead_start(&self, iv: &SourceInterval) -> f64 {
+        iv.sched_t - iv.span_ms - iv.prev.span_ms + self.delay_ms
+    }
+
+    /// The exact grid: the interval's slots on the output grid, the source frames anchored and the in-betweens asked.
+    fn plan_exact_interval(&mut self, plan: Option<OutputPlan>, iv: &SourceInterval) {
+        let Some(plan) = plan else {
+            self.factor = 1;
+            return;
         };
-        let Some(prev) = self.prev else {
-            if cadence_mode {
-                self.enqueue_source(frame.id, src_at);
-            }
-            self.prev = Some(cur);
-            return Vec::new();
-        };
-        let flush = self.flush_job();
+        let (prev, cur) = (iv.prev, iv.cur);
         let (mid, pair, present) = (self.mid_cost(), self.pair_cost(), self.present_cost.value());
-
-        if exact {
-            let Some(plan) = plan.filter(|_| cadence_mode) else {
-                self.factor = 1;
-                self.advance(prev, cur);
-                return flush;
-            };
-            let output_hz = self.on_ticks(plan.output_hz.unwrap_or(0.0));
-            // video mode: the Stream generates one interval back, (prev2, prev), so the grid plans that one
-            let (first, second, start, span, wanted) = if self.opts.lookahead {
-                let Some(p2) = self.prev2 else {
-                    self.advance(prev, cur);
-                    return flush;
-                };
-                let at = sched_t - interval - prev.span_ms + self.delay_ms;
-                (
-                    p2.id,
-                    prev.id,
-                    at,
-                    prev.span_ms,
-                    prev.interpolate || (prev.held && (cur.interpolate || p2.interpolate)),
-                )
-            } else {
-                (prev.id, cur.id, start_at, interval, cur.interpolate)
-            };
-            let interpolate = wanted && target_needs_interpolation(1000.0 / wall_pair, output_hz);
-            let grid = plan_source_cadence(self.grid_next_at, self.grid_phase_ms, start, span, output_hz, interpolate);
-            self.grid_next_at = grid.next_at;
-            self.grid_phase_ms = grid.next_phase_ms;
-            self.schedule_anchors(&grid.slots, first, second);
-            self.factor = grid.slots.len().max(1) as u32;
-            let end_anchor = self.grid_end_anchor.take().filter(|(id, _)| *id == first);
-            if grid.overflowed {
-                self.enqueue_source(second, start + span);
-                self.advance(prev, cur);
-                return flush;
-            }
-            if self.opts.lookahead {
-                self.grid_end_anchor = grid.slots.last().filter(|s| s.kind == Kind::Current).map(|s| (second, s.at));
-            }
-            let mids: Vec<Slot> = grid.slots.iter().copied().filter(|s| s.kind == Kind::Interpolate).collect();
-            if !interpolate || mids.is_empty() {
-                self.advance(prev, cur);
-                return flush;
-            }
-            let fits = pair_gpu_cost(mids.len() as u32, grid.slots.len() as f64, mid, present, pair)
-                <= wall_pair * self.opts.compute_budget;
-            if !fits {
-                self.counters.pairs_skipped_gpu += 1;
-                let mut anchors = mids.clone();
-                plan::fallback_to_anchors(&mut anchors);
-                self.schedule_anchors(&anchors, first, second);
-                self.advance(prev, cur);
-                return flush;
-            }
-            let mut requests = Vec::new();
-            if self.opts.lookahead {
-                let real = end_anchor
-                    .map(|(_, at)| at)
-                    .or_else(|| grid.slots.iter().find(|s| s.kind == Kind::Previous).map(|s| s.at));
-                if let Some(at) = real {
-                    requests.push(self.request(first, second, 0.0, at, true, plan.probe));
-                }
-            }
-            for s in &mids {
-                requests.push(self.request(first, second, s.t, s.at, false, plan.probe));
-            }
-            self.job = Some(Job { requests, next: 0 });
-            self.advance(prev, cur);
-            return flush;
+        let output_hz = self.on_ticks(plan.output_hz.unwrap_or(0.0));
+        // video mode: the Stream generates one interval back, (prev2, prev), so the grid plans that one
+        let (first, second, start, span, wanted) = if self.opts.lookahead {
+            let Some(p2) = self.prev2 else { return };
+            (p2.id, prev.id, self.lookahead_start(iv), prev.span_ms, interpolates_back(p2, prev, cur))
+        } else {
+            (prev.id, cur.id, iv.start_at, iv.span_ms, cur.interpolate)
+        };
+        let interpolate = wanted && target_needs_interpolation(1000.0 / iv.wall_pair, output_hz);
+        let grid = plan_source_cadence(self.grid_next_at, self.grid_phase_ms, start, span, output_hz, interpolate);
+        self.grid_next_at = grid.next_at;
+        self.grid_phase_ms = grid.next_phase_ms;
+        self.schedule_anchors(&grid.slots, first, second);
+        self.factor = grid.slots.len().max(1) as u32;
+        let end_anchor = self.grid_end_anchor.take().filter(|(id, _)| *id == first);
+        if grid.overflowed {
+            self.enqueue_source(second, start + span);
+            return;
         }
+        if self.opts.lookahead {
+            self.grid_end_anchor = grid.slots.last().filter(|s| s.kind == Kind::Current).map(|s| (second, s.at));
+        }
+        let mids: Vec<Slot> = grid.slots.iter().copied().filter(|s| s.kind == Kind::Interpolate).collect();
+        if !interpolate || mids.is_empty() {
+            return;
+        }
+        let fits = pair_gpu_cost(mids.len() as u32, grid.slots.len() as f64, mid, present, pair)
+            <= iv.wall_pair * self.opts.compute_budget;
+        if !fits {
+            self.counters.pairs_skipped_gpu += 1;
+            let mut anchors = mids.clone();
+            plan::fallback_to_anchors(&mut anchors);
+            self.schedule_anchors(&anchors, first, second);
+            return;
+        }
+        let mut requests = Vec::new();
+        if self.opts.lookahead {
+            let real = end_anchor
+                .map(|(_, at)| at)
+                .or_else(|| grid.slots.iter().find(|s| s.kind == Kind::Previous).map(|s| s.at));
+            if let Some(at) = real {
+                requests.push(self.request(first, second, 0.0, at, true, plan.probe));
+            }
+        }
+        for s in &mids {
+            requests.push(self.request(first, second, s.t, s.at, false, plan.probe));
+        }
+        self.job = Some(Job { requests, next: 0 });
+    }
 
+    /// Auto and a fixed factor: n - 1 in-betweens at k / n of the interval, or of the one before in video mode.
+    fn plan_factor_interval(&mut self, now: f64, iv: &SourceInterval) {
+        let (prev, cur) = (iv.prev, iv.cur);
+        let (mid, pair, present) = (self.mid_cost(), self.pair_cost(), self.present_cost.value());
         let source_hz = self.source.auto_source_hz();
         let (n, run, probe) = match self.opts.mode {
             RateMode::Auto => {
@@ -1425,7 +1455,7 @@ impl Pacer {
                 // no more in flight than the queue holds, or each new one evicts the frame about to be shown
                 let by_queue = (self.queue.capacity_hz(self.delay_ms) / source_hz.max(1.0)).floor().max(1.0) as u32;
                 let f = f.min(by_queue);
-                let (n, run) = fixed_factor(f, mid, present, pair, source_hz, self.source.unique_ms(), wall_pair);
+                let (n, run) = fixed_factor(f, mid, present, pair, source_hz, self.source.unique_ms(), iv.wall_pair);
                 (n, run, false)
             }
             RateMode::DisplayHz | RateMode::Target(_) => unreachable!("exact modes planned above"),
@@ -1435,10 +1465,8 @@ impl Pacer {
             if self.opts.lookahead {
                 // the interval before, (prev2, prev); its t 0 slot may be re-timed and replace the queued source
                 if let Some(p2) = self.prev2 {
-                    // a held interval next to a moving one too: re-timing spreads the change over the held frames
-                    if prev.interpolate || (prev.held && (cur.interpolate || p2.interpolate)) {
-                        // the pair's own span (the clock step when its second frame came), not the current step
-                        let at = sched_t - interval - prev.span_ms + self.delay_ms;
+                    if interpolates_back(p2, prev, cur) {
+                        let at = self.lookahead_start(iv);
                         let mut requests = vec![self.request(p2.id, prev.id, 0.0, at, true, probe)];
                         for k in 1..n {
                             let t = k as f64 / n as f64;
@@ -1451,14 +1479,12 @@ impl Pacer {
                 let requests = (1..n)
                     .map(|k| {
                         let t = k as f64 / n as f64;
-                        self.request(prev.id, cur.id, t, start_at + t * interval, false, probe)
+                        self.request(prev.id, cur.id, t, iv.start_at + t * iv.span_ms, false, probe)
                     })
                     .collect();
                 self.job = Some(Job { requests, next: 0 });
             }
         }
-        self.advance(prev, cur);
-        flush
     }
 
     fn advance(&mut self, prev: Prev, cur: Prev) {
