@@ -39,9 +39,13 @@ fn manifest(tensors: Value) -> Value {
 
 #[test]
 fn a_well_formed_model_loads_and_the_shipped_one_passes_the_same_checks() {
-    let graph = json!({ "ops": [{ "op": "conv", "in": ["a"], "out": ["b"], "w": ["w0", "b0"] }] });
-    let man = manifest(json!({ "w0": { "shape": [2, 3], "offset": 0 }, "b0": { "shape": [], "offset": 6 } }));
-    assert_eq!(load(&graph, &man, vec![0; 14]), Ok(2));
+    let graph = json!({ "ops": [{ "op": "conv", "in": ["a"], "out": ["b"], "w": ["w0", "b0", "s0"] }] });
+    let man = manifest(json!({
+        "w0": { "shape": [2, 3], "offset": 0 },
+        "b0": { "shape": [], "offset": 6 },
+        "s0": { "shape": [], "offset": 7 }
+    }));
+    assert_eq!(load(&graph, &man, vec![0; 16]), Ok(3));
     assert!(Model::from_dir(&models_dir()).is_ok());
 }
 
@@ -81,4 +85,28 @@ fn a_graph_that_names_what_the_manifest_lacks_is_refused() {
     assert!(load(&nested, &man, vec![0; 4]).unwrap_err().contains("gone"));
     let bodyless = json!({ "ops": [{ "op": "repeat", "times": 2 }] });
     assert!(load(&bodyless, &man, vec![0; 4]).unwrap_err().contains("body"));
+}
+
+#[test]
+fn a_graph_the_builder_cannot_run_is_refused_at_load() {
+    let man = manifest(json!({ "w0": { "shape": [2, 3], "offset": 0 }, "v0": { "shape": [2], "offset": 6 } }));
+    let cases = [
+        ("unknown op", json!({ "op": "transpose", "in": ["a"], "out": ["b"] }), "lacks"),
+        ("too few inputs", json!({ "op": "add", "in": ["a"], "out": ["b"] }), "add.in has 1"),
+        ("no output", json!({ "op": "luma", "in": ["a"] }), "luma.out has 0"),
+        ("too few weights", json!({ "op": "conv", "in": ["a"], "out": ["b"], "w": ["w0", "w0"] }), "conv.w has 2"),
+        ("flat conv weight", json!({ "op": "conv2d", "in": ["a"], "out": ["b"], "w": ["v0", "v0"] }), "dimensions"),
+        ("missing attribute", json!({ "op": "slice", "in": ["a"], "out": ["b"], "a": 0 }), "slice.b"),
+        ("text for a number", json!({ "op": "clamp", "in": ["a"], "out": ["b"], "lo": 0, "hi": "1" }), "clamp.hi"),
+        ("negative integer", json!({ "op": "avgpool", "in": ["a"], "out": ["b"], "k": -2 }), "avgpool.k"),
+        ("interpolate without a size", json!({ "op": "interpolate", "in": ["a"], "out": ["b"] }), "scale"),
+        ("upsample weights", json!({ "op": "convex_upsample", "in": ["a", "f"], "out": ["b"] }), "up.w.weight"),
+    ];
+    for (what, op, message) in cases {
+        let err = load(&json!({ "ops": [op] }), &man, vec![0; 16]).expect_err(what);
+        assert!(err.contains(message), "{what}: {err}");
+    }
+    let nested =
+        json!({ "ops": [{ "op": "repeat", "times": 2, "body": [{ "op": "warp", "in": ["a"], "out": ["b"] }] }] });
+    assert!(load(&nested, &man, vec![0; 16]).unwrap_err().contains("warp.in"));
 }

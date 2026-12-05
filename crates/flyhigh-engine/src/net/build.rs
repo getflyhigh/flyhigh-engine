@@ -223,7 +223,7 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
         let op = &ops[i];
         i += 1;
         let first = plan.len();
-        let name = op["op"].as_str().unwrap();
+        let name = op["op"].as_str().expect("graph::validate checked the name");
         let ins = names(op, "in");
         let outs = names(op, "out");
         let g = cx.gpu;
@@ -260,7 +260,7 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
             cx.keep_all || op["output"].as_bool() == Some(true) || matches!(name, "zeros" | "zeros_like" | "film_mlp");
         let (res, steps): OpOutput = match name {
             "repeat" => {
-                let body: Vec<Value> = op["body"].as_array().unwrap().clone();
+                let body: Vec<Value> = op["body"].as_array().expect("graph::validate checked the body").clone();
                 for _ in 0..crate::model::graph::repeat_times(op, cx.k) {
                     build(&body, env, plan, cx);
                 }
@@ -271,7 +271,7 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                 let (oh, ow) = if op["size"].as_str() == Some("HW") {
                     (cx.hs, cx.ws)
                 } else {
-                    let s = op["scale"].as_f64().unwrap() as f32;
+                    let s = op["scale"].as_f64().expect("graph::validate checked the attribute") as f32;
                     ((x.h as f32 * s).floor() as u32, (x.w as f32 * s).floor() as u32)
                 };
                 g.interp(&x, oh, ow, op["antialias"].as_bool().unwrap_or(false))
@@ -342,7 +342,7 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
             }
             "avgpool" => {
                 let x = mat(t(env, 0), plan);
-                g.avgpool(&x, op["k"].as_u64().unwrap() as u32)
+                g.avgpool(&x, op["k"].as_u64().expect("graph::validate checked the attribute") as u32)
             }
             "warp" => g.warp(&t(env, 0), &t(env, 1)),
             "concat" => {
@@ -364,8 +364,14 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                 }
                 g.concat(&ts)
             }
-            "slice" => g.slice(&t(env, 0), op["a"].as_u64().unwrap() as u32, op["b"].as_u64().unwrap() as u32),
-            "scale" => (t(env, 0).scaled(op["factor"].as_f64().unwrap() as f32), vec![]),
+            "slice" => g.slice(
+                &t(env, 0),
+                op["a"].as_u64().expect("graph::validate checked the attribute") as u32,
+                op["b"].as_u64().expect("graph::validate checked the attribute") as u32,
+            ),
+            "scale" => {
+                (t(env, 0).scaled(op["factor"].as_f64().expect("graph::validate checked the attribute") as f32), vec![])
+            }
             "mul_t" => {
                 // materialized (not a view) so that t lives in one rewritable uniform: `set_t` retargets the plan
                 let fwd = op["mode"].as_str() == Some("fwd");
@@ -390,7 +396,7 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
             "mul" => g.binary(&t(env, 0), &t(env, 1), 1),
             "zeros" => {
                 let r = t(env, 0);
-                g.zeros(op["ch"].as_u64().unwrap() as u32, r.h, r.w)
+                g.zeros(op["ch"].as_u64().expect("graph::validate checked the attribute") as u32, r.h, r.w)
             }
             "zeros_like" => {
                 let r = t(env, 0);
@@ -404,10 +410,15 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
             }
             "sad_volume" => {
                 let (a, b) = (mat(t(env, 0), plan), mat(t(env, 1), plan));
-                g.sad(&a, &b, op["radius"].as_u64().unwrap() as u32)
+                g.sad(&a, &b, op["radius"].as_u64().expect("graph::validate checked the attribute") as u32)
             }
             "affine_out" => g.unary(&t(env, 0), 2, 0.0, 0.0),
-            "clamp" => g.unary(&t(env, 0), 1, op["lo"].as_f64().unwrap() as f32, op["hi"].as_f64().unwrap() as f32),
+            "clamp" => g.unary(
+                &t(env, 0),
+                1,
+                op["lo"].as_f64().expect("graph::validate checked the attribute") as f32,
+                op["hi"].as_f64().expect("graph::validate checked the attribute") as f32,
+            ),
             "film_mlp" => {
                 let (w1, b1) = (cx.blob.weight("film.film.0.weight"), cx.blob.weight("film.film.0.bias"));
                 let (w2, b2) = (cx.blob.weight("film.film.2.weight"), cx.blob.weight("film.film.2.bias"));
@@ -549,10 +560,7 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                 cx.consume(env, read);
                 continue;
             }
-            other => {
-                eprintln!("unhandled op: {}", other);
-                continue;
-            }
+            other => unreachable!("graph::validate refuses op {other}"),
         };
         plan.extend(steps);
         if pin_out || cx.keep.contains(&outs[0]) {

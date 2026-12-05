@@ -9,6 +9,41 @@ pub fn names(op: &Value, key: &str) -> Vec<String> {
 }
 
 const FILM_WEIGHTS: [&str; 4] = ["film.film.0.weight", "film.film.0.bias", "film.film.2.weight", "film.film.2.bias"];
+const UPSAMPLE_WEIGHTS: [&str; 2] = ["up.w.weight", "up.w.bias"];
+
+/// What the builder reads of an op: the fewest operands, weights and the attributes it unwraps.
+struct OpShape {
+    ins: usize,
+    outs: usize,
+    weights: usize,
+    integers: &'static [&'static str],
+    numbers: &'static [&'static str],
+}
+
+const fn shape(ins: usize, outs: usize, weights: usize) -> OpShape {
+    OpShape { ins, outs, weights, integers: &[], numbers: &[] }
+}
+
+fn op_shape(name: &str) -> Option<OpShape> {
+    let one = shape(1, 1, 0);
+    Some(match name {
+        "repeat" => shape(0, 0, 0),
+        "film_mlp" => shape(0, 1, 0),
+        "copy" | "neg" | "luma" | "luma_grad" | "mul_t" | "affine_out" | "zeros_like" | "concat" | "interpolate" => one,
+        "conv" => shape(1, 1, 3),
+        "conv2d" => shape(1, 1, 2),
+        "avgpool" => OpShape { integers: &["k"], ..one },
+        "slice" => OpShape { integers: &["a", "b"], ..one },
+        "zeros" => OpShape { integers: &["ch"], ..one },
+        "scale" => OpShape { numbers: &["factor"], ..one },
+        "clamp" => OpShape { numbers: &["lo", "hi"], ..one },
+        "warp" | "add" | "mul" | "film_modulate" | "convex_upsample" => shape(2, 1, 0),
+        "sad_volume" => OpShape { integers: &["radius"], ..shape(2, 1, 0) },
+        "render_pix" => shape(5, 1, 0),
+        "blend_weights" => shape(1, 2, 0),
+        _ => return None,
+    })
+}
 
 /// Checks what the builder takes for granted, so that a model that loads builds without a panic.
 pub(crate) fn validate(ops: &[Value], tensors: &Map<String, Value>) -> anyhow::Result<()> {
@@ -20,19 +55,43 @@ pub(crate) fn validate(ops: &[Value], tensors: &Map<String, Value>) -> anyhow::R
                 anyhow::ensure!(list.iter().all(Value::is_string), "graph.json: {name}.{key} has a non-string entry");
             }
         }
-        for w in names(op, "w") {
-            anyhow::ensure!(tensors.contains_key(&w), "graph.json: {name} reads tensor {w}, which the manifest lacks");
+        let weights = names(op, "w");
+        for w in &weights {
+            anyhow::ensure!(tensors.contains_key(w), "graph.json: {name} reads tensor {w}, which the manifest lacks");
+        }
+        let need =
+            op_shape(name).ok_or_else(|| anyhow::anyhow!("graph.json: op {i} is {name}, which this engine lacks"))?;
+        for (key, have, least) in [
+            ("in", names(op, "in").len(), need.ins),
+            ("out", names(op, "out").len(), need.outs),
+            ("w", weights.len(), need.weights),
+        ] {
+            anyhow::ensure!(have >= least, "graph.json: {name}.{key} has {have} entries, the op reads {least}");
+        }
+        for key in need.integers {
+            anyhow::ensure!(op[*key].is_u64(), "graph.json: {name}.{key} is not an unsigned integer");
+        }
+        for key in need.numbers {
+            anyhow::ensure!(op[*key].is_number(), "graph.json: {name}.{key} is not a number");
         }
         match name {
             "repeat" => {
                 let body = op["body"].as_array().ok_or_else(|| anyhow::anyhow!("graph.json: repeat without a body"))?;
                 validate(body, tensors)?;
             }
-            "film_mlp" => {
-                for w in FILM_WEIGHTS {
+            "interpolate" if op["size"].as_str() != Some("HW") => {
+                anyhow::ensure!(op["scale"].is_number(), "graph.json: interpolate has neither a size nor a scale");
+            }
+            "conv" | "conv2d" => {
+                let dims = tensors[&weights[0]]["shape"].as_array().map_or(0, Vec::len);
+                anyhow::ensure!(dims >= 2, "graph.json: {name} weight {} has {dims} dimensions", weights[0]);
+            }
+            "film_mlp" | "convex_upsample" => {
+                let fixed: &[&str] = if name == "film_mlp" { &FILM_WEIGHTS } else { &UPSAMPLE_WEIGHTS };
+                for w in fixed {
                     anyhow::ensure!(
-                        tensors.contains_key(w),
-                        "graph.json: film_mlp needs tensor {w}, which the manifest lacks"
+                        tensors.contains_key(*w),
+                        "graph.json: {name} needs tensor {w}, which the manifest lacks"
                     );
                 }
             }
