@@ -89,15 +89,6 @@ pub extern "C" fn fh_stream_options_default() -> FhStreamOptions {
     FhStreamOptions::from_rust(&StreamOptions::default())
 }
 
-macro_rules! live {
-    ($p:expr) => {
-        if $p.is_null() {
-            set_err("null argument");
-            return -1;
-        }
-    };
-}
-
 /// A Stream of `m` on `e`: `so` are the session options, `o` the stream options. NULL on error.
 /// # Safety
 /// `e` and `m` are live handles; `so` and `o` point to valid option structs (`so->tune` null or NUL-terminated).
@@ -149,9 +140,9 @@ pub unsafe extern "C" fn fh_stream_destroy(s: *mut Stream) {
 #[no_mangle]
 pub unsafe extern "C" fn fh_stream_add_input(s: *mut Stream, e: *const Engine) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
-        unsafe { &mut *s }.add_input(unsafe { &*e }.gpu()) as i32
+        s.add_input(e.gpu()) as i32
     })
 }
 
@@ -160,9 +151,9 @@ pub unsafe extern "C" fn fh_stream_add_input(s: *mut Stream, e: *const Engine) -
 #[no_mangle]
 pub unsafe extern "C" fn fh_stream_add_output(s: *mut Stream, e: *const Engine) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
-        unsafe { &mut *s }.add_output(unsafe { &*e }.gpu()) as i32
+        s.add_output(e.gpu()) as i32
     })
 }
 
@@ -173,10 +164,10 @@ pub unsafe extern "C" fn fh_stream_add_output(s: *mut Stream, e: *const Engine) 
 #[no_mangle]
 pub unsafe extern "C" fn fh_stream_next_input(s: *mut Stream, in_use: *const u32, n: usize) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         let used: &[u32] =
             if in_use.is_null() || n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(in_use, n) } };
-        unsafe { &mut *s }.next_input(|slot| used.contains(&(slot as u32))).map_or(-1, |slot| slot as i32)
+        s.next_input(|slot| used.contains(&(slot as u32))).map_or(-1, |slot| slot as i32)
     })
 }
 
@@ -198,7 +189,7 @@ pub unsafe extern "C" fn fh_stream_write_rgba(
             set_err("null argument");
             return -1;
         }
-        let (s, gpu) = (unsafe { &*s }, unsafe { &*e }.gpu());
+        let gpu = e.gpu();
         if slot as usize >= s.inputs() {
             set_err(format!("bad input slot {slot} (the stream has {})", s.inputs()));
             return -1;
@@ -237,7 +228,7 @@ pub unsafe extern "C" fn fh_stream_write_mask(s: *const Stream, e: *const Engine
             return -1;
         }
         let bytes = unsafe { std::slice::from_raw_parts(mask, len) };
-        match unsafe { &*s }.write_mask(unsafe { &*e }.gpu(), bytes) {
+        match s.write_mask(e.gpu(), bytes) {
             Ok(()) => 0,
             Err(e) => {
                 set_err(e);
@@ -260,13 +251,13 @@ pub unsafe extern "C" fn fh_stream_classify(
     out: *mut FhClassification,
 ) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
         if out.is_null() {
             set_err("null argument");
             return -1;
         }
-        let (s, gpu) = (unsafe { &mut *s }, unsafe { &*e }.gpu());
+        let gpu = e.gpu();
         if previous as usize >= s.inputs() || slot as usize >= s.inputs() {
             set_err("bad input slot");
             return -1;
@@ -310,13 +301,13 @@ pub unsafe extern "C" fn fh_stream_push(
     out: *mut FhPush,
 ) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
         if out.is_null() {
             set_err("null argument");
             return -1;
         }
-        match unsafe { &mut *s }.push(unsafe { &*e }.gpu(), slot as usize, pts) {
+        match s.push(e.gpu(), slot as usize, pts) {
             Ok(p) => {
                 unsafe {
                     *out = FhPush {
@@ -351,13 +342,13 @@ pub unsafe extern "C" fn fh_stream_push_idle(
     out: *mut FhPush,
 ) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
         if out.is_null() {
             set_err("null argument");
             return -1;
         }
-        match unsafe { &mut *s }.push_idle(unsafe { &*e }.gpu(), slot as usize, pts) {
+        match s.push_idle(e.gpu(), slot as usize, pts) {
             Ok(p) => {
                 unsafe {
                     *out = FhPush {
@@ -384,9 +375,9 @@ pub unsafe extern "C" fn fh_stream_push_idle(
 #[no_mangle]
 pub unsafe extern "C" fn fh_stream_resolve_stats(s: *mut Stream, e: *const Engine) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
-        match unsafe { &mut *s }.resolve_stats(unsafe { &*e }.gpu()) {
+        match s.resolve_stats(e.gpu()) {
             Ok(()) => 0,
             Err(err) => {
                 set_err(err);
@@ -403,7 +394,7 @@ pub unsafe extern "C" fn fh_stream_resolve_stats(s: *mut Stream, e: *const Engin
 pub unsafe extern "C" fn fh_stream_real_replaced(s: *const Stream) -> i32 {
     guard(-1, || {
         live!(s);
-        unsafe { &*s }.real_replaced() as i32
+        s.real_replaced() as i32
     })
 }
 
@@ -414,9 +405,9 @@ pub unsafe extern "C" fn fh_stream_real_replaced(s: *const Stream) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn fh_stream_generate(s: *mut Stream, e: *const Engine, t: f32, out: u32) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
-        match unsafe { &mut *s }.generate(unsafe { &*e }.gpu(), t, out as usize) {
+        match s.generate(e.gpu(), t, out as usize) {
             Ok(Generated::Written) => 1,
             Ok(Generated::SourceIsEnough) => 0,
             Err(err) => {
@@ -445,7 +436,7 @@ pub unsafe extern "C" fn fh_stream_read_rgba(
             set_err("null argument");
             return -1;
         }
-        let (s, gpu) = (unsafe { &*s }, unsafe { &*e }.gpu());
+        let gpu = e.gpu();
         if out as usize >= s.outputs() {
             set_err(format!("bad output slot {out} (the stream has {})", s.outputs()));
             return -1;
@@ -510,9 +501,9 @@ pub unsafe extern "C" fn fh_stream_read_rgba(
 #[no_mangle]
 pub unsafe extern "C" fn fh_stream_warm_up(s: *mut Stream, e: *const Engine) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
-        match unsafe { &mut *s }.warm_up(unsafe { &*e }.gpu()) {
+        match s.warm_up(e.gpu()) {
             Ok(()) => 0,
             Err(err) => {
                 set_err(err);
@@ -528,8 +519,8 @@ pub unsafe extern "C" fn fh_stream_warm_up(s: *mut Stream, e: *const Engine) -> 
 #[no_mangle]
 pub unsafe extern "C" fn fh_stream_reset(s: *mut Stream) -> i32 {
     guard(-1, || {
-        live!(s);
-        unsafe { &mut *s }.reset();
+        live!(mut s);
+        s.reset();
         0
     })
 }
@@ -542,9 +533,9 @@ pub unsafe extern "C" fn fh_stream_reset(s: *mut Stream) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn fh_stream_mouse(s: *mut Stream, e: *const Engine, t: f64, dx: f64, dy: f64) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
-        unsafe { &mut *s }.mouse(unsafe { &*e }.gpu(), t, dx, dy);
+        s.mouse(e.gpu(), t, dx, dy);
         0
     })
 }
@@ -556,8 +547,8 @@ pub unsafe extern "C" fn fh_stream_mouse(s: *mut Stream, e: *const Engine, t: f6
 #[no_mangle]
 pub unsafe extern "C" fn fh_stream_set_mouse_captured(s: *mut Stream, captured: u32) -> i32 {
     guard(-1, || {
-        live!(s);
-        unsafe { &mut *s }.set_mouse_captured(captured != 0);
+        live!(mut s);
+        s.set_mouse_captured(captured != 0);
         0
     })
 }
@@ -578,10 +569,10 @@ pub unsafe extern "C" fn fh_stream_warp(
     now: f64,
 ) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
         let frame = if output != 0 { Shown::Output(slot as usize) } else { Shown::Input(slot as usize) };
-        match unsafe { &mut *s }.warp(unsafe { &*e }.gpu(), frame, out as usize, now) {
+        match s.warp(e.gpu(), frame, out as usize, now) {
             Ok(w) => w as i32,
             Err(err) => {
                 set_err(err);
@@ -602,7 +593,7 @@ pub unsafe extern "C" fn fh_stream_report_json(s: *const Stream, buf: *mut c_cha
             set_err("null argument");
             return -1;
         }
-        match serde_json::to_string(&unsafe { &*s }.report()) {
+        match serde_json::to_string(&s.report()) {
             Ok(j) => unsafe { write_json(&j, buf, cap) },
             Err(err) => {
                 set_err(err);
@@ -625,14 +616,14 @@ pub unsafe extern "C" fn fh_stream_import_d3d11(
     height: u32,
 ) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
         #[cfg(windows)]
         {
             use flyhigh_engine::interop::{d3d11_shared_texture, SharedTexture};
             // SAFETY: the caller vouches for the handle (this function's contract)
-            let tex = unsafe { d3d11_shared_texture(&*e, handle, &SharedTexture::rgba8(width, height)) };
-            match tex.and_then(|t| unsafe { &mut *s }.add_input_texture(t)) {
+            let tex = unsafe { d3d11_shared_texture(e, handle, &SharedTexture::rgba8(width, height)) };
+            match tex.and_then(|t| s.add_input_texture(t)) {
                 Ok(slot) => slot as i32,
                 Err(err) => {
                     set_err(err);

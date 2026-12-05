@@ -9,6 +9,29 @@
 //! - pacer.rs: `fh_pacer_*` (what to present on this tick, what to generate)
 //! - vulkan.rs: `fh_vk_*`, `fh_*_copy_in` / `fh_*_copy_out` (frames from the host's own Vulkan device)
 //! - here: `fh_generator_*`, the CPU convenience over `api::Generator`, and `fh_last_error`
+/// Sets "null argument" and returns -1 for a null handle, else rebinds the name to the reference it stands for.
+macro_rules! live {
+    (mut $p:ident) => {
+        if $p.is_null() {
+            crate::set_err("null argument");
+            return -1;
+        }
+        // SAFETY: a non-null handle is live and used from one thread at a time, the `# Safety` of every export.
+        // Unused where an export is a stub (interop off this platform), checked all the same.
+        #[allow(unused_variables)]
+        let $p = unsafe { &mut *$p };
+    };
+    ($p:ident) => {
+        if $p.is_null() {
+            crate::set_err("null argument");
+            return -1;
+        }
+        // SAFETY: as above.
+        #[allow(unused_variables)]
+        let $p = unsafe { &*$p };
+    };
+}
+
 mod core;
 mod pacer;
 mod stream;

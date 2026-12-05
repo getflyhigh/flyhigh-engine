@@ -25,15 +25,6 @@ pub struct FhVkSemaphore {
     inner: Semaphore,
 }
 
-macro_rules! live {
-    ($p:expr) => {
-        if $p.is_null() {
-            set_err("null argument");
-            return -1;
-        }
-    };
-}
-
 /// 1 when the engine's device takes memory and semaphores from another Vulkan device (then `uuid`, if not null,
 /// receives its 16-byte deviceUUID to match the host's GPU), 0 when it cannot, -1 on error.
 /// # Safety
@@ -44,7 +35,6 @@ pub unsafe extern "C" fn fh_engine_vulkan_interop(e: *const Engine, uuid: *mut u
         live!(e);
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
-            let e = unsafe { &*e };
             if !vi::supported(e) {
                 return 0;
             }
@@ -169,7 +159,7 @@ pub unsafe extern "C" fn fh_vk_signal(e: *const Engine, s: *const FhVkSemaphore,
         live!(s);
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
-            match vi::signal(unsafe { &*e }, unsafe { &(*s).inner }, value) {
+            match vi::signal(e, &s.inner, value) {
                 Ok(()) => 0,
                 Err(err) => {
                     set_err(format!("{err:#}"));
@@ -228,16 +218,13 @@ pub unsafe extern "C" fn fh_stream_copy_in(
         live!(s);
         live!(e);
         live!(b);
-        let s = unsafe { &*s };
         if !check_slot(slot, s.inputs(), "input") {
             return -1;
         }
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
             let tex = s.input_texture(slot as usize);
-            status(vi::copy_in(unsafe { &*e }, unsafe { &(*b).0 }, bytes_per_row, tex, unsafe {
-                semaphore(wait, value)
-            }))
+            status(vi::copy_in(e, &b.0, bytes_per_row, tex, unsafe { semaphore(wait, value) }))
         }
         #[cfg(not(all(any(windows, target_os = "linux"), not(target_arch = "wasm32"))))]
         {
@@ -266,16 +253,13 @@ pub unsafe extern "C" fn fh_stream_copy_out(
         live!(s);
         live!(e);
         live!(b);
-        let s = unsafe { &*s };
         if !check_slot(out, s.outputs(), "output") {
             return -1;
         }
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
             let tex = s.output_texture(out as usize);
-            status(vi::copy_out(unsafe { &*e }, tex, unsafe { &(*b).0 }, bytes_per_row, unsafe {
-                semaphore(signal, value)
-            }))
+            status(vi::copy_out(e, tex, &b.0, bytes_per_row, unsafe { semaphore(signal, value) }))
         }
         #[cfg(not(all(any(windows, target_os = "linux"), not(target_arch = "wasm32"))))]
         {
@@ -303,16 +287,13 @@ pub unsafe extern "C" fn fh_session_copy_in(
         live!(s);
         live!(e);
         live!(b);
-        let s = unsafe { &*s };
         if !check_slot(slot, s.inputs(), "input") {
             return -1;
         }
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
             let tex = s.input_texture(slot as usize);
-            status(vi::copy_in(unsafe { &*e }, unsafe { &(*b).0 }, bytes_per_row, tex, unsafe {
-                semaphore(wait, value)
-            }))
+            status(vi::copy_in(e, &b.0, bytes_per_row, tex, unsafe { semaphore(wait, value) }))
         }
         #[cfg(not(all(any(windows, target_os = "linux"), not(target_arch = "wasm32"))))]
         {
@@ -340,16 +321,13 @@ pub unsafe extern "C" fn fh_session_copy_out(
         live!(s);
         live!(e);
         live!(b);
-        let s = unsafe { &*s };
         if !check_slot(out, s.outputs(), "output") {
             return -1;
         }
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
             let tex = s.output_texture(out as usize);
-            status(vi::copy_out(unsafe { &*e }, tex, unsafe { &(*b).0 }, bytes_per_row, unsafe {
-                semaphore(signal, value)
-            }))
+            status(vi::copy_out(e, tex, &b.0, bytes_per_row, unsafe { semaphore(signal, value) }))
         }
         #[cfg(not(all(any(windows, target_os = "linux"), not(target_arch = "wasm32"))))]
         {

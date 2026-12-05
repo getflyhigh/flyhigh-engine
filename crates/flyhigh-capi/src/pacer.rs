@@ -343,11 +343,8 @@ pub unsafe extern "C" fn fh_pacer_requests(p: *const FhPacer, buf: *mut FhReques
 #[no_mangle]
 pub unsafe extern "C" fn fh_pacer_generated(p: *mut FhPacer, now: f64, request: u64, output: u32) -> i32 {
     guard(-1, || {
-        if p.is_null() {
-            set_err("null argument");
-            return -1;
-        }
-        unsafe { &mut *p }.pacer.generated(now, request, Frame::Output(output));
+        live!(mut p);
+        p.pacer.generated(now, request, Frame::Output(output));
         0
     })
 }
@@ -359,11 +356,8 @@ pub unsafe extern "C" fn fh_pacer_generated(p: *mut FhPacer, now: f64, request: 
 #[no_mangle]
 pub unsafe extern "C" fn fh_pacer_wants_pair(p: *const FhPacer) -> i32 {
     guard(-1, || {
-        if p.is_null() {
-            set_err("null argument");
-            return -1;
-        }
-        unsafe { &*p }.pacer.wants_pair() as i32
+        live!(p);
+        p.pacer.wants_pair() as i32
     })
 }
 
@@ -373,11 +367,8 @@ pub unsafe extern "C" fn fh_pacer_wants_pair(p: *const FhPacer) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn fh_pacer_skipped(p: *mut FhPacer, request: u64) -> i32 {
     guard(-1, || {
-        if p.is_null() {
-            set_err("null argument");
-            return -1;
-        }
-        unsafe { &mut *p }.pacer.skipped(request);
+        live!(mut p);
+        p.pacer.skipped(request);
         0
     })
 }
@@ -389,10 +380,7 @@ pub unsafe extern "C" fn fh_pacer_skipped(p: *mut FhPacer, request: u64) -> i32 
 #[no_mangle]
 pub unsafe extern "C" fn fh_pacer_cost_sample(p: *mut FhPacer, now: f64, stage: u32, ms: f64) -> i32 {
     guard(-1, || {
-        if p.is_null() {
-            set_err("null argument");
-            return -1;
-        }
+        live!(mut p);
         let stage = match stage {
             0 => Stage::Pair,
             1 => Stage::Mid,
@@ -402,7 +390,7 @@ pub unsafe extern "C" fn fh_pacer_cost_sample(p: *mut FhPacer, now: f64, stage: 
                 return -1;
             }
         };
-        unsafe { &mut *p }.pacer.cost_sample(now, stage, ms) as i32
+        p.pacer.cost_sample(now, stage, ms) as i32
     })
 }
 
@@ -411,11 +399,8 @@ pub unsafe extern "C" fn fh_pacer_cost_sample(p: *mut FhPacer, now: f64, stage: 
 #[no_mangle]
 pub unsafe extern "C" fn fh_pacer_host_stall(p: *mut FhPacer, now: f64, ms: f64) -> i32 {
     guard(-1, || {
-        if p.is_null() {
-            set_err("null argument");
-            return -1;
-        }
-        unsafe { &mut *p }.pacer.host_stall(now, ms);
+        live!(mut p);
+        p.pacer.host_stall(now, ms);
         0
     })
 }
@@ -425,11 +410,8 @@ pub unsafe extern "C" fn fh_pacer_host_stall(p: *mut FhPacer, now: f64, ms: f64)
 #[no_mangle]
 pub unsafe extern "C" fn fh_pacer_mode_change(p: *mut FhPacer, now: f64) -> i32 {
     guard(-1, || {
-        if p.is_null() {
-            set_err("null argument");
-            return -1;
-        }
-        unsafe { &mut *p }.pacer.mode_change(now);
+        live!(mut p);
+        p.pacer.mode_change(now);
         0
     })
 }
@@ -439,11 +421,8 @@ pub unsafe extern "C" fn fh_pacer_mode_change(p: *mut FhPacer, now: f64) -> i32 
 #[no_mangle]
 pub unsafe extern "C" fn fh_pacer_reset(p: *mut FhPacer, now: f64) -> i32 {
     guard(-1, || {
-        if p.is_null() {
-            set_err("null argument");
-            return -1;
-        }
-        unsafe { &mut *p }.pacer.reset(now);
+        live!(mut p);
+        p.pacer.reset(now);
         0
     })
 }
@@ -454,16 +433,13 @@ pub unsafe extern "C" fn fh_pacer_reset(p: *mut FhPacer, now: f64) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn fh_pacer_record(p: *mut FhPacer, host: *const c_char) -> i32 {
     guard(-1, || {
-        if p.is_null() {
-            set_err("null argument");
-            return -1;
-        }
+        live!(mut p);
         let host = if host.is_null() {
             String::new()
         } else {
             unsafe { std::ffi::CStr::from_ptr(host) }.to_string_lossy().to_string()
         };
-        unsafe { &mut *p }.pacer.record(&host);
+        p.pacer.record(&host);
         0
     })
 }

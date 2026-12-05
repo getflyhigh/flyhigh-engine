@@ -379,23 +379,14 @@ pub unsafe extern "C" fn fh_session_destroy(s: *mut Session) {
     })
 }
 
-macro_rules! live {
-    ($p:expr) => {
-        if $p.is_null() {
-            set_err("null argument");
-            return -1;
-        }
-    };
-}
-
 /// Adds an input slot; returns its index or -1.
 /// # Safety
 /// `s` is a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn fh_session_add_input(s: *mut Session) -> i32 {
     guard(-1, || {
-        live!(s);
-        unsafe { &mut *s }.add_input() as i32
+        live!(mut s);
+        s.add_input() as i32
     })
 }
 
@@ -405,8 +396,8 @@ pub unsafe extern "C" fn fh_session_add_input(s: *mut Session) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn fh_session_add_output(s: *mut Session) -> i32 {
     guard(-1, || {
-        live!(s);
-        unsafe { &mut *s }.add_output() as i32
+        live!(mut s);
+        s.add_output() as i32
     })
 }
 
@@ -422,7 +413,7 @@ pub unsafe extern "C" fn fh_session_write_rgba(s: *const Session, slot: u32, rgb
             return -1;
         }
         let frame = unsafe { std::slice::from_raw_parts(rgba, len) };
-        match unsafe { &*s }.write_rgba(slot as usize, frame) {
+        match s.write_rgba(slot as usize, frame) {
             Ok(()) => 0,
             Err(e) => {
                 set_err(e);
@@ -444,7 +435,7 @@ pub unsafe extern "C" fn fh_session_write_mask(s: *const Session, mask: *const u
             set_err("null argument");
             return -1;
         }
-        match unsafe { &*s }.write_mask(unsafe { std::slice::from_raw_parts(mask, len) }) {
+        match s.write_mask(unsafe { std::slice::from_raw_parts(mask, len) }) {
             Ok(()) => 0,
             Err(e) => {
                 set_err(e);
@@ -465,7 +456,6 @@ pub unsafe extern "C" fn fh_session_read_rgba(s: *const Session, slot: u32, buf:
             set_err("null argument");
             return -1;
         }
-        let s = unsafe { &*s };
         let v = match s.read_rgba(slot as usize).and_then(|rb| rb.block(s.gpu())) {
             Ok(v) => v,
             Err(e) => {
@@ -491,7 +481,7 @@ pub unsafe extern "C" fn fh_session_read_rgba(s: *const Session, slot: u32, buf:
 pub unsafe extern "C" fn fh_session_pair(s: *const Session, a: u32, b: u32) -> i32 {
     guard(-1, || {
         live!(s);
-        match unsafe { &*s }.pair(a as usize, b as usize) {
+        match s.pair(a as usize, b as usize) {
             Ok(()) => 0,
             Err(e) => {
                 set_err(e);
@@ -508,7 +498,7 @@ pub unsafe extern "C" fn fh_session_pair(s: *const Session, a: u32, b: u32) -> i
 pub unsafe extern "C" fn fh_session_mid(s: *const Session, t: f32, out: u32) -> i32 {
     guard(-1, || {
         live!(s);
-        match unsafe { &*s }.mid(t, out as usize) {
+        match s.mid(t, out as usize) {
             Ok(()) => 0,
             Err(e) => {
                 set_err(e);
@@ -525,7 +515,7 @@ pub unsafe extern "C" fn fh_session_mid(s: *const Session, t: f32, out: u32) -> 
 pub unsafe extern "C" fn fh_session_generate(s: *const Session, a: u32, b: u32, t: f32, out: u32) -> i32 {
     guard(-1, || {
         live!(s);
-        match unsafe { &*s }.generate(a as usize, b as usize, t, out as usize) {
+        match s.generate(a as usize, b as usize, t, out as usize) {
             Ok(()) => 0,
             Err(e) => {
                 set_err(e);
@@ -546,7 +536,7 @@ pub unsafe extern "C" fn fh_session_pair_timed(s: *const Session, a: u32, b: u32
             set_err("null argument");
             return -1;
         }
-        match unsafe { &*s }.pair_timed(a as usize, b as usize) {
+        match s.pair_timed(a as usize, b as usize) {
             Ok(Some(v)) => {
                 unsafe { *ms = v };
                 1
@@ -571,7 +561,7 @@ pub unsafe extern "C" fn fh_session_mid_timed(s: *const Session, t: f32, out: u3
             set_err("null argument");
             return -1;
         }
-        match unsafe { &*s }.mid_timed(t, out as usize) {
+        match s.mid_timed(t, out as usize) {
             Ok(Some(v)) => {
                 unsafe { *ms = v };
                 1
@@ -591,8 +581,8 @@ pub unsafe extern "C" fn fh_session_mid_timed(s: *const Session, t: f32, out: u3
 #[no_mangle]
 pub unsafe extern "C" fn fh_session_warm_up(s: *mut Session) -> i32 {
     guard(-1, || {
-        live!(s);
-        match unsafe { &mut *s }.warm_up() {
+        live!(mut s);
+        match s.warm_up() {
             Ok(()) => 0,
             Err(e) => {
                 set_err(e);
@@ -613,7 +603,7 @@ pub unsafe extern "C" fn fh_session_report_json(s: *const Session, buf: *mut c_c
             set_err("null argument");
             return -1;
         }
-        match serde_json::to_string(&unsafe { &*s }.report()) {
+        match serde_json::to_string(&s.report()) {
             Ok(j) => unsafe { write_json(&j, buf, cap) },
             Err(err) => {
                 set_err(err);
@@ -637,14 +627,14 @@ pub unsafe extern "C" fn fh_session_import_d3d11(
     height: u32,
 ) -> i32 {
     guard(-1, || {
-        live!(s);
+        live!(mut s);
         live!(e);
         #[cfg(windows)]
         {
             use flyhigh_engine::interop::{d3d11_shared_texture, SharedTexture};
             // SAFETY: the caller vouches for the handle (this function's contract)
-            let tex = unsafe { d3d11_shared_texture(&*e, handle, &SharedTexture::rgba8(width, height)) };
-            match tex.and_then(|t| unsafe { &mut *s }.add_input_texture(t)) {
+            let tex = unsafe { d3d11_shared_texture(e, handle, &SharedTexture::rgba8(width, height)) };
+            match tex.and_then(|t| s.add_input_texture(t)) {
                 Ok(slot) => slot as i32,
                 Err(err) => {
                     set_err(err);
