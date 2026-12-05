@@ -433,7 +433,7 @@ struct Prev {
     span_ms: f64,
 }
 
-/// The source interval being planned: `prev` began it, `cur` ends it, `span_ms` long on the schedule clock.
+/// `span_ms` is on the schedule clock.
 struct SourceInterval {
     prev: Prev,
     cur: Prev,
@@ -443,8 +443,7 @@ struct SourceInterval {
     wall_pair: f64,
 }
 
-/// Whether the interval before (prev2, prev) gets in-betweens: a held interval next to a moving one does too, so
-/// re-timing spreads the change over the held frames.
+/// A held interval next to a moving one gets in-betweens too: re-timing spreads the change over the held frames.
 fn interpolates_back(p2: Prev, prev: Prev, cur: Prev) -> bool {
     prev.interpolate || (prev.held && (cur.interpolate || p2.interpolate))
 }
@@ -1334,7 +1333,6 @@ impl Pacer {
         flush
     }
 
-    /// Moves the presentation delay towards its target, by at most `rise` up and `fall` down per source frame.
     fn update_delay(&mut self, exact: bool, wall_pair: f64) {
         let burst_pad = ((self.late_avg - 4.0) * 2.0).max((self.late_tail_ms - 8.0) * 2.0).clamp(0.0, 60.0);
         let lookahead = if self.opts.lookahead { wall_pair.min(120.0) } else { 0.0 };
@@ -1394,13 +1392,11 @@ impl Pacer {
         }
     }
 
-    /// The pair video mode generates, one interval back (prev2, prev), starts here: by the pair's own span (the clock
-    /// step when its second frame came), not the current step.
+    /// By the pair's own span (the clock step when its second frame came), not the current step.
     fn lookahead_start(&self, iv: &SourceInterval) -> f64 {
         iv.sched_t - iv.span_ms - iv.prev.span_ms + self.delay_ms
     }
 
-    /// The exact grid: the interval's slots on the output grid, the source frames anchored and the in-betweens asked.
     fn plan_exact_interval(&mut self, plan: Option<OutputPlan>, iv: &SourceInterval) {
         let Some(plan) = plan else {
             self.factor = 1;
@@ -1458,7 +1454,6 @@ impl Pacer {
         self.job = Some(Job { requests, next: 0 });
     }
 
-    /// Auto and a fixed factor: n - 1 in-betweens at k / n of the interval, or of the one before in video mode.
     fn plan_factor_interval(&mut self, now: f64, iv: &SourceInterval) {
         let (prev, cur) = (iv.prev, iv.cur);
         let (mid, pair, present) = (self.mid_cost(), self.pair_cost(), self.present_cost.value());
