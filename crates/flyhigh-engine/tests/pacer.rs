@@ -1180,7 +1180,6 @@ fn low_latency_shows_the_first_frames_of_a_motion_after_a_rest_without_a_backlog
     };
     let (rest_mean, moving_mean) = (mean(&after_rest), mean(&moving));
     let rest_p95 = p95(&mut after_rest);
-    // 25.1, 38.8 and 15.8 ms through 0.8.1
     assert!(rest_mean < 18.0 && rest_p95 < 26.0, "after a rest: mean {rest_mean:.1}, p95 {rest_p95:.1}");
     assert!(moving_mean < 13.5, "moving: mean {moving_mean:.1}");
     let r = run(&trace, &opts);

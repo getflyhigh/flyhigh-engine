@@ -328,7 +328,7 @@ impl SourceEstimator {
             }
             None => now,
         };
-        self.sched_step_ms = self.sched_t.map(|s| t - s).filter(|d| *d > 0.5 && *d < 3.0 * self.wall_ms);
+        self.sched_step_ms = self.sched_t.and_then(|s| self.plausible_step(t - s));
         self.sched_t = Some(t);
         self.arrival_late_ms = (self.arrival_late_ms * 0.99).max((now - t).clamp(0.0, 80.0));
         t
@@ -338,9 +338,13 @@ impl SourceEstimator {
     /// came for smoothing's sake.
     pub fn clock_not_after(&mut self, now: f64) {
         if let Some(ahead) = self.sched_t.map(|t| t - now).filter(|d| *d > 0.0) {
-            self.sched_step_ms = self.sched_step_ms.map(|d| d - ahead).filter(|d| *d > 0.5 && *d < 3.0 * self.wall_ms);
+            self.sched_step_ms = self.sched_step_ms.and_then(|d| self.plausible_step(d - ahead));
             self.sched_t = Some(now);
         }
+    }
+
+    fn plausible_step(&self, step_ms: f64) -> Option<f64> {
+        (step_ms > 0.5 && step_ms < 3.0 * self.wall_ms).then_some(step_ms)
     }
 
     pub fn sched_step_ms(&self) -> Option<f64> {
