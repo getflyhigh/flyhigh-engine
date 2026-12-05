@@ -11,7 +11,6 @@ pub fn names(op: &Value, key: &str) -> Vec<String> {
 const FILM_WEIGHTS: [&str; 4] = ["film.film.0.weight", "film.film.0.bias", "film.film.2.weight", "film.film.2.bias"];
 const UPSAMPLE_WEIGHTS: [&str; 2] = ["up.w.weight", "up.w.bias"];
 
-/// What the builder reads of an op: the fewest operands, weights and the attributes it unwraps.
 struct OpShape {
     ins: usize,
     outs: usize,

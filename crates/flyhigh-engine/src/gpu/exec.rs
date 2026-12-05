@@ -1,5 +1,3 @@
-//! Recording a plan into a command encoder and submitting it.
-
 use crate::{Gpu, Step};
 
 impl Gpu {

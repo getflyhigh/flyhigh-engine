@@ -16,7 +16,7 @@ impl Gpu {
     pub fn wait(&self) {
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok();
     }
-    /// Waits for the queue and reports a failed poll (a lost device) here rather than as a later map error.
+    /// A lost device is reported here, not as a later map error.
     pub fn wait_idle(&self) -> Result<()> {
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).context("device poll")?;
         Ok(())

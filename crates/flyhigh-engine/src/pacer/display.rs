@@ -27,7 +27,6 @@ pub struct DisplayMeasure {
 }
 
 impl DisplayMeasure {
-    /// The host presents 3 % or more below the panel's rate: it, not the panel, caps the output.
     pub fn host_capped(&self) -> bool {
         self.capacity_hz < self.display_hz * 0.97
     }
