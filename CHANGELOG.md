@@ -5,6 +5,15 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- `interop::d3d11_shared_texture`, `vulkan_interop::import_buffer` and `vulkan_interop::import_semaphore` are `unsafe`:
+  they take a raw handle the engine cannot check, and a wrong one reached the driver from safe code. Each documents
+  what the caller vouches for under `# Safety`. The C functions are unchanged.
+- An unknown value over C is refused with a message instead of replaced by a nearby one: `FhEngineOptions.precision`
+  above 2 (was automatic), and in `FhOptions` a `mode` above 1 (was realtime), a `repair` above 2 (was 2) and a
+  `render_sampling` above 2 (was the model's sampler).
+
 ### Fixed
 
 - With `low_latency`, the first frames of a motion after a rest are no longer held back. A frame that reaches the host
@@ -16,6 +25,14 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   second of a drag waits 14.5 ms on average for its tick (p95 20.2) where it waited 25.1 (p95 38.8), the others 11.5
   where they waited 15.8, with 1363 in-betweens where there were 1413 and no drops. The 0.7.0 drag recording goes
   from 9.8 to 5.8 ms; the game case (60 fps on 240 Hz with the work charged) from 18.2 to 18.1 ms, with no drops.
+- A model whose graph the builder cannot run is refused when it loads, with the op and what it lacks: an op this
+  engine does not have, too few inputs, outputs or weights, a missing or non-numeric attribute, a flat conv weight.
+  The builder skipped an unknown op with a line on stderr and panicked on the others.
+- The blocking read paths (`Generator`, `Session::read_rgba`, the pair statistics, `Readback::block`) return a failed
+  device poll, a lost device, as an error instead of going on to wait for the mapping.
+- The C API's thread contract said "single-threaded use per handle", but an engine, its models and the sessions,
+  streams and generators made from them share reference counts and cells. It now says to use that group from one
+  thread at a time; a pacer shares nothing.
 
 ## [0.8.2] - 2026-12-04
 
