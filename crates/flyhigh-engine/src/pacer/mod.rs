@@ -247,14 +247,16 @@ impl PacerOptions {
     pub fn validate(&self) -> Result<(), OptionsError> {
         let err = |field, reason: String| Err(OptionsError { field, reason });
         match self.mode {
-            RateMode::Factor(f) if !(1..=8).contains(&f) => return err("mode", format!("factor {f} is not 1..=8")),
+            RateMode::Factor(f) if !(1..=rate::MAX_FACTOR).contains(&f) => {
+                return err("mode", format!("factor {f} is not 1..={}", rate::MAX_FACTOR))
+            }
             RateMode::Target(fps) if rate::target_fps(fps).is_none() => {
                 return err("mode", format!("target {fps} is not a positive rate"))
             }
             _ => {}
         }
-        if !(1..=8).contains(&self.max_factor) {
-            return err("max_factor", format!("{} is not 1..=8", self.max_factor));
+        if !(1..=rate::MAX_FACTOR).contains(&self.max_factor) {
+            return err("max_factor", format!("{} is not 1..={}", self.max_factor, rate::MAX_FACTOR));
         }
         if let Some(l) = self.fps_limit {
             if rate::target_fps(l).is_none() {
@@ -340,8 +342,6 @@ const AUTO_GRID_MIN_RATIO: f64 = 1.15;
 const AUTO_HOLD_MS: f64 = 1000.0;
 /// Long enough to describe the scene, not one camera move, so a run of moves keeps one factor.
 const MOTION_CEILING_MS: f64 = 3000.0;
-/// The motion levels of the ceiling (mean cell difference): above them Auto's factor is capped at 4, 3 and 2.
-const MOTION_LEVELS: [f64; 3] = [16.0, 28.0, 45.0];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counters {
@@ -753,10 +753,14 @@ impl Pacer {
         });
     }
 
-    fn reset_output_cadence(&mut self, clear_queue: bool) {
+    fn reset_grid(&mut self) {
         self.grid_next_at = 0.0;
         self.grid_phase_ms = 0.0;
         self.grid_end_anchor = None;
+    }
+
+    fn reset_output_cadence(&mut self, clear_queue: bool) {
+        self.reset_grid();
         self.rate.reset();
         self.last_plan = None;
         self.job = None;
@@ -1031,9 +1035,7 @@ impl Pacer {
             // queued frames drain on the old grid; the just-arrived frame gets an arrival-time slot
             self.counters.rate_plan_resets += 1;
             self.bridge = true;
-            self.grid_next_at = 0.0;
-            self.grid_phase_ms = 0.0;
-            self.grid_end_anchor = None;
+            self.reset_grid();
             self.job = None;
         }
         self.last_plan = Some(plan.clone());
@@ -1070,7 +1072,7 @@ impl Pacer {
     fn auto_grid_hz(&self) -> Option<f64> {
         let source_hz = self.source.source_hz()?;
         let d = self.display.measure();
-        if !d.measured || d.capacity_hz < d.display_hz * 0.97 {
+        if !d.measured || d.host_capped() {
             return None;
         }
         if self.source.regular() && rate::display_multiple(source_hz, d.display_hz).is_some() {
@@ -1080,11 +1082,11 @@ impl Pacer {
         let by_gpu = 1.0 + ((0.85 * interval - self.pair_cost()) / self.mid_cost().max(0.01)).max(0.0);
         let by_motion = if !self.opts.motion_adaptive {
             f64::INFINITY
-        } else if self.motion_ceiling > MOTION_LEVELS[2] {
+        } else if self.motion_ceiling > rate::MOTION_LEVELS[2] {
             2.5
-        } else if self.motion_ceiling > MOTION_LEVELS[1] {
+        } else if self.motion_ceiling > rate::MOTION_LEVELS[1] {
             3.75
-        } else if self.motion_ceiling > MOTION_LEVELS[0] {
+        } else if self.motion_ceiling > rate::MOTION_LEVELS[0] {
             5.0
         } else {
             f64::INFINITY
@@ -1180,9 +1182,7 @@ impl Pacer {
         self.job = None;
         self.prev = None;
         self.prev2 = None;
-        self.grid_next_at = 0.0;
-        self.grid_phase_ms = 0.0;
-        self.grid_end_anchor = None;
+        self.reset_grid();
     }
 
     /// A source frame arrived, its interval kind known. Returns the requests that must be generated before the pair

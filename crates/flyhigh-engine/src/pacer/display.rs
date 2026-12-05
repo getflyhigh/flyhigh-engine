@@ -26,6 +26,13 @@ pub struct DisplayMeasure {
     pub capacity_hz: f64,
 }
 
+impl DisplayMeasure {
+    /// The host presents 3 % or more below the panel's rate: it, not the panel, caps the output.
+    pub fn host_capped(&self) -> bool {
+        self.capacity_hz < self.display_hz * 0.97
+    }
+}
+
 pub(crate) fn nearest_rate(rates: &[f64], v: f64) -> f64 {
     let mut nearest = rates[0];
     for &r in rates {

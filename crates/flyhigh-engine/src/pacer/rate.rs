@@ -188,7 +188,7 @@ pub fn resolve_output_rate(i: &RateInputs) -> OutputPlan {
     let headroom_display = d.capacity_hz * i.headroom;
     let targets_ceiling = requested >= d.capacity_hz;
     let fill_panel = i.fill_display && !i.strict_ceiling;
-    let host_capped = d.capacity_hz < d.display_hz * 0.97;
+    let host_capped = d.host_capped();
     let use_headroom = targets_ceiling
         && !fill_panel
         && (i.strict_ceiling || (host_capped && headroom_display + tolerance >= minimum));
@@ -270,6 +270,8 @@ pub fn active_interval_cost(factor: u32, mid_ms: f64, present_ms: f64, pair_ms: 
 
 /// The largest factor: seven in-betweens per source frame, 30 fps on a 240 Hz display.
 pub const MAX_FACTOR: u32 = 8;
+/// The motion levels of the ceiling (mean cell difference): above them Auto's factor is capped at 4, 3 and 2.
+pub(crate) const MOTION_LEVELS: [f64; 3] = [16.0, 28.0, 45.0];
 
 pub struct AutoInputs {
     pub max_factor: u32,
@@ -341,13 +343,14 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
         let by_queue = (i.queue_capacity_hz / i.source_hz.max(1.0)).floor().max(1.0) as u32;
         factor = factor.min(by_queue).max(1);
     }
+    let [above_4, above_3, above_2] = MOTION_LEVELS;
     let motion_ceiling = if !i.motion_adaptive {
         MAX_FACTOR
-    } else if i.motion_avg > 45.0 {
+    } else if i.motion_avg > above_2 {
         2
-    } else if i.motion_avg > 28.0 {
+    } else if i.motion_avg > above_3 {
         3
-    } else if i.motion_avg > 16.0 {
+    } else if i.motion_avg > above_4 {
         4
     } else {
         MAX_FACTOR
