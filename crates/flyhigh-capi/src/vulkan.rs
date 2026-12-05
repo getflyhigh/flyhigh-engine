@@ -71,7 +71,7 @@ pub extern "C" fn fh_vk_row_pitch(width: u32) -> u32 {
 /// Imports `size` bytes of exported memory as a buffer (a dedicated allocation for a buffer with TRANSFER_SRC |
 /// TRANSFER_DST usage on the host). NULL on error. A file descriptor belongs to the engine once this succeeds.
 /// # Safety
-/// `e` is a live handle; `m` points to a valid `FhVkMemory`.
+/// `e` is a live handle; `m` points to a valid `FhVkMemory` describing memory exported from a device on the same GPU.
 #[no_mangle]
 pub unsafe extern "C" fn fh_vk_buffer_import(e: *const Engine, m: *const FhVkMemory, size: u64) -> *mut FhVkBuffer {
     guard(std::ptr::null_mut(), || {
@@ -87,7 +87,8 @@ pub unsafe extern "C" fn fh_vk_buffer_import(e: *const Engine, m: *const FhVkMem
                 allocation_size: m.allocation_size,
                 memory_type_index: m.memory_type_index,
             };
-            match vi::import_buffer(unsafe { &*e }, &memory, size) {
+            // SAFETY: the caller vouches for the memory (this function's contract)
+            match unsafe { vi::import_buffer(&*e, &memory, size) } {
                 Ok(b) => Box::into_raw(Box::new(FhVkBuffer(b))),
                 Err(err) => {
                     set_err(format!("{err:#}"));
@@ -117,7 +118,7 @@ pub unsafe extern "C" fn fh_vk_buffer_destroy(b: *mut FhVkBuffer) {
 
 /// Imports an exported semaphore; `timeline` 1 for a timeline semaphore, 0 for a binary one. NULL on error.
 /// # Safety
-/// `e` is a live handle.
+/// `e` is a live handle; `handle` is a semaphore exported from a device on the same GPU, of the kind `timeline` says.
 #[no_mangle]
 pub unsafe extern "C" fn fh_vk_semaphore_import(e: *const Engine, handle: isize, timeline: u32) -> *mut FhVkSemaphore {
     guard(std::ptr::null_mut(), || {
@@ -127,7 +128,8 @@ pub unsafe extern "C" fn fh_vk_semaphore_import(e: *const Engine, handle: isize,
         }
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
-            match vi::import_semaphore(unsafe { &*e }, handle, timeline != 0) {
+            // SAFETY: the caller vouches for the handle (this function's contract)
+            match unsafe { vi::import_semaphore(&*e, handle, timeline != 0) } {
                 Ok(inner) => Box::into_raw(Box::new(FhVkSemaphore { inner })),
                 Err(err) => {
                     set_err(format!("{err:#}"));

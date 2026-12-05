@@ -51,6 +51,7 @@ let rgba = s.read_rgba(out)?.block(engine.gpu())?;            // or present s.ou
   the Vulkan device without a copy for exactly that. A host on its own Vulkan device (Windows, Linux) hands frames over
   through `vulkan_interop`: exported buffers (`import_buffer`) and timeline semaphores (`import_semaphore`), with
   `copy_in` into an input slot after a wait and `copy_out` from an output slot before a signal ([C API](api-c.md#vulkan-interop)).
+  The three imports are `unsafe`: the engine cannot check that a raw handle names what the host says it does.
 
 ## Stream
 

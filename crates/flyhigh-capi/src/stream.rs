@@ -630,7 +630,8 @@ pub unsafe extern "C" fn fh_stream_import_d3d11(
         #[cfg(windows)]
         {
             use flyhigh_engine::interop::{d3d11_shared_texture, SharedTexture};
-            let tex = d3d11_shared_texture(unsafe { &*e }, handle, &SharedTexture::rgba8(width, height));
+            // SAFETY: the caller vouches for the handle (this function's contract)
+            let tex = unsafe { d3d11_shared_texture(&*e, handle, &SharedTexture::rgba8(width, height)) };
             match tex.and_then(|t| unsafe { &mut *s }.add_input_texture(t)) {
                 Ok(slot) => slot as i32,
                 Err(err) => {

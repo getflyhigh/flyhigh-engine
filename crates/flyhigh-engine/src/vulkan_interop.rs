@@ -75,17 +75,13 @@ pub(crate) fn open_device(
     Some(unsafe { adapter.create_device_from_hal(open, desc) }.map_err(|e| anyhow::anyhow!("no wgpu device: {e:?}")))
 }
 
-fn has_extensions(engine: &Engine) -> bool {
+/// Whether this engine's device can take buffers and semaphores from another Vulkan device.
+pub fn supported(engine: &Engine) -> bool {
     let device = &engine.gpu().device;
     match unsafe { device.as_hal::<Vulkan>() } {
         Some(hal) => EXTENSIONS.iter().all(|e| hal.enabled_device_extensions().contains(e)),
         None => false,
     }
-}
-
-/// Whether this engine's device can take buffers and semaphores from another Vulkan device.
-pub fn supported(engine: &Engine) -> bool {
-    has_extensions(engine)
 }
 
 /// The engine's `VkPhysicalDeviceIDProperties::deviceUUID`: memory and semaphores are shared only between devices on
@@ -111,7 +107,11 @@ pub struct ExternalMemory {
 }
 
 /// Imports `size` bytes of another device's memory as a buffer the engine copies frames to and from.
-pub fn import_buffer(engine: &Engine, memory: &ExternalMemory, size: u64) -> Result<wgpu::Buffer> {
+///
+/// # Safety
+/// `memory` is an allocation the host exported from a device on the same GPU (`device_uuid`), with the size and memory
+/// type it was allocated with; a file descriptor is open and passes to the engine when the import succeeds.
+pub unsafe fn import_buffer(engine: &Engine, memory: &ExternalMemory, size: u64) -> Result<wgpu::Buffer> {
     ensure!(memory.handle != 0 && memory.handle != -1, "memory handle is not valid");
     ensure!(size > 0, "buffer size is 0");
     ensure!(supported(engine), "this device cannot import Vulkan memory");
@@ -153,6 +153,8 @@ pub fn import_buffer(engine: &Engine, memory: &ExternalMemory, size: u64) -> Res
     })
 }
 
+/// # Safety
+/// `buffer` was created on `raw` and is not bound yet; `memory` is as [`import_buffer`] requires.
 unsafe fn import_memory(raw: &ash::Device, buffer: vk::Buffer, memory: &ExternalMemory) -> Result<vk::DeviceMemory> {
     let req = unsafe { raw.get_buffer_memory_requirements(buffer) };
     ensure!(
@@ -213,7 +215,11 @@ impl Drop for Semaphore {
 }
 
 /// Imports the semaphore behind `handle`; `timeline` says which kind the host created.
-pub fn import_semaphore(engine: &Engine, handle: isize, timeline: bool) -> Result<Semaphore> {
+///
+/// # Safety
+/// `handle` is a semaphore the host exported from a device on the same GPU, binary or timeline as `timeline` says; a
+/// file descriptor passes to the engine when the import succeeds.
+pub unsafe fn import_semaphore(engine: &Engine, handle: isize, timeline: bool) -> Result<Semaphore> {
     ensure!(handle != 0 && handle != -1, "semaphore handle is not valid");
     ensure!(supported(engine), "this device cannot import Vulkan semaphores");
     let device = &engine.gpu().device;

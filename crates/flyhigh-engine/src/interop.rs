@@ -34,7 +34,11 @@ pub fn d3d11_import_supported(engine: &Engine) -> bool {
 /// Imports the D3D11 texture behind `handle` (an NT shared handle, as `isize`) as a texture the engine samples and
 /// copies from (`TEXTURE_BINDING | COPY_SRC`). The texture stays valid while the handle's resource lives; add it to a
 /// session or a stream with `add_input_texture`.
-pub fn d3d11_shared_texture(engine: &Engine, handle: isize, desc: &SharedTexture) -> Result<wgpu::Texture> {
+///
+/// # Safety
+/// `handle` is an NT handle to a shared D3D11 texture on the engine's GPU, `desc` matches it, and the texture outlives
+/// the returned one.
+pub unsafe fn d3d11_shared_texture(engine: &Engine, handle: isize, desc: &SharedTexture) -> Result<wgpu::Texture> {
     anyhow::ensure!(
         matches!(desc.format, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm),
         "shared texture format {:?}: rgba8unorm or bgra8unorm",

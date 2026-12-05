@@ -132,8 +132,9 @@ fn a_d3d11_texture_feeds_the_engine_without_a_copy() {
     let (_keep_a, ha) = d3d.shared(&frame(0.0));
     let (_keep_b, hb) = d3d.shared(&frame(8.0));
     let desc = SharedTexture::rgba8(W, H);
-    let ta = d3d11_shared_texture(&engine, ha, &desc).expect("import a");
-    let tb = d3d11_shared_texture(&engine, hb, &desc).expect("import b");
+    // SAFETY: both handles are live shared rgba8 textures of this size, kept alive by `_keep_a` and `_keep_b`
+    let (ta, tb) = unsafe { (d3d11_shared_texture(&engine, ha, &desc), d3d11_shared_texture(&engine, hb, &desc)) };
+    let (ta, tb) = (ta.expect("import a"), tb.expect("import b"));
     assert_eq!((ta.width(), ta.height(), ta.format()), (W, H, wgpu::TextureFormat::Rgba8Unorm));
 
     let model =

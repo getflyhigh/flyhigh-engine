@@ -317,9 +317,13 @@ fn frames_from_another_vulkan_device_come_back_generated() {
 
     let imported: Vec<wgpu::Buffer> = shared
         .iter()
-        .map(|b| vulkan_interop::import_buffer(&engine, &host.export_memory(b), size).expect("import buffer"))
+        // SAFETY: the test's own host device exported this memory on the same GPU
+        .map(|b| {
+            unsafe { vulkan_interop::import_buffer(&engine, &host.export_memory(b), size) }.expect("import buffer")
+        })
         .collect();
-    let sem = vulkan_interop::import_semaphore(&engine, semaphore_handle, true).expect("import semaphore");
+    // SAFETY: a timeline semaphore the host device just exported
+    let sem = unsafe { vulkan_interop::import_semaphore(&engine, semaphore_handle, true) }.expect("import semaphore");
     assert!(sem.is_timeline());
 
     let model =
