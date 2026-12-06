@@ -21,7 +21,7 @@ impl Gpu {
         while i < plan.len() {
             match &plan[i] {
                 Step::Copy { src, so, dst, dof, size } => {
-                    enc.copy_buffer_to_buffer(src, *so, dst, *dof, *size);
+                    enc.copy_buffer_to_buffer(src.raw(), src.offset() + *so, dst.raw(), dst.offset() + *dof, *size);
                     i += 1;
                 }
                 Step::Compute { .. } => {

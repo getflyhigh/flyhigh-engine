@@ -16,8 +16,8 @@ impl Gpu {
             layout: &self.pipeline("tex_in").get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-                wgpu::BindGroupEntry { binding: 1, resource: dst.buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: pb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: dst.buf.binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: pb.binding() },
             ],
         });
         Step::Compute {
@@ -44,9 +44,9 @@ impl Gpu {
             label: None,
             layout: &self.pipeline(pipe).get_bind_group_layout(0),
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: src.buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 0, resource: src.buf.binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
-                wgpu::BindGroupEntry { binding: 2, resource: pb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: pb.binding() },
             ],
         });
         Step::Compute {

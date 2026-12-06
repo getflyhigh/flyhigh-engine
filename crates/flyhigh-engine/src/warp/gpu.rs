@@ -399,8 +399,8 @@ impl CameraWarp {
                     let r = [
                         tex(src.1),
                         wgpu::BindingResource::Sampler(&self.sampler),
-                        l.cells[cur].as_entire_binding(),
-                        l.p_cells.as_entire_binding(),
+                        l.cells[cur].binding(),
+                        l.p_cells.binding(),
                     ];
                     bind(gpu, &p_cells, "fh_warp_cells", &r)
                 });
@@ -414,7 +414,7 @@ impl CameraWarp {
                 busy.set(true);
                 self.measure(gpu, &mut enc, (pk, &pv), src);
                 let last = &self.levels[self.levels.len() - 1].best;
-                enc.copy_buffer_to_buffer(last, 0, &stage, 0, 16);
+                enc.copy_buffer_to_buffer(last.raw(), last.offset(), stage.raw(), stage.offset(), 16);
                 Some((stage, busy))
             }
             _ => None,
@@ -450,15 +450,15 @@ impl CameraWarp {
             let (a, b) = (&l.cells[cur ^ 1], &l.cells[cur]);
             let search = l.bg_search[cur].get_or_insert_with(|| {
                 if i == 0 {
-                    let r = [a, b, &self.sad, &l.p_search].map(|x| x.as_entire_binding());
+                    let r = [a, b, &self.sad, &l.p_search].map(|x| x.binding());
                     bind(gpu, &p_shift, "fh_warp_shift", &r)
                 } else {
-                    let r = [a, b, &self.sad, &l.p_search, prior, &self.mask].map(|x| x.as_entire_binding());
+                    let r = [a, b, &self.sad, &l.p_search, prior, &self.mask].map(|x| x.binding());
                     bind(gpu, &p_refine, "fh_warp_refine", &r)
                 }
             });
             let best = l.bg_best.get_or_insert_with(|| {
-                let r = [&self.sad, &l.best, &l.p_best, prior].map(|x| x.as_entire_binding());
+                let r = [&self.sad, &l.best, &l.p_best, prior].map(|x| x.binding());
                 bind(gpu, &p_best, "fh_warp_best", &r)
             });
             let (ncx, ncy) = lv.candidates();
@@ -475,14 +475,14 @@ impl CameraWarp {
                 tex(prev.1),
                 tex(src.1),
                 wgpu::BindingResource::Sampler(&self.sampler),
-                self.mask.as_entire_binding(),
-                self.p_lock.as_entire_binding(),
-                result.as_entire_binding(),
+                self.mask.binding(),
+                self.p_lock.binding(),
+                result.binding(),
             ];
             bind(gpu, &p_lock, "fh_warp_lock", &r)
         });
         let grow = self.bg_grow.get_or_insert_with(|| {
-            let r = [&self.mask, &self.grown, &self.p_grow].map(|x| x.as_entire_binding());
+            let r = [&self.mask, &self.grown, &self.p_grow].map(|x| x.binding());
             bind(gpu, &p_grow, "fh_warp_dilate", &r)
         });
         let (mgw, mgh) = (self.w.div_ceil(BLOCK), self.h.div_ceil(BLOCK));
@@ -552,15 +552,15 @@ impl CameraWarp {
         let (mgw, mgh) = (self.w.div_ceil(BLOCK), self.h.div_ceil(BLOCK));
         let (sx, sy) = (shift.0 as f32, shift.1 as f32);
         let p = RenderP { w: self.w, h: self.h, gw: mgw, gh: mgh, sx, sy, f: self.focal, _a: 0.0 };
-        gpu.queue.write_buffer(&self.p_render[i], 0, bytemuck::bytes_of(&p));
+        gpu.queue.write_buffer(self.p_render[i].raw(), self.p_render[i].offset(), bytemuck::bytes_of(&p));
         let pipe = gpu.pipeline("warp_render");
         let bg = self.bg_render.entry((src.0, dst.0, i)).or_insert_with(|| {
             let r = [
                 tex(src.1),
                 wgpu::BindingResource::Sampler(&self.sampler),
-                self.grown.as_entire_binding(),
+                self.grown.binding(),
                 tex(dst.1),
-                self.p_render[i].as_entire_binding(),
+                self.p_render[i].binding(),
             ];
             bind(gpu, &pipe, "fh_warp_render", &r)
         });
@@ -587,7 +587,7 @@ impl CameraWarp {
         });
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         // the lock kernel's own mask, before growing: what was detected
-        enc.copy_buffer_to_buffer(&self.mask, 0, &stage, 0, bytes);
+        enc.copy_buffer_to_buffer(self.mask.raw(), self.mask.offset(), stage.raw(), stage.offset(), bytes);
         gpu.queue.submit(Some(enc.finish()));
         let rb = Readback::tracked(&stage, Box::new(|d: &[u8]| bytemuck::cast_slice::<u8, f32>(d).to_vec()), None);
         rb.block(gpu).unwrap_or_default()

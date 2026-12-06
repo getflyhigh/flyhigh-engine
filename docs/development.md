@@ -60,6 +60,7 @@ Read only by the CLI tools and the kernel builders; library hosts set options th
 | `FH_NO_DIRECT=1`, `FH_DIRECT16=1`, `FH_NAIVE=1`, `FH_KSPLIT=<n>` | force kernel choices (A/B experiments) |
 | `FH_NO_ZSKIP=1`, `FH_NO_CARRY=1` | tiled convs run every K tile, also over constant-zero input channels; frame B's encoder features are never taken over as frame A (A/B of the two) |
 | `FH_NO_ARENA=1` | no buffer reuse inside a plan (memory comparison) |
+| `FH_NO_POOL=1` | a session's plan-only tensors keep their own buffers instead of sharing a few (memory comparison) |
 | `FH_ARENA_TRACE=1` | every arena decision while a plan is built (allocation, reuse, release and why not) on stderr |
 | `FH_ALL_OUTPUTS=1` | also compute the oracle-only graph outputs |
 

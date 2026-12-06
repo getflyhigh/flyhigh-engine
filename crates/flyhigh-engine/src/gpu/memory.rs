@@ -1,6 +1,6 @@
 //! Logical allocation sizes, independent of wgpu's allocator and GPU submission lifetimes.
 use serde::Serialize;
-use std::{cell::Cell, ops::Deref, rc::Rc};
+use std::{cell::Cell, rc::Rc};
 use wgpu::util::DeviceExt;
 
 /// Live and lifetime peak requested bytes for one resource category.
@@ -70,7 +70,8 @@ impl Memory {
 
     pub(crate) fn buffer(&self, kind: Kind, raw: wgpu::Buffer) -> Buffer {
         let charge = self.charge(kind, raw.size());
-        Buffer { raw, charge: Rc::new(charge) }
+        let len = raw.size();
+        Buffer { raw, off: 0, len, charge: Rc::new(charge), slab: None }
     }
 
     pub(crate) fn rgba8_slot(&self, texture: &wgpu::Texture) -> Charge {
@@ -84,7 +85,6 @@ pub(crate) struct Charge {
     pub(crate) bytes: u64,
 }
 
-#[cfg(test)]
 impl Charge {
     pub(crate) fn is_tensor(&self) -> bool {
         matches!(self.kind, Kind::Tensors)
@@ -102,19 +102,45 @@ impl Drop for Charge {
     }
 }
 
-/// An engine buffer. Dereferences to the underlying wgpu buffer for copies and bindings.
+/// An engine buffer: a whole wgpu buffer, or a range of a pooled one. Bind it with `binding` and add `offset` to
+/// every copy and write.
 #[derive(Clone)]
 pub struct Buffer {
     raw: wgpu::Buffer,
+    off: u64,
+    len: u64,
     // Plan steps share this charge without changing the arena's Rc<Buffer> liveness checks.
     pub(crate) charge: Rc<Charge>,
+    // a range of a slab keeps it: the device holds a slab only weakly, to place the next small buffer in it
+    slab: Option<Rc<Buffer>>,
 }
 
-impl Deref for Buffer {
-    type Target = wgpu::Buffer;
-
-    fn deref(&self) -> &wgpu::Buffer {
+impl Buffer {
+    pub fn raw(&self) -> &wgpu::Buffer {
         &self.raw
+    }
+    pub fn offset(&self) -> u64 {
+        self.off
+    }
+    pub fn size(&self) -> u64 {
+        self.len
+    }
+    pub(crate) fn view(&self, off: u64, len: u64) -> Buffer {
+        Buffer { raw: self.raw.clone(), off: self.off + off, len, charge: self.charge.clone(), slab: self.slab.clone() }
+    }
+    pub(crate) fn slab_range(slab: &Rc<Buffer>, off: u64, len: u64) -> Buffer {
+        Buffer { slab: Some(slab.clone()), ..slab.view(off, len) }
+    }
+    pub fn binding(&self) -> wgpu::BindingResource<'_> {
+        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &self.raw,
+            offset: self.off,
+            size: if self.off == 0 && self.len == self.raw.size() {
+                None
+            } else {
+                std::num::NonZeroU64::new(self.len.next_multiple_of(4))
+            },
+        })
     }
 }
 

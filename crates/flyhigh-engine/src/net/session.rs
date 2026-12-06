@@ -63,8 +63,8 @@ impl Session {
     }
     pub fn submit(&self, gpu: &Gpu, a_rgba: &[u8], b_rgba: &[u8]) {
         debug_assert!(a_rgba.len() == (self.w * self.h * 4) as usize && b_rgba.len() == a_rgba.len());
-        gpu.queue.write_buffer(&self.in_a, 0, a_rgba);
-        gpu.queue.write_buffer(&self.in_b, 0, b_rgba);
+        gpu.queue.write_buffer(self.in_a.raw(), self.in_a.offset(), a_rgba);
+        gpu.queue.write_buffer(self.in_b.raw(), self.in_b.offset(), b_rgba);
         gpu.replay(&self.plan);
     }
     /// Starts reading the generated frame back: copies into a staging buffer and requests the mapping; the caller
@@ -79,7 +79,7 @@ impl Session {
             mapped_at_creation: false,
         });
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        enc.copy_buffer_to_buffer(&self.out_rgba, 0, &stage, 0, n);
+        enc.copy_buffer_to_buffer(self.out_rgba.raw(), self.out_rgba.offset(), &stage, 0, n);
         gpu.queue.submit(Some(enc.finish()));
         let fut = map_read(&stage);
         (stage, fut)

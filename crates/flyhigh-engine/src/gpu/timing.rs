@@ -281,7 +281,9 @@ impl Gpu {
             for (i, st) in plan.iter().enumerate() {
                 enc.write_timestamp(&qs, i as u32);
                 match st {
-                    Step::Copy { src, so, dst, dof, size } => enc.copy_buffer_to_buffer(src, *so, dst, *dof, *size),
+                    Step::Copy { src, so, dst, dof, size } => {
+                        enc.copy_buffer_to_buffer(src.raw(), src.offset() + *so, dst.raw(), dst.offset() + *dof, *size)
+                    }
                     Step::Compute { pipe, bg, groups, .. } => {
                         let mut cp = enc
                             .begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });

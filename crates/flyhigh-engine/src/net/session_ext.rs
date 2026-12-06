@@ -116,6 +116,10 @@ impl SessionExt {
             net,
             resources,
         );
+        if std::env::var_os("FH_NO_POOL").is_none() {
+            let skip = resources.carry.as_ref().map(|c| &c.skip[..]);
+            crate::gpu::pool::compact(gpu, &mut plan_pair, &mut plan_mid, skip);
+        }
         let fast = env.get("fast:ftq").map(|ftq| {
             let (ihp, iwp) = (ih.div_ceil(32) * 32, iw.div_ceil(32) * 32);
             let samp = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -170,10 +174,10 @@ impl SessionExt {
             })
             .collect();
         if gpu.f32_mode {
-            gpu.queue.write_buffer(&m.buf, 0, bytemuck::cast_slice(&plane));
+            gpu.queue.write_buffer(m.buf.raw(), m.buf.offset(), bytemuck::cast_slice(&plane));
         } else {
             let bits: Vec<u16> = plane.iter().map(|&x| half::f16::from_f32(x).to_bits()).collect();
-            gpu.queue.write_buffer(&m.buf, 0, bytemuck::cast_slice(&bits));
+            gpu.queue.write_buffer(m.buf.raw(), m.buf.offset(), bytemuck::cast_slice(&bits));
         }
         Ok(())
     }
@@ -238,13 +242,13 @@ impl SessionExt {
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(samp) },
-                    wgpu::BindGroupEntry { binding: 3, resource: ftq.buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: vtq.buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: rt.buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 6, resource: age_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: ftq.buf.binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: vtq.buf.binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: rt.buf.binding() },
+                    wgpu::BindGroupEntry { binding: 6, resource: age_buf.binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(out.1) },
-                    wgpu::BindGroupEntry { binding: 8, resource: pb.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 9, resource: tiles.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 8, resource: pb.binding() },
+                    wgpu::BindGroupEntry { binding: 9, resource: tiles.binding() },
                 ],
             });
             let m = meta(
@@ -274,7 +278,7 @@ impl SessionExt {
             step.2.sa = sa;
             step.2.sb = sb;
             step.2.sr = sr;
-            gpu.queue.write_buffer(&step.1, 0, bytemuck::bytes_of(&step.2));
+            gpu.queue.write_buffer(step.1.raw(), step.1.offset(), bytemuck::bytes_of(&step.2));
         }
         clone_step(&step.0)
     }
@@ -346,8 +350,8 @@ impl SessionExt {
                 layout: &gpu.pipeline("tex_down").get_bind_group_layout(0),
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: dst.buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: pb.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: dst.buf.binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: pb.binding() },
                 ],
             });
             Step::Compute {
@@ -455,10 +459,10 @@ impl SessionExt {
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
-                    wgpu::BindGroupEntry { binding: 2, resource: age.buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: pb.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: mask.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: state.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: age.buf.binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: pb.binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: mask.binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: state.binding() },
                 ],
             });
             Step::Compute {

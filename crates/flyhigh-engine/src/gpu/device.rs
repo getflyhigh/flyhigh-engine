@@ -167,8 +167,9 @@ impl Gpu {
             label: Some("flyhigh"),
             required_features: feats,
             required_limits: wgpu::Limits { max_compute_workgroup_storage_size: wg_storage, ..wgpu::Limits::default() },
+            // the smallest blocks wgpu allows: larger ones stay reserved, mostly empty, once the build's tensors are gone
             memory_hints: if opts.compact_memory {
-                wgpu::MemoryHints::MemoryUsage
+                wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 4 << 20..4 << 20 }
             } else {
                 wgpu::MemoryHints::Performance
             },
@@ -283,6 +284,7 @@ impl Gpu {
             fresh_bytes: Default::default(),
             reused: Default::default(),
             scratch: std::cell::RefCell::new(Vec::new()),
+            slab: Default::default(),
             alloc_bytes: std::cell::Cell::new(0),
         }
     }

@@ -61,11 +61,11 @@ impl PanRepair {
                     wgpu::BindingResource::TextureView(a.1),
                     wgpu::BindingResource::TextureView(b.1),
                     wgpu::BindingResource::Sampler(&self.sampler),
-                    fit.as_entire_binding(),
-                    self.errors.as_entire_binding(),
-                    params.as_entire_binding(),
+                    fit.binding(),
+                    self.errors.binding(),
+                    params.binding(),
                 ];
-                let select = [self.errors.as_entire_binding(), fit.as_entire_binding(), params.as_entire_binding()];
+                let select = [self.errors.binding(), fit.binding(), params.binding()];
                 steps.push(step(
                     gpu,
                     "pan_search",
@@ -113,10 +113,10 @@ impl PanRepair {
                 wgpu::BindingResource::TextureView(a.1),
                 wgpu::BindingResource::TextureView(b.1),
                 wgpu::BindingResource::Sampler(&self.sampler),
-                fit.as_entire_binding(),
+                fit.binding(),
                 wgpu::BindingResource::TextureView(out.1),
-                self.phase.as_entire_binding(),
-                age_buffer.as_entire_binding(),
+                self.phase.binding(),
+                age_buffer.binding(),
             ];
             step(
                 gpu,
@@ -135,7 +135,11 @@ impl PanRepair {
                 &[fit, &self.phase, age_buffer],
             )
         });
-        gpu.queue.write_buffer(&self.phase, 0, bytemuck::cast_slice(&[t, age.map_or(0.0, |a| a.scale), 0.0, 0.0]));
+        gpu.queue.write_buffer(
+            self.phase.raw(),
+            self.phase.offset(),
+            bytemuck::cast_slice(&[t, age.map_or(0.0, |a| a.scale), 0.0, 0.0]),
+        );
         clone_step(step)
     }
 }

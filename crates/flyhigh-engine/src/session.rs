@@ -438,8 +438,12 @@ impl Session {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &stage,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: Some(h) },
+                buffer: stage.raw(),
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: stage.offset(),
+                    bytes_per_row: Some(bpr),
+                    rows_per_image: Some(h),
+                },
             },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );

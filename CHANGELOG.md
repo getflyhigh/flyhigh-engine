@@ -5,6 +5,17 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Less video memory, the same frames bit for bit. A session's tensors that only its plans use now share a few buffers,
+  placed by the steps that need them: tensors never needed at the same time share bytes. Step parameters and small
+  constants share one buffer instead of one each, and with `compact_memory` (the default) the allocator takes 4 MiB
+  blocks instead of 8 to 64 MiB. Memory the allocator reserves for one realtime session (Vulkan, RTX 4060 Ti): 1080p
+  256 -> 141 MiB, 1080p with fast render 256 -> 123 MiB, 1080p precise motion 384 -> 203 MiB, 720p 256 -> 103 MiB,
+  4K 463 -> 367 MiB. Speed is unchanged.
+- `gpu::memory::Buffer` can be a range of a larger buffer, so it no longer dereferences to `wgpu::Buffer`: use `raw`,
+  `offset` and `size`, and `binding` to bind it. `Gpu::readback` takes a `Buffer`.
+
 ### Fixed
 
 - `fh_stream_next_input` on a full ring returned -1 with no message in `fh_last_error`; it now says to add inputs.
