@@ -345,8 +345,8 @@ impl Classifier {
                 entries: &entries,
             })
         };
-        let (stats, cells) = (self.stats.as_entire_binding(), self.cells.as_entire_binding());
-        let (tiles, params) = (self.tiles.as_entire_binding(), self.params.as_entire_binding());
+        let (stats, cells) = (self.stats.binding(), self.cells.binding());
+        let (tiles, params) = (self.tiles.binding(), self.params.binding());
         let pair = self.bind_groups.entry((a.0, b.0)).or_insert_with(|| {
             let [va, vb] = [a.1, b.1].map(wgpu::BindingResource::TextureView);
             let sampler = wgpu::BindingResource::Sampler(&self.sampler);
@@ -362,7 +362,7 @@ impl Classifier {
             ]
         });
         // one stats buffer for overlapping classifications: zeroing, dispatch and copy are queue-ordered per submit
-        gpu.queue.write_buffer(&self.stats, 0, &[0u8; STATS_BYTES as usize]);
+        gpu.queue.write_buffer(self.stats.raw(), self.stats.offset(), &[0u8; STATS_BYTES as usize]);
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fh_classify") });
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
@@ -379,7 +379,7 @@ impl Classifier {
                 pass.dispatch_workgroups(x, y, z);
             }
         }
-        enc.copy_buffer_to_buffer(&self.stats, 0, &stage, 0, STATS_BYTES);
+        enc.copy_buffer_to_buffer(self.stats.raw(), self.stats.offset(), stage.raw(), stage.offset(), STATS_BYTES);
         gpu.queue.submit(Some(enc.finish()));
         let th = self.thresholds;
         let cells = GRID.0 * GRID.1;

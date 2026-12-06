@@ -82,8 +82,8 @@ pub fn run(cmd: Args) -> Result<()> {
             let (r, _env, deps) =
                 build_network_ex(&gpu, &blob, &ops, &ta, &tb, k, 0.5, iw, ih, &mut pp, Some(&mut pm), None, &net);
             let split_mb = (gpu.alloc_bytes.get() - alloc1) as f64 / 1048576.0;
-            gpu.queue.write_buffer(&sess.in_a, 0, &a);
-            gpu.queue.write_buffer(&sess.in_b, 0, &b);
+            gpu.queue.write_buffer(sess.in_a.raw(), sess.in_a.offset(), &a);
+            gpu.queue.write_buffer(sess.in_b.raw(), sess.in_b.offset(), &b);
             gpu.replay(&pp);
             gpu.replay(&pm);
             gpu.wait();

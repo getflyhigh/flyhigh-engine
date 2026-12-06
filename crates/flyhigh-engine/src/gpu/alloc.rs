@@ -58,6 +58,9 @@ impl Gpu {
         let h: Vec<u16> =
             if self.f32_mode { Vec::new() } else { data.iter().map(|&x| half::f16::from_f32(x).to_bits()).collect() };
         let bytes: &[u8] = if self.f32_mode { bytemuck::cast_slice(data) } else { bytemuck::cast_slice(&h) };
+        if let Some(b) = self.small(bytes) {
+            return Rc::new(b);
+        }
         let raw = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fh_const"),
             contents: bytes,
@@ -75,6 +78,43 @@ impl Gpu {
             mapped_at_creation: false,
         });
         Rc::new(self.memory.buffer(Kind::InitializedBuffers, raw))
+    }
+    /// A range of a shared slab for a small buffer that lives as long as the plans. One buffer each would leave the
+    /// allocator blocks they shared with the build's short-lived tensors nearly empty but still reserved; a slab is
+    /// larger than a block, so it gets one of its own. Nothing writes a slab after its upload, and read-only uses of
+    /// one buffer may share a dispatch.
+    pub(crate) fn small(&self, data: &[u8]) -> Option<Buffer> {
+        let size = (data.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+        const LIMIT: u64 = 1 << 20;
+        const SIZE: u64 = (4 << 20) + (64 << 10);
+        if size > LIMIT {
+            return None;
+        }
+        let limits = self.device.limits();
+        let align = limits.min_storage_buffer_offset_alignment.max(limits.min_uniform_buffer_offset_alignment) as u64;
+        let mut current = self.slab.borrow_mut();
+        let live = current
+            .as_ref()
+            .and_then(|(slab, used)| Some((slab.upgrade()?, *used)))
+            .filter(|(_, used)| used + size <= SIZE);
+        let (slab, used) = live.unwrap_or_else(|| {
+            let raw = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("fh_small"),
+                size: SIZE,
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            (Rc::new(self.memory.buffer(Kind::InitializedBuffers, raw)), 0)
+        });
+        let view = Buffer::slab_range(&slab, used, size);
+        *current = Some((Rc::downgrade(&slab), (used + size).next_multiple_of(align)));
+        let mut padded = data.to_vec();
+        padded.resize(size as usize, 0);
+        self.queue.write_buffer(view.raw(), view.offset(), &padded);
+        Some(view)
     }
     /// Bytes of tensor buffers still alive (the engine's own video memory, without textures).
     pub fn live_bytes(&self) -> u64 {
@@ -150,6 +190,10 @@ impl Gpu {
             self.arena_ids.borrow_mut().insert(Rc::as_ptr(&b) as usize, Rc::downgrade(&b));
         }
         b
+    }
+
+    pub(crate) fn alloc_shared(&self, size: u64) -> Rc<Buffer> {
+        self.create_tensor(size, Kind::Tensors)
     }
 
     pub(crate) fn alloc_cadence(&self, size: u64) -> Rc<Buffer> {

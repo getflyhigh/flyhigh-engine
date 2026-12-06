@@ -287,7 +287,8 @@ impl StatsRun {
     pub async fn finish(self) -> anyhow::Result<PairStats> {
         self.fut.await.map_err(|e| anyhow::anyhow!("map_async: {e:?}"))?;
         let (cnt, sum, cost, chg) = {
-            let d = self.stage.slice(..).get_mapped_range().map_err(|e| anyhow::anyhow!("mapped range: {e:?}"))?;
+            let d =
+                self.stage.raw().slice(..).get_mapped_range().map_err(|e| anyhow::anyhow!("mapped range: {e:?}"))?;
             let f: &[f32] = bytemuck::cast_slice(&d);
             (
                 f.iter().step_by(4).sum::<f32>(),
@@ -296,7 +297,7 @@ impl StatsRun {
                 f.iter().skip(3).step_by(4).sum::<f32>(),
             )
         };
-        self.stage.unmap();
+        self.stage.raw().unmap();
         let area = cnt / self.n as f32;
         let residual = if cnt > 0.0 { sum / cnt / self.s * 2.0 } else { 0.0 }; // residual reported in full-frame px
         let mean_cost = cost / self.n as f32;
@@ -324,9 +325,9 @@ pub fn pair_stats_begin(gpu: &Gpu, sess: &SessionExt, sc: &CadenceScratch) -> an
         mapped_at_creation: false,
     });
     let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    enc.copy_buffer_to_buffer(&sc.part, 0, &stage, 0, (STAT_WG * 4 * 4) as u64);
+    enc.copy_buffer_to_buffer(sc.part.raw(), sc.part.offset(), stage.raw(), 0, (STAT_WG * 4 * 4) as u64);
     gpu.queue.submit(Some(enc.finish()));
-    let fut = crate::map_read(&stage);
+    let fut = crate::map_read(stage.raw());
     Ok(StatsRun { stage, fut, s, n })
 }
 /// Native: jump / hold statistics of the pair last run in `sess` (blocking readback of 64 floats).
@@ -447,10 +448,10 @@ pub fn composite_frame(
         let mut entries: Vec<_> = inputs
             .iter()
             .enumerate()
-            .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() })
+            .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.binding() })
             .collect();
         entries.push(wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(out_view) });
-        entries.push(wgpu::BindGroupEntry { binding: 4, resource: uniform.as_entire_binding() });
+        entries.push(wgpu::BindGroupEntry { binding: 4, resource: uniform.binding() });
         let pipe = "gm_composite";
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,

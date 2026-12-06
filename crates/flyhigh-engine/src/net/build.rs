@@ -16,7 +16,7 @@ use std::rc::Rc;
 pub type PhaseDep = (Rc<Buffer>, Box<dyn Fn(f32) -> Vec<u8>>);
 pub fn set_t(gpu: &Gpu, deps: &[PhaseDep], t: f32) {
     for (b, f) in deps {
-        gpu.queue.write_buffer(b, 0, &f(t));
+        gpu.queue.write_buffer(b.raw(), b.offset(), &f(t));
     }
 }
 

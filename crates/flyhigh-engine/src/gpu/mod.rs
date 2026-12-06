@@ -6,6 +6,7 @@ pub mod dxc;
 pub mod exec;
 pub mod memory;
 pub mod pipeline;
+pub(crate) mod pool;
 pub mod readback;
 pub mod timing;
 
@@ -44,5 +45,6 @@ pub struct Gpu {
     pub(crate) fresh_bytes: std::cell::Cell<Option<u64>>,
     pub(crate) reused: std::cell::RefCell<std::collections::HashSet<usize>>,
     pub scratch: std::cell::RefCell<Vec<Rc<Buffer>>>,
+    pub(crate) slab: std::cell::RefCell<Option<(std::rc::Weak<Buffer>, u64)>>,
     pub alloc_bytes: std::cell::Cell<u64>,
 }

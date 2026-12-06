@@ -21,7 +21,7 @@ impl Gpu {
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).context("device poll")?;
         Ok(())
     }
-    pub fn readback(&self, buf: &wgpu::Buffer, n: usize) -> Vec<f32> {
+    pub fn readback(&self, buf: &super::memory::Buffer, n: usize) -> Vec<f32> {
         let stage = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (n * self.esize()) as u64,
@@ -29,7 +29,7 @@ impl Gpu {
             mapped_at_creation: false,
         });
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        enc.copy_buffer_to_buffer(buf, 0, &stage, 0, (n * self.esize()) as u64);
+        enc.copy_buffer_to_buffer(buf.raw(), buf.offset(), &stage, 0, (n * self.esize()) as u64);
         self.queue.submit(Some(enc.finish()));
         let slice = stage.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -100,7 +100,7 @@ impl<T> Readback<T> {
         Readback { stage, fut, decode, done, _allocation: None }
     }
     pub(crate) fn tracked(stage: &super::memory::Buffer, decode: Decode<T>, done: Option<Done>) -> Self {
-        let mut readback = Self::new((**stage).clone(), decode, done);
+        let mut readback = Self::new(stage.raw().clone(), decode, done);
         readback._allocation = Some(stage.charge.clone());
         readback
     }

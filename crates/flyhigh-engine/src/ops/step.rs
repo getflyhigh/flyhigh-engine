@@ -11,10 +11,10 @@ pub enum Step {
 impl Step {
     pub(crate) fn allocations(&self) -> impl Iterator<Item = &Rc<Charge>> {
         let (allocs, params, copies): (&[_], _, [_; 2]) = match self {
-            Self::Compute { meta, .. } => (&meta._allocations, meta.params_buffer.as_ref(), [None, None]),
+            Self::Compute { meta, .. } => (&meta.buffers, meta.params_buffer.as_ref(), [None, None]),
             Self::Copy { src, dst, .. } => (&[], None, [Some(&src.charge), Some(&dst.charge)]),
         };
-        allocs.iter().chain(params.map(|p| &p.charge)).chain(copies.into_iter().flatten())
+        allocs.iter().map(|b| &b.charge).chain(params.map(|p| &p.charge)).chain(copies.into_iter().flatten())
     }
 }
 pub type OpOutput = (Tensor, Vec<Step>);
@@ -25,8 +25,11 @@ pub struct StepMeta {
     pub bindings: Vec<Binding>,
     pub params: Vec<u8>,
     pub(crate) params_buffer: Option<Rc<Buffer>>,
-    _allocations: Vec<Rc<Charge>>,
+    // the bound buffers in binding order without the uniform; `Gpu::bind` steps can be rebuilt from them
+    pub(crate) buffers: Vec<Buffer>,
+    pub(crate) rebindable: bool,
 }
+#[derive(Clone)]
 pub enum Binding {
     Buffer(u64),
     Texture(u32, u32),
@@ -43,7 +46,8 @@ pub(crate) fn meta<'a>(
         bindings,
         params: params.to_vec(),
         params_buffer,
-        _allocations: buffers.into_iter().map(|b| b.charge.clone()).collect(),
+        buffers: buffers.into_iter().cloned().collect(),
+        rebindable: false,
     })
 }
 /// One line per step: pipeline, workgroup counts, every binding (buffer size, texture size, sampler, the parameter
@@ -101,21 +105,17 @@ impl Gpu {
         out: &Buffer,
         extra: &[&Buffer],
     ) -> (wgpu::BindGroup, Rc<StepMeta>) {
-        let pb = Rc::new(self.buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("fh_params"),
-            contents: params,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        }));
+        let pb = Rc::new(self.small(params).expect("parameters fit a slab"));
         let mut e: Vec<wgpu::BindGroupEntry> = ins
             .iter()
             .enumerate()
-            .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() })
+            .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.binding() })
             .collect();
         let n = ins.len() as u32;
-        e.push(wgpu::BindGroupEntry { binding: n, resource: out.as_entire_binding() });
-        e.push(wgpu::BindGroupEntry { binding: n + 1, resource: pb.as_entire_binding() });
+        e.push(wgpu::BindGroupEntry { binding: n, resource: out.binding() });
+        e.push(wgpu::BindGroupEntry { binding: n + 1, resource: pb.binding() });
         for (i, b) in extra.iter().enumerate() {
-            e.push(wgpu::BindGroupEntry { binding: n + 2 + i as u32, resource: b.as_entire_binding() });
+            e.push(wgpu::BindGroupEntry { binding: n + 2 + i as u32, resource: b.binding() });
         }
         let mut bindings: Vec<Binding> = ins.iter().map(|b| Binding::Buffer(b.size())).collect();
         bindings.push(Binding::Buffer(out.size()));
@@ -127,8 +127,39 @@ impl Gpu {
                 layout: &self.pipeline(pipe).get_bind_group_layout(0),
                 entries: &e,
             }),
-            meta(bindings, params, ins.iter().copied().chain([out]).chain(extra.iter().copied()), Some(pb)),
+            Rc::new(StepMeta {
+                bindings,
+                params: params.to_vec(),
+                params_buffer: Some(pb),
+                buffers: ins.iter().copied().chain([out]).chain(extra.iter().copied()).cloned().collect(),
+                rebindable: true,
+            }),
         )
+    }
+    pub(crate) fn rebind(
+        &self,
+        pipe: &'static str,
+        bindings: &[Binding],
+        buffers: &[Buffer],
+        params: Option<&Buffer>,
+    ) -> wgpu::BindGroup {
+        let mut next = buffers.iter();
+        let entries: Vec<wgpu::BindGroupEntry> = bindings
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: match b {
+                    Binding::Params => params.expect("a bound uniform").binding(),
+                    _ => next.next().expect("a buffer per buffer binding").binding(),
+                },
+            })
+            .collect();
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pipeline(pipe).get_bind_group_layout(0),
+            entries: &entries,
+        })
     }
     pub fn compute_step(
         &self,
