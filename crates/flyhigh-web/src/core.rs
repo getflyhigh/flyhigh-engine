@@ -1,7 +1,7 @@
-//! The engine's layers as JavaScript classes (ARCHITECTURE.md): `FhEngine` (the device), `FhModel`, `FhSession` (two frames
-//! in, one frame out), `FhStream` (frames with timestamps in, intervals out); `FhPacer` lives in pacer.rs. Options,
-//! infos and reports are plain objects with the JSON shapes of the Rust types; unknown option keys are rejected.
-//! Each `FhEngine.create` makes a device.
+//! The engine's layers as JavaScript classes (ARCHITECTURE.md): `FhEngine` (the device), `FhModel`, `FhSession` (two
+//! frames in, one frame out), `FhStream` (frames with timestamps in, intervals out); `FhPacer` lives in pacer.rs.
+//! Options, infos and reports are plain objects with the JSON shapes of the Rust types; unknown option keys are
+//! rejected. Each `FhEngine.create` makes a device.
 use crate::pacer::{from_js, from_js_snake, to_js};
 use flyhigh_engine::gpu::readback::Readback;
 use flyhigh_engine::stream::{Classification, Generated, Push, Shown, Stream, StreamOptions};
@@ -291,9 +291,9 @@ impl FhEngine {
     }
 
     /// Compiles the named kernels not compiled yet and returns how many; unknown names are skipped. Chrome compiles in
-    /// the process that composites the page and caches per site: a stream's worth at once freezes the video on a new
-    /// site. Pass a few names per animation frame (awaiting `device.queue.onSubmittedWorkDone()`
-    /// between) before `stream`, which then finds them compiled; `kernelSource` first makes that a cache hit.
+    /// the process that composites the page and caches per site, so a stream's worth at once freezes the video on a
+    /// new site: pass a few names per animation frame (awaiting `device.queue.onSubmittedWorkDone()` between) before
+    /// `stream`. `kernelSource` first makes each a cache hit.
     pub fn precompile(&self, names: Vec<String>) -> u32 {
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         self.inner.precompile(&names) as u32
@@ -313,7 +313,7 @@ impl FhEngine {
         Ok(FhSession { gpu: self.inner.shared(), inner: s })
     }
 
-    /// Times the conv kernels of one configuration (5 to 15 s of GPU time; run it idle) and resolves with the table as
+    /// Times the conv kernels of one configuration (seconds of GPU time; run it idle) and resolves with the table as
     /// text for the `tune` session option; an empty string on a device without timestamp queries.
     pub fn autotune(&self, model: &FhModel, options: JsValue) -> Result<js_sys::Promise, JsValue> {
         let o: SessionOptionsJs = from_js(&options, "session options")?;
@@ -553,9 +553,9 @@ impl FhStream {
     }
 
     /// Classifies the pair (`previous`, `slot`) before pushing it: resolves with `{ kind: 'motion' | 'cut' | 'hold',
-    /// mean, max, black, motion, lost, astray, textured, sudden }` (`sudden`: a cut or flash, even one a burst kept as motion), or
-    /// `{ kind: 'motion', busy: true }` when every readback is still in flight. In
-    /// Firefox submit an empty command buffer every millisecond while it is pending (`device.queue.submit([])`).
+    /// mean, max, black, motion, lost, astray, textured, sudden }` (`sudden`: a cut or flash, even one a burst kept as
+    /// motion), or `{ kind: 'motion', busy: true }` when every readback is still in flight. In Firefox submit an empty
+    /// command buffer every millisecond while it is pending (`device.queue.submit([])`).
     pub fn classify(&self, previous: u32, slot: u32) -> Result<js_sys::Promise, JsValue> {
         let rb = {
             let mut s = self.inner.borrow_mut();

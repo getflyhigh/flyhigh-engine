@@ -1,6 +1,6 @@
-//! `Session`: the plans of one model on one engine for one frame size (ARCHITECTURE.md). Two frames in, one frame at phase
-//! `t` out, on textures the session owns or on views the host passes. No timestamps, no clocks, no decision about
-//! which interval or phase to generate: that is the Stream's and the Pacer's.
+//! `Session`: the plans of one model on one engine for one frame size (ARCHITECTURE.md). Two frames in, one frame at
+//! phase `t` out, on textures the session owns or on views the host passes. No timestamps, no clocks, no decision
+//! about which interval or phase to generate: that is the Stream's and the Pacer's.
 use crate::gen_tex::{TexMode, TexOptions};
 use crate::gpu::readback::Readback;
 use crate::options::Options;
@@ -46,9 +46,9 @@ impl Default for StaticProtection {
     }
 }
 
-/// Fixed when a session is built; changing one means a new session (tens of milliseconds, plus the autotune at the
-/// first build of a new size). The Stream takes the same options in `Stream::open`, the CPU convenience `api::Options`
-/// mirrors them. `validate()` names the field and the reason when one is out of range.
+/// Fixed when a session is built; changing one means building a new session (plus the autotune at the first build of
+/// a new size). The Stream takes the same options in `Stream::open`, the CPU convenience `api::Options` mirrors them.
+/// `validate()` names the field and the reason when one is out of range.
 #[derive(Clone, Debug, PartialEq, Options)]
 pub struct SessionOptions {
     /// Width of the source frames and of the generated frames, at least 64.
@@ -67,15 +67,12 @@ pub struct SessionOptions {
         c = "internal_w, internal_h (0, 0 = automatic)"
     )]
     pub internal: Internal,
-    /// Refinement passes of the fine flow. 2 costs about 20% more GPU time for a small gain on hard motion; 3 rarely
-    /// helps.
+    /// Refinement passes of the fine flow. More passes cost GPU time for a small gain on hard motion.
     #[option(values = "1 to 3")]
     pub k: u32,
-    /// Periodic-structure repair of the flow (fences, railings, window grids under a camera pan). 1 = safe: only
-    /// switches where the motion clearly jumped by a period; measured neutral or better on games, anime and natural
-    /// video; costs about 0.2 ms per source pair at the default network size on an RTX 5090, 0.6 ms on an RTX 4060 Ti
-    /// with the network at 720p. 2 = aggressive: better on drawn content (+0.4 dB on the anime test clip), worse on
-    /// natural video (about -0.8 dB). 0 = off.
+    /// Periodic-structure repair of the flow (fences, railings, window grids under a camera pan), once per source pair.
+    /// 1 = safe: only switches where the motion clearly jumped by a period. 2 = aggressive: better on drawn content,
+    /// worse on natural video. 0 = off.
     #[option(values = "0, 1, 2")]
     pub repair: u32,
     /// How the source frames are sampled when the in-between is rendered. The model manifest says what it was trained
@@ -85,24 +82,23 @@ pub struct SessionOptions {
     /// Keeps what did not move still: pixels unchanged for the last `frames` source frames that also stayed put while
     /// the picture around them moved, twice (a game's HUD, the crosshair, chat, burnt-in subtitles, a logo), are taken
     /// from the source frames instead of being warped with the motion behind them; `tolerance` is the largest
-    /// per-channel change still counted as unchanged. On for games and screen capture with the defaults, frames 8 and
-    /// tolerance 4, which also suit streamed (compressed) video: a looser tolerance or fewer frames hold parts of the
-    /// moving picture as overlays. Nothing is protected for the first `frames` frames after a session starts or an
-    /// overlay appears, nor in the first in-between after the camera starts moving.
+    /// per-channel change still counted as unchanged. The defaults also suit streamed (compressed) video: a looser
+    /// tolerance or fewer frames hold parts of the moving picture as overlays. Nothing is protected for the first
+    /// `frames` frames after a session starts or an overlay appears, nor in the first in-between after the camera
+    /// starts moving.
     #[option(
         values = "off, or frames 1 to 255 with tolerance 0 to 255",
         c = "keep_static (0, 1), static_frames, static_tolerance"
     )]
     pub static_protection: Option<StaticProtection>,
     /// Renders the in-between straight from the source textures into the output (one RGBA texel per tap, no
-    /// full-resolution intermediate). The same picture as the exact render (38.16 against 38.16 dB on the natural
-    /// set), 30 to 40% cheaper per generated frame. Needs an internal size below the frame size; the texture path only.
+    /// full-resolution intermediate): the quality of the exact render, cheaper per generated frame. Needs an internal
+    /// size below the frame size; the texture path only.
     #[option(values = "on, off", c = "fast_render (0, 1)")]
     pub fast_render: bool,
     /// With fast render: the t-dependent part of the network runs once per source pair (at t = 0.5) and the other
-    /// phases scale its motion linearly, so each further generated frame is only a render (0.95 to 0.21 ms at 1080p on
-    /// the portable kernels). Phase quality on 60 fps video unchanged (t = 0.25 / 0.5 / 0.75: 40.58 / 39.63 / 40.83 dB
-    /// against 40.54 / 39.64 / 40.83 exact); motion that bends within one source interval is followed less closely.
+    /// phases scale its motion linearly, so each further generated frame is only a render. Motion that bends within
+    /// one source interval is followed less closely.
     #[option(values = "on, off", c = "linear_t (0, 1)")]
     pub linear_t: bool,
     /// Keep the repair stage's maps after the pair: the Stream's cadence re-timing reads them. Raises `repair` to 1.
@@ -116,17 +112,15 @@ pub struct SessionOptions {
     pub protection_mask: bool,
     /// Where the two warped frames disagree over a whole region (a flick the network could not follow), the
     /// in-between takes the nearer source frame alone there: a short hold instead of the fog of two misplaced
-    /// copies. Off by default: on captured 120 fps video it costs 0.53 dB and gains no sharpness; a host whose
-    /// viewers prefer the hold on fast turns turns it on. Realtime and video mode alike: on anime, redrawn effects and
-    /// cuts taken as motion step cleanly instead of crossfading. The fast render (`fast_render`) has no such regions: the
+    /// copies. Off by default: on ordinary motion it costs quality. Realtime and video mode alike; redrawn effects and
+    /// cuts taken as motion step instead of crossfading. The fast render (`fast_render`) has no such regions: the
     /// option does nothing there. The environment variable `FH_NEAR=1` sets the default to on.
     #[option(default = "off", values = "on, off", c = "none (FH_NEAR=1 in the environment)")]
     pub nearest_source: bool,
-    /// Frames above 1280 px on the long side: the motion is found on a 400-line picture and refined on an 800-line one (`internal`
-    /// `Auto` picks that size), instead of one pass at 480 lines. On captured 1080p 120 fps video (UVG, 14 clips)
-    /// 33.83 against 33.42 dB and LPIPS 0.159 against 0.165; on synthetic 1080p pans and moving objects 35.41
-    /// against 33.35 dB. Costs GPU time: 1.94 against 1.06 ms per generated frame at 1080p on an RTX 5090. No effect
-    /// on smaller frames or with `fast_render`. The environment variable `FH_PRECISE=1` sets the default to on.
+    /// Frames above 1280 px on the long side: the motion is found on a 400-line picture and refined on an 800-line
+    /// one (`internal` `Auto` picks that size), instead of one pass at 480 lines. More precise motion for more GPU time
+    /// per generated frame. No effect on smaller frames or with `fast_render`. The environment variable
+    /// `FH_PRECISE=1` sets the default to on.
     #[option(default = "off", values = "on, off", c = "none (FH_PRECISE=1 in the environment)")]
     pub precise_motion: bool,
     /// Kernel choices from an earlier autotune on this device at this size (the text of a `TuneTable`); without one
@@ -576,7 +570,7 @@ impl Session {
 
     /// Compiles every kernel the session runs, before the first real frame: one pair and one mid on slots added for
     /// the purpose (they stay as slots 0 and 1 / output 0 if the session had none). Browsers compile pipelines on
-    /// first use (Firefox serially, 0.1 to 2 s each), so a host calls this and awaits the queue before playback.
+    /// first use, which stalls playback, so a host calls this and awaits the queue before playback.
     pub fn warm_up(&mut self) -> Result<()> {
         while self.ext.ins.len() < 2 {
             self.add_input();

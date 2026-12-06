@@ -65,7 +65,7 @@ fn tile16(adapter: &wgpu::Adapter) -> bool {
 
 const NVIDIA: u32 = 0x10de;
 
-// HACK: the coop kernels only ever ran on NVIDIA; a Radeon RX 9070 XT lost the device in them. FH_COOP_ANY=1 to dare
+// HACK: the coop kernels are validated on NVIDIA only; another vendor lost the device in them. FH_COOP_ANY=1 overrides
 fn coop_known_to_run(vendor: u32, any: bool) -> bool {
     vendor == NVIDIA || any
 }

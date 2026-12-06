@@ -6,8 +6,7 @@
 //!
 //! Frames cross as buffers, not images: an image's layout and compression are private to the device that made it, so
 //! two devices sharing one need matching create parameters and layout handoffs on every frame, while a buffer is the
-//! same bytes on both sides. Rows are RGBA8, `bytes_per_row` a multiple of 256 (`row_pitch`). The copies in and out
-//! cost about 0.05 ms per 1080p frame each.
+//! same bytes on both sides. Rows are RGBA8, `bytes_per_row` a multiple of 256 (`row_pitch`).
 //!
 //! Ordering is the semaphores' job. The host signals after writing a frame and `copy_in` makes the engine's next
 //! submit wait for it; `copy_out` signals after the engine has written its frame, and the host waits before reading.

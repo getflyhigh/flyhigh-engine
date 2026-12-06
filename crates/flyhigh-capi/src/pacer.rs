@@ -427,7 +427,8 @@ pub unsafe extern "C" fn fh_pacer_reset(p: *mut FhPacer, now: f64) -> i32 {
     })
 }
 
-/// Records every call from now on into a `trace v1` named after `host` (NULL = unnamed); `fh_pacer_trace_json` reads it.
+/// Records every call from now on into a `trace v1` named after `host` (NULL = unnamed); read it with
+/// `fh_pacer_trace_json`.
 /// # Safety
 /// `p` is a live handle; `host` is null or a NUL-terminated string.
 #[no_mangle]

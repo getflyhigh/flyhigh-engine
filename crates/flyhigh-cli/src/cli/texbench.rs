@@ -1,5 +1,3 @@
-//! `texbench`: GPU time of the pair stage and of one generated frame on the texture path, exact or fast render.
-
 use super::{model_dir, parse_size};
 use anyhow::Result;
 use flyhigh_engine::*;

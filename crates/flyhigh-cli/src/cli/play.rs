@@ -1,5 +1,3 @@
-//! `play`: any ffmpeg input through `api::Generator` to any ffmpeg output, the host contract end to end.
-
 use super::{model_dir, parse_size};
 use anyhow::{Context, Result};
 

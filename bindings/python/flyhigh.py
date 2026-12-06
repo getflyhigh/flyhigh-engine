@@ -34,7 +34,7 @@ class FlyHighError(RuntimeError):
     """A failed engine call, with the message of fh_last_error()."""
 
 
-# ---- the C structs, field for field as in flyhigh.h ----
+# The C structs, field for field as in flyhigh.h.
 
 class EngineOptions(Structure):
     _fields_ = [("backend", c_uint32), ("tensor_cores", c_uint32), ("autotune", c_uint32), ("adapter", c_char_p),
@@ -91,8 +91,6 @@ class _Tick(Structure):
                 ("late_ms", c_double), ("mid", c_uint32), ("fallback", c_uint32), ("factor", c_uint32),
                 ("dropped", c_uint32), ("requests", c_uint32)]
 
-
-# ---- the library ----
 
 def library_path() -> str:
     """Where the C library is taken from: FLYHIGH_LIB, a file next to this module, else the platform's default name."""
@@ -369,7 +367,8 @@ class Session:
         _check(_load().fh_session_write_rgba(self._h, slot, arr, n))
 
     def write_mask(self, mask) -> None:
-        """The protection mask (protection_mask=True): width * height bytes, 0 interpolates; applies from the next pair."""
+        """The protection mask (protection_mask=True): width * height bytes, 0 interpolates; applies from the next
+        pair."""
         arr, n = _bytes(mask)
         _check(_load().fh_session_write_mask(self._h, arr, n))
 
@@ -419,7 +418,8 @@ class Session:
 
 
 class Classification:
-    """What Stream.classify found: kind ('motion' | 'cut' | 'hold'), mean, max (0..1), black, motion (the Pacer's units)."""
+    """What Stream.classify found: kind ('motion' | 'cut' | 'hold'), mean, max (0..1), black, motion (the Pacer's
+    units)."""
 
     def __init__(self, c: _Classification):
         self.kind = _KIND.get(c.kind, "motion")
@@ -508,7 +508,8 @@ class Stream:
         return bool(_check(_load().fh_stream_real_replaced(self._h)))
 
     def generate(self, t: float, out: int) -> bool:
-        """True when the output slot holds the frame, False when the source frame is enough (t 0 with no re-timing, or a held frame in video mode)."""
+        """True when the output slot holds the frame, False when the source frame is enough (t 0 with no re-timing, or
+        a held frame in video mode)."""
         return _check(_load().fh_stream_generate(self._h, self._e._h, t, out)) == 1
 
     def read(self, out: int) -> bytes:
@@ -636,7 +637,8 @@ class Pacer:
         _check(_load().fh_pacer_skipped(self._h, request))
 
     def wants_pair(self) -> bool:
-        """After `source_frame`: whether the pair that frame closed will be generated from; False: `Stream.push_idle`."""
+        """After `source_frame`: whether the pair that frame closed will be generated from; False:
+        `Stream.push_idle`."""
         return _check(_load().fh_pacer_wants_pair(self._h)) == 1
 
     def cost_sample(self, now_ms: float, stage: str, ms: float) -> bool:

@@ -1,6 +1,6 @@
 enable f16;
 enable wgpu_cooperative_matrix;
-// Implicit-GEMM key test: can coopLoad read a matrix from SHARED (workgroup) memory?
+// Probe for implicit GEMM: can coopLoad read a matrix from workgroup memory?
 @group(0) @binding(0) var<storage, read> src: array<f16>;
 @group(0) @binding(1) var<storage, read> bmat: array<f16>;
 @group(0) @binding(2) var<storage, read> zero: array<f32>;

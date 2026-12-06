@@ -11,7 +11,6 @@
 #define W 256
 #define H 192
 
-/* a soft pattern shifted dx pixels to the right */
 static void frame(float dx, uint8_t* v) {
     for (int y = 0; y < H; y++) {
         float w = y * 0.05f;

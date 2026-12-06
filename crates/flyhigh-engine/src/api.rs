@@ -1,15 +1,13 @@
-//! Library contract for hosts ("plug the runtime in and frame generation works"): an `Engine` holds the GPU and the
-//! model once; a `Generator` takes source frames in display order and returns the frames to display, in order, with
-//! their phase. Two modes:
+//! CPU convenience over the Core: an `Engine` holds the GPU and the model; a `Generator` takes source frames in display
+//! order and returns the frames to display, in order, with their phase. Two modes:
 //! - `Mode::Realtime`: no lookahead. `push(f_n)` returns the in-betweens of (f_{n-1}, f_n) followed by f_n itself, so
 //!   the host presents them at the source interval / factor. Games, capture.
 //! - `Mode::Video`: one source frame of lookahead. `push(f_n)` returns the outputs of the interval [f_{n-2}, f_{n-1}):
-//!   the real slot and the in-betweens. With `cadence` on, elements animated on 2s over a pan on 1s (anime) are
-//!   re-timed onto their smooth trajectory using the neighbouring pairs (every displayed frame is then synthesised,
-//!   see `gmhs.rs` / vault "Cadence smoothing"). Video players, the browser extension on videos.
+//!   the real slot and the in-betweens. With `cadence` on, elements animated on 2s over a pan on 1s are re-timed onto
+//!   their smooth trajectory, and every displayed frame is then synthesised. Video players.
 //!
 //! Frames are CPU RGBA8 here (`w * h * 4` bytes) on top of the texture-path generator (`gen_tex.rs`), which GPU hosts
-//! (the browser, the desktop player) use directly without any readback.
+//! use directly without any readback.
 use crate::gen_tex::{GenTex, TexMode, TexOptions};
 pub use crate::gmhs::PairStats;
 pub use crate::{default_internal, EngineOptions, DEFAULT_REPAIR, DEFAULT_STATIC_FRAMES, DEFAULT_STATIC_TOLERANCE};
@@ -80,7 +78,7 @@ pub enum Mode {
 pub struct Options {
     pub width: u32,
     pub height: u32,
-    /// fine-flow iterations, 1..3 (default 1 = fastest; 2 = a little better on hard motion)
+    /// fine-flow iterations, 1..3 (default 1 = fastest; higher helps on hard motion)
     pub k: u32,
     /// network resolution ("rung"); None = the frame size. Default: `default_internal` (480-line rung above 960 px).
     /// Keep it <= ~540p-equivalent: the model is scale-specific
@@ -101,7 +99,7 @@ pub struct Options {
     /// static protection: largest per-channel change, 0..255 levels, still counted as unchanged (default 4)
     pub static_tolerance: u32,
     /// fast render: sample the source frames with hardware bilinear filtering instead of the model's bicubic render
-    /// (same picture, much cheaper per generated frame); realtime mode
+    /// (cheaper per generated frame); realtime mode
     pub fast_render: bool,
     /// with fast_render: the network's t-dependent stage runs once per source pair (t = 0.5) and the other phases scale
     /// its motion linearly; each further generated frame then costs only the render (3x / 4x and up)

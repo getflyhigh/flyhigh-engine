@@ -1,6 +1,6 @@
 //! Texture-path generator (native and browser): the host keeps its frames in GPU textures (a ring the runtime owns and
 //! the host writes into), the runtime runs the pair stage on any two slots and synthesises output frames into storage
-//! texture views — no CPU bytes anywhere. Same contract as `api::Generator`:
+//! texture views, with no CPU bytes. Same contract as `api::Generator`:
 //! - Realtime: `push_slot(s)` runs the pair (previous slot, s); `generate(t, out)` synthesises phase t of that pair.
 //! - Video: one frame of lookahead and three rotating pair contexts (prev / cur / next). `push_slot(s)` runs the pair
 //!   (previous, s) in the "next" context; the interval that can now be generated is [f_{n-2}, f_{n-1}) = the "cur"
@@ -48,9 +48,9 @@ pub enum TexMode {
 }
 
 /// Frame size, fine iterations, network size, mode, repair level (0..2; cadence needs >= 1 and raises 0 to 1),
-/// cadence re-timing (video mode only), render sampler (None = the model's), static protection (`NetOpts::keep_static`),
-/// fast render (`NetOpts::fast_render`, realtime mode), linear_t (with fast
-/// render: the t-dependent network runs once per pair at t = 0.5, other phases scale its motion linearly).
+/// cadence re-timing (video mode only), render sampler (None = the model's), static protection
+/// (`NetOpts::keep_static`), fast render (`NetOpts::fast_render`, realtime mode), linear_t (with fast render: the
+/// t-dependent network runs once per pair at t = 0.5, other phases scale its motion linearly).
 #[derive(Clone, Debug)]
 pub struct TexOptions {
     pub w: u32,
@@ -74,7 +74,8 @@ pub struct TexOptions {
     pub precise: bool,
 }
 impl TexOptions {
-    /// defaults: k 1, internal size `default_internal`, realtime, repair `DEFAULT_REPAIR`, no cadence, model sampler, no static protection
+    /// defaults: k 1, internal size `default_internal`, realtime, repair `DEFAULT_REPAIR`, no cadence, model sampler,
+    /// static protection on
     pub fn new(w: u32, h: u32) -> TexOptions {
         let precise = crate::options::precise_default() && crate::options::precise_applies(w, h);
         let (iw, ih) = if precise { crate::options::precise_internal(w, h) } else { crate::default_internal(w, h) };
@@ -254,7 +255,7 @@ impl GenTex {
             static_tolerance: opts.static_tolerance,
             fast_render: opts.fast_render && opts.mode == TexMode::Realtime,
             protection_mask: opts.protection_mask,
-            // TODO: games (realtime) only; video and anime keep the soft blend until someone measures it there
+            // TODO: realtime only; video keeps the soft blend until it is validated there
             decisive: crate::options::decisive_default() && opts.mode == TexMode::Realtime,
             still: crate::options::still_default() && opts.mode == TexMode::Realtime,
             near: opts.near,
@@ -363,7 +364,7 @@ impl GenTex {
         self.outs.push((t, v));
         self.outs.len() - 1
     }
-    /// The protection mask (`TexOptions::protection_mask`) into every session of the generator (video mode rotates three).
+    /// Writes the protection mask (`TexOptions::protection_mask`) into every session of the generator.
     pub fn write_mask(&self, gpu: &Gpu, mask: &[u8]) -> Result<()> {
         self.sess.iter().try_for_each(|s| s.write_mask(gpu, mask))
     }
@@ -501,7 +502,8 @@ impl GenTex {
             }
         }
     }
-    /// Take the pending statistics readback (Video + cadence); the caller awaits `finish` and passes the result to `set_stats`.
+    /// Take the pending statistics readback (Video + cadence); the caller awaits `finish` and passes the result to
+    /// `set_stats`.
     pub fn take_stats(&mut self) -> Option<PendingPairStats> {
         self.pending.take()
     }
@@ -554,9 +556,9 @@ impl GenTex {
     pub fn retime(&self, t: f32) -> Option<Retime> {
         self.retime_for(t)
     }
-    /// GPU time (ms, timestamp queries) of one more generated frame of the current pair in this configuration, written to
-    /// output slot `out`: the render alone with linear_t, else the t-dependent network plus the render. None before a
-    /// pair exists or in video mode.
+    /// GPU time (ms, timestamp queries) of one more generated frame of the current pair, written to output slot `out`:
+    /// the render alone with linear_t, else the t-dependent network plus the render. None before a pair exists or in
+    /// video mode.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn frame_cost_ms(&self, gpu: &Gpu, out: usize) -> Option<f64> {
         if self.opts.mode != TexMode::Realtime || self.slots.len() < 2 || out >= self.outs.len() {

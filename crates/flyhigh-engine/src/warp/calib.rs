@@ -11,9 +11,9 @@ use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CalibOptions {
-    /// Frames the fit looks back over.
+    /// How far back the fit looks, in ms.
     pub window_ms: f64,
-    /// The latest lag searched; a cloud stream with a slow network can show input 150 ms late.
+    /// The latest lag searched, in ms: a cloud stream on a slow network shows input late.
     pub max_lag_ms: f64,
     pub lag_step_ms: f64,
     /// Correlation that turns the warp on, and the one below which it turns off.
@@ -187,7 +187,7 @@ impl InputCalibrator {
         self.state.r = r;
         self.state.lag_ms = lag;
         self.state.gain_x = gx;
-        // HACK: no vertical gain yet: borrow the horizontal one (same sensitivity) and hope the axis is not inverted
+        // HACK: no vertical gain yet: borrow the horizontal one (same sensitivity), assuming the axis is not inverted
         let x: Vec<f64> = pairs.iter().map(|p| self.counts_between(p.t0 - lag, p.t1 - lag).1).collect();
         let y: Vec<f64> = pairs.iter().map(|p| p.sy).collect();
         match robust_fit(&x, &y) {

@@ -71,8 +71,8 @@ def texbench(configs, runs):
     rows, seen = [], set()
     for args, env, required in configs:
         r = None
-        # the autotune picks between candidates a few percent apart, so one process run swings up to 10%: the row is the
-        # best of `runs` processes (texbench itself already takes the min of 30 repetitions inside a run)
+        # the autotune picks between close candidates, so a single process run swings: the row is the best of `runs`
+        # processes (texbench itself already takes the min of its repetitions inside a run)
         for _ in range(runs):
             out = run(["texbench", *args, "--json"], env, required)
             if out is None:

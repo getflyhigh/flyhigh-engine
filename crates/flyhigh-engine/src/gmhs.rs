@@ -117,7 +117,7 @@ pub struct CompP {
     pub h: u32,
 }
 
-/// cost-map grid: `DS` network px per cell (the decision is smoothed over ~60 px anyway; 2 keeps the stage ~0.2 ms)
+/// cost-map grid: `DS` network px per cell; the decision is smoothed over a much wider window, so finer buys nothing
 pub const DS: u32 = 2;
 
 pub const PIPES: [(&str, &str, &str); 10] = [
@@ -144,9 +144,9 @@ pub fn maps_of(sess: &SessionExt) -> Option<(Tensor, u32, u32)> {
 }
 
 /// Steps that rewrite `flow` (the plain E8 flow of the pair stage, `[4][h8][w8]`, network px) in place. `a`, `b`: the
-/// network-resolution inputs; `full_w`: the padded full-frame width (the prototype's window sizes are defined at half
-/// of the full frame, so they scale with network px per half-frame px). `level`: 1 or 2 (see above). Returns the maps
-/// when `keep` (cadence smoothing reads them after the pair).
+/// network-resolution inputs; `full_w`: the padded full-frame width (the window sizes are defined at half of the full
+/// frame, so they scale with network px per half-frame px). `level`: 1 or 2 (see above). Returns the maps when `keep`
+/// (cadence smoothing reads them after the pair).
 pub fn gm_steps(
     gpu: &Gpu,
     a: &Tensor,
@@ -214,7 +214,7 @@ pub fn gm_steps(
 
 /// Jump / hold classification of a pair: `area` = fraction of the frame whose motion differs from the global affine
 /// motion by more than the jump threshold, `residual` = mean of that difference (network px). A pair is a "jump" of
-/// an element animated on 2s when area > 0.5 % and residual > 4 * s px (= 8 half-frame px, the prototype's rule).
+/// an element animated on 2s when area > 0.5 % and residual > 4 * s px (= 8 half-frame px).
 /// `changed` = fraction of cells whose plain luma change exceeds CHANGE_THR: exactly 0 for a held drawing on a still
 /// shot, > 0 for any new drawing however slow (the still-shot cadence detector in `gen_tex`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -222,7 +222,8 @@ pub struct PairStats {
     pub area: f32,
     pub residual: f32,
     pub jump: bool,
-    /// most of the frame moves against the global motion or the residual is huge: a scene cut / history break, never re-timed across
+    /// most of the frame moves against the global motion or the residual is huge: a scene cut / history break, never
+    /// re-timed across
     pub cut: bool,
     pub changed: f32,
     /// mean model mismatch (0..1), diagnostics
@@ -339,8 +340,7 @@ pub fn pair_stats(gpu: &Gpu, sess: &SessionExt, sc: &CadenceScratch) -> anyhow::
 /// One re-timed output frame: background = the `bg` session's mid at its phase, element = the `elem` session's mid at
 /// its phase (each given as (session, phase)), composited with the element mask of the `mask` session (dilated jump
 /// region; the whole frame when its flag is set, a still shot) minus the cells where that session's model could not
-/// match the frames,
-/// written to output slot `slot` (view `out_view`, rgba8unorm storage).
+/// match the frames, written to output slot `slot` (view `out_view`, rgba8unorm storage).
 pub fn composite_frame(
     gpu: &Gpu,
     sc: &CadenceScratch,
@@ -362,7 +362,6 @@ pub fn composite_frame(
     gpu.replay(&st);
     elem.set_t(gpu, te);
     let mut st: Vec<Step> = elem.plan_mid.iter().map(clone_step).collect();
-    // element mask: threshold the displacement difference (6 full px), dilate (box 15, > 0.3), soften (box 30)
     if !full {
         st.extend(sc.cached((K_MASK, sid(mask_from), 0), || {
             let spx = s / 2.0 / DS as f32; // cost cells per full-frame px

@@ -1,4 +1,3 @@
-// The Pacer without a GPU: estimators and planners, then sessions replayed from synthetic and recorded traces.
 use flyhigh_engine::pacer::costs::RollingCost;
 use flyhigh_engine::pacer::display::measure_display_hz;
 use flyhigh_engine::pacer::plan::{plan_source_cadence, Kind};

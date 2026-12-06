@@ -1,5 +1,3 @@
-//! Kernel self-tests against the PyTorch fixture dumps and the full-graph parity golden (the default command).
-
 use super::{coop_tests, model_dir, psnr, read_f32, repo_root};
 use anyhow::Result;
 use flyhigh_engine::*;
@@ -88,8 +86,8 @@ fn test_kernels(gpu: &Gpu, blob: &Blob, fixdir: &std::path::Path) -> Result<bool
         let got = gpu.readback(&out.buf, out.n());
         let want = read_f32(&fixdir.join(format!("{}_out.f32", tag)))?;
         let maxd = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
-        let ok = got.len() == want.len() && maxd < 2e-2;
-        all &= ok; // f16 precision
+        let ok = got.len() == want.len() && maxd < 2e-2; // f16 precision
+        all &= ok;
         println!("  {:<12} {:<8} maxΔ {:.2e}  -> {}", tag, kind, maxd, if ok { "PASS" } else { "FAIL" });
     }
     Ok(all)
@@ -202,8 +200,6 @@ fn test_parity(gpu: &Gpu, blob: &Blob, fixdir: &std::path::Path) -> Result<bool>
     Ok(ok)
 }
 
-/// Kernel self-tests against the PyTorch fixture dumps and the full-graph parity golden; the tensor-core probes first
-/// unless FH_NO_COOP is set. Exits 1 on a failure.
 pub fn run() -> Result<()> {
     if std::env::var_os("FH_NO_COOP").is_none() {
         coop_tests::coop_shared_test();

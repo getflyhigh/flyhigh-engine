@@ -1,13 +1,11 @@
-//! The Pacer: a pure scheduler between source frames with timestamps and a display with ticks. The host feeds
-//! events with its own clock (milliseconds, monotonic); the Pacer answers what to present on this tick and which
-//! frames to generate for the coming ones. It never calls the GPU and never reads a clock, so a recorded trace
-//! replays exactly ([`trace`]).
+//! The Pacer: a pure scheduler between timestamped source frames and display ticks. The host feeds events with its
+//! own monotonic clock in milliseconds. It never calls the GPU and never reads a clock, so a recorded trace replays
+//! exactly ([`trace`]).
 //!
 //! Per display tick the host calls [`Pacer::display_tick`], presents `tick.present` (or nothing), generates
 //! `tick.generate` through the Stream and reports each with [`Pacer::generated`]. Per source frame, once its kind is
-//! known, the host calls [`Pacer::source_frame`], generates the requests it returns (mids of the previous pair that
-//! must go out before the pair changes) and then pushes the frame into the Stream. Costs come from the Stream's
-//! measurements through [`Pacer::cost_sample`].
+//! known, the host calls [`Pacer::source_frame`], generates the requests it returns (they must go out before the pair
+//! changes) and then pushes the frame into the Stream. Costs come in through [`Pacer::cost_sample`].
 pub mod control;
 pub mod costs;
 pub mod display;
@@ -74,7 +72,7 @@ pub struct Request {
     /// The interval's real slot re-timed (cadence): `t` is 0 and the result replaces the queued source frame. The
     /// Stream may answer that the source is enough; the host then calls [`Pacer::skipped`].
     pub retime: bool,
-    /// A probe: run so the cost sample teaches the controller, whatever the budget says.
+    /// A probe: generate it even over budget, so its cost sample reaches the controller.
     pub probe: bool,
 }
 
@@ -99,31 +97,29 @@ pub struct Tick {
     pub dropped: u32,
 }
 
-/// Every heuristic of the Pacer (ARCHITECTURE.md) with its default: what to present on a display tick and what to generate
-/// for the coming ones. Times in milliseconds, rates in Hz. They may change live (`set_options`); the defaults are
-/// tuned on the recorded sessions in `crates/flyhigh-engine/tests/traces/`.
+/// The Pacer's settings: what to present on a display tick and what to generate for the coming ones. Times in
+/// milliseconds, rates in Hz. They may change live (`set_options`); the defaults are tuned on the recorded sessions in
+/// `crates/flyhigh-engine/tests/traces/`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Options)]
 #[serde(default, deny_unknown_fields)]
 pub struct PacerOptions {
-    /// How many frames to generate per source frame: a fixed factor (benchmarks and players that want exactly 2x),
-    /// Auto (as many as the display and the GPU allow, capped by motion: whole factors where the display runs at a
-    /// whole multiple of the source rate, else every tick or every nth tick of the display at its own media time,
-    /// so 24 fps on a 60 Hz display is 60 even pictures and not 48 uneven ones), the display's rate, or a target
-    /// rate.
+    /// How many frames to generate per source frame: a fixed factor (exactly Nx), Auto (as many as the display and
+    /// the GPU allow, capped by motion), the display's rate, or a target rate. Auto uses whole factors where the
+    /// display runs at a whole multiple of the source rate, else an even grid on the display's ticks (24 fps on 60 Hz
+    /// is 60 even pictures, not 48 uneven ones).
     #[option(
         values = "Auto, Factor(n), DisplayHz, Target(fps)",
         c = "mode (0 auto, 1 factor, 2 display Hz, 3 target), factor, target_fps"
     )]
     pub mode: RateMode,
-    /// The ceiling of Auto.
+    /// The highest factor Auto may use.
     #[option(values = "1 to 8")]
     pub max_factor: u32,
     /// Auto capped at this many presentations per second: a strict ceiling, never raised to the 2x floor. Off = the
     /// display's rate.
     #[option(values = "off, or a rate", c = "fps_limit (0 = off)")]
     pub fps_limit: Option<f64>,
-    /// The generated interval is one source frame back: the Stream's video mode with its lookahead, where the real
-    /// slot may still be re-timed.
+    /// Generate one source interval back (the Stream's video mode), so the real slot may still be re-timed.
     #[option(values = "on, off", c = "lookahead (0, 1)")]
     pub lookahead: bool,
     /// The measured refresh rate is a ceiling on the output rate. Off lets the GPU generate above it; the extra frames
@@ -144,18 +140,18 @@ pub struct PacerOptions {
     /// The least presentation delay: how far ahead of their arrival source frames are shown, so that their in-betweens
     /// have time to be generated.
     pub delay_floor_ms: f64,
-    /// For games and anything driven by a hand on a mouse: the presentation delay is the least that still lets the
-    /// in-betweens be generated, (1 - 1/N) of a source interval at factor N plus the measured pair and frame cost,
-    /// and the arrival jitter, instead of the video window (`delay_floor_ms`) with its 25 ms reserve. At
-    /// 60 fps that is 10 to 15 ms instead of 60. Auto and a fixed factor; the exact modes keep their own delay.
+    /// For games and anything driven by a mouse: the presentation delay is the least that still lets the in-betweens
+    /// be generated ((1 - 1/N) of a source interval at factor N, plus the measured pair and frame cost and the arrival
+    /// jitter) instead of the video window (`delay_floor_ms`). Auto and a fixed factor only; the exact modes keep
+    /// their own delay.
     #[option(values = "on, off", c = "low_latency (0, 1)")]
     pub low_latency: bool,
-    /// The most presentation delay the controller may grow to (the exact modes may grow further, to 2500).
+    /// The most presentation delay the controller may grow to (the exact modes may grow to 2500).
     pub delay_max_ms: f64,
     /// How late a frame may still be shown, in output intervals; later ones are dropped for the newest due one.
     pub lateness_intervals: f64,
-    /// Pending presentations the queue holds. The capacity over the delay is the most frames a second in flight (24
-    /// at 68 ms: 353); a factor that asks for more steps down.
+    /// Pending presentations the queue holds. Capacity over the delay caps the frames a second in flight; a factor
+    /// that asks for more steps down.
     pub queue_capacity: usize,
     /// Memory of the drop pressure integrator: how long a drop keeps weighing.
     pub pressure_tau_ms: f64,
@@ -171,27 +167,25 @@ pub struct PacerOptions {
     pub recovery_after_ms: f64,
     /// Drops within this window after a host stall are not charged to the GPU.
     pub stall_window_ms: f64,
-    /// Stalls per 2 s above which they stop being exempt: that often, the GPU is the problem after all.
+    /// Stalls per 2 s above which they stop being exempt: that often, the GPU is the cause.
     pub stall_rate_limit: f64,
-    /// Drops exempt after a mode change (fullscreen, resize): the reflow stall is not a GPU limit (the extension's
-    /// measured fullscreen reflow).
+    /// How long drops stay exempt after a mode change (fullscreen, resize): the reflow stall is not a GPU limit.
     pub settle_ms: f64,
-    /// Fewer in-betweens on fast scenes, where they are worth less and cost the same. On a display that runs at a whole
-    /// multiple of the source rate the limit rounds up to a factor that lands evenly on its ticks.
+    /// Fewer in-betweens on fast scenes, where they are worth less and cost the same. On a display at a whole multiple
+    /// of the source rate the limit rounds up to a factor that lands evenly on its ticks.
     #[option(values = "on, off", c = "motion_adaptive (0, 1)")]
     pub motion_adaptive: bool,
-    /// The host's present spacing limit: presentations closer than this are held to it. The Firefox adapter sets 7
-    /// (its compositor stalls 40 to 90 ms below that); 0 = none.
+    /// The host's present spacing limit: presentations closer than this are held to it; 0 = none. For a compositor
+    /// that stalls on closer presents (the Firefox adapter sets 7).
     pub min_present_interval_ms: f64,
     /// Media seconds per wall second (a player's speed).
     pub playback_rate: f64,
-    /// The GPU cost assumed per generated frame until the first measurement (10 ms at 848 x 480; scale with the
-    /// output resolution).
+    /// The GPU cost assumed per generated frame until the first measurement. The default fits 848 x 480; scale it
+    /// with the output resolution.
     pub mid_cost_seed_ms: f64,
     /// The pair cost assumed until the first measurement.
     pub pair_cost_seed_ms: f64,
-    /// The host measures GPU time with timestamp queries: cost probes are only useful when their cost comes back. Off =
-    /// the seeds stay.
+    /// The host measures GPU time with timestamp queries; cost probes run only then. Off = the seeds stay.
     #[option(values = "on, off", c = "gpu_timestamps (0, 1)")]
     pub gpu_timestamps: bool,
 }
@@ -234,8 +228,7 @@ impl Default for PacerOptions {
 pub use crate::options::OptionsError;
 
 impl PacerOptions {
-    /// The presentation delay a reset starts from: the video floor, or with `low_latency` at most 30 ms (its working
-    /// point at 30 to 60 fps sources lies below; the controller settles there within a few frames).
+    /// The presentation delay a reset starts from: the video floor, or with `low_latency` at most 30 ms.
     pub fn start_delay_ms(&self) -> f64 {
         if self.low_latency {
             self.delay_floor_ms.min(30.0)
@@ -335,7 +328,7 @@ impl PacerOptions {
 const EXACT_DELAY_MAX_MS: f64 = 2500.0;
 /// A factor change is a visible hitch: unforced, it waits until asked this long and `AUTO_HOLD_MS` after the last.
 const AUTO_ASK_MS: f64 = 250.0;
-/// Source frames in a row that must agree before Auto moves between factors and the exact grid (see `auto_grid_hz`).
+/// Source frames in a row that must agree before Auto switches between factors and the exact grid.
 const AUTO_GRID_VOTES: u32 = 4;
 /// The grid needs no 2x: 60 fps on 75 Hz is 75 even pictures at their own media time.
 const AUTO_GRID_MIN_RATIO: f64 = 1.15;
@@ -607,9 +600,9 @@ impl Pacer {
         self.backlog_since = None;
     }
 
-    /// A fullscreen change, a resize: the reflow stalls ticks and delivery, which is not a GPU limit. Drops are
-    /// exempt for `settle_ms`; the controller and every cost estimate restart, the present cost too, since a host's
-    /// work per present (an upscale) depends on the mode.
+    /// A fullscreen change or a resize. Drops are exempt for `settle_ms` (the reflow stall is not a GPU limit); the
+    /// controller and every cost estimate restart, the present cost too, since a host's work per present depends on
+    /// the mode.
     pub fn mode_change(&mut self, now: f64) {
         self.log(TraceEvent::ModeChange { t: now });
         self.seen = self.seen.max(now);
@@ -841,7 +834,7 @@ impl Pacer {
         skip
     }
 
-    /// The display tick: the heartbeat.
+    /// One display tick: what to present now and what to generate for the coming ticks.
     pub fn display_tick(&mut self, now: f64) -> Tick {
         self.log(TraceEvent::Tick { t: now });
         self.seen = self.seen.max(now);
@@ -899,7 +892,7 @@ impl Pacer {
             let entry = self.queue.present(index);
             let late = now - entry.due;
             if self.control.settled(now) {
-                // learn fast, forget slowly; the tail decays over ~700 ms so the delay pre-buffers delivery bursts
+                // learn fast, forget slowly; the decaying tail lets the delay pre-buffer delivery bursts
                 self.late_avg = if late > self.late_avg {
                     self.late_avg * 0.7 + late * 0.3
                 } else {
@@ -1093,7 +1086,8 @@ impl Pacer {
         self.opts.exact_cadence() || self.auto_exact
     }
 
-    /// Snaps to the measured tick period (0.1 % off slips a tick every 4 s at 240 Hz); a multiple of the source stays.
+    /// Snaps to the measured tick period, since a tiny rate error slips a tick every few seconds; a multiple of the
+    /// source stays.
     fn on_ticks(&self, output_hz: f64) -> f64 {
         let tick_hz = 1000.0 / self.display.period_ms();
         let k = (tick_hz / output_hz).round();

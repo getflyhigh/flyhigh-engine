@@ -291,11 +291,10 @@ impl SourceEstimator {
     }
 
     /// The PLL-smoothed schedule clock: decode jitter must not shake presentation. While frames arrive within one and
-    /// a half display ticks (`tick_ms`) of it, it steps by each frame's own timestamp step (`step_ms`, wall time),
-    /// scaled by how fast frames have really come against their timestamps over the last two seconds, and follows the
-    /// arrivals only slowly. A source without timestamps or with a delivery that wanders further steps by the
-    /// arrival EMA and follows the arrivals at 8 %. Both resync hard on seeks and stalls (more than 80 ms off).
-    /// Timestamps lead because arrivals land on the display's ticks, and an average of them drifts across the ticks.
+    /// a half display ticks (`tick_ms`) of it, it steps by each frame's timestamp step (`step_ms`, wall time) scaled by
+    /// the recent real pace, and follows the arrivals only slowly; otherwise it steps by the arrival EMA. Both resync
+    /// hard on seeks and stalls. Timestamps lead because arrivals land on the display's ticks, and an average of them
+    /// drifts across the ticks.
     pub fn advance_clock(&mut self, now: f64, step_ms: Option<f64>, tick_ms: f64) -> f64 {
         let step = step_ms.filter(|d| plausible_frame_step(*d));
         match step {

@@ -1,5 +1,5 @@
-//! `Engine`: the device the engine runs on, its compiled kernels and its autotune table (ARCHITECTURE.md). One per device;
-//! models and sessions share it. Create one, or bring the device an application already has.
+//! `Engine`: the device the engine runs on, its compiled kernels and its autotune table (ARCHITECTURE.md). One per
+//! device; models and sessions share it. Create one, or bring the device an application already has.
 use crate::gpu::dxc::ShaderCompiler;
 use crate::gpu::memory::MemoryReport;
 use crate::{EngineOptions, Gpu};
@@ -28,8 +28,8 @@ pub struct DeviceInfo {
     /// Timestamp queries: GPU time per stage can be measured.
     pub timestamps: bool,
     pub bgra_storage: bool,
-    /// DX12 only: the HLSL compiler wgpu loaded. `Fxc` means `dxcompiler.dll` was not found (`EngineOptions::dxc_path`):
-    /// slow kernel compiles and the f32 kernels.
+    /// DX12 only: the HLSL compiler wgpu loaded. `Fxc` means `dxcompiler.dll` was not found
+    /// (`EngineOptions::dxc_path`): slow kernel compiles and the f32 kernels.
     pub shader_compiler: Option<ShaderCompiler>,
 }
 

@@ -162,7 +162,7 @@ pub fn resolve_output_rate(i: &RateInputs) -> OutputPlan {
     plan.compute_capacity_hz = Some(compute_capacity);
     plan.runtime_capacity_hz = Some(runtime_capacity);
     let tolerance = (minimum * VIDEO_RATE_MATCH_TOLERANCE).max(0.01);
-    // the 2x gate uses the nominal snap (120 Hz panels read ~118); scheduling stays on the measured capacity
+    // the 2x gate uses the nominal snap (panels read a little under it); scheduling stays on the measured capacity
     let snapped_nominal = d.raw_hz > 0.0
         && d.display_hz != d.capacity_hz
         && ((d.raw_hz - d.display_hz) / d.display_hz).abs() <= NOMINAL_RATE_TOLERANCE;
@@ -286,7 +286,7 @@ pub struct AutoInputs {
     /// Whether to keep to the display's cadence (see `auto_factor`).
     pub even_cadence: bool,
     /// The decoded cadence the cadence rule matches against the display. `source_hz` is the fastest recent interval,
-    /// a GPU budget's pessimism: millisecond timestamps (41 and 42 ms at 23.976 fps) read 24.39 there.
+    /// a GPU budget's pessimism that millisecond timestamps push above the real rate.
     pub cadence_hz: f64,
     pub limit_to_display: bool,
     pub queue_capacity_hz: f64,

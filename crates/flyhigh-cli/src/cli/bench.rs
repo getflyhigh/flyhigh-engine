@@ -1,5 +1,3 @@
-//! `bench`: GPU time per generated frame on procedural frames through a PlanSession, for K = 1, 2, 3.
-
 use super::{model_dir, net_from_env, parse_size};
 use anyhow::Result;
 use flyhigh_engine::*;

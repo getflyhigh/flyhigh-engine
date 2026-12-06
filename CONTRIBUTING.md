@@ -63,8 +63,9 @@ These are the rules the engine is built under; a pull request that follows them 
 4. **Each layer uses only the public API of the layer below.** The Pacer knows no textures, the Stream no clocks.
 5. **Numbers come with their setup.** A measurement in a doc or a commit message names the GPU, the backend, the
    resolution and the date; the platforms matrix and the baselines are the reference.
-6. **Comments say why, not what.** The code says what it does; a comment carries the reason, the measurement or the
-   invariant a reader cannot see. Doc comments on public items are the documentation.
+6. **Comments say why, not what.** The code says what it does; a comment carries the reason or the invariant a reader
+   cannot see. Measurements and history go in the commit message. Doc comments on public items are the
+   documentation: what a caller needs, in a sentence or two.
 7. **Errors, not panics, in the library.** A bad option names its field and the reason; a bad state names the state.
    `unwrap` and `expect` belong to tests and tools.
 8. **Everything in English**, in code, comments, documentation and commit messages.

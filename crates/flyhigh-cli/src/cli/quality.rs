@@ -1,5 +1,3 @@
-//! `quality`: the quality regression on ground-truth triplets through `api::Generator`, against a saved baseline.
-
 use super::model_dir;
 use anyhow::{Context, Result};
 use serde_json::Value;

@@ -88,9 +88,10 @@ pub(crate) unsafe fn write_json(s: &str, buf: *mut c_char, cap: usize) -> i32 {
 /// Options for `fh_generator_create`; start from `fh_options_default(w, h)`. `k` 1..3 (0 = default 1); `internal_w/h`
 /// 0 = automatic (the 480-line rung for frames above 960 px, else the frame size); `mode` 0 = realtime, 1 = video (one
 /// frame of lookahead); `repair` 0/1/2 (default 1: a zero-filled struct turns repair OFF); `cadence` 0/1 (video only);
-/// `render_sampling` 0 = the model's, 1 = bilinear, 2 = bicubic; `keep_static` 0/1 static protection (HUD, logos), `static_frames` unchanged frames before protecting (0 = default 8),
-/// `static_tolerance` levels still counted as unchanged (default 4); `fast_render` 1 = texture-sampled render (same
-/// quality, cheaper per generated frame), `linear_t` 1 = the t-dependent network once per pair (with fast_render).
+/// `render_sampling` 0 = the model's, 1 = bilinear, 2 = bicubic; `keep_static` 0/1 static protection (HUD, logos);
+/// `static_frames` unchanged frames before protecting (0 = default 8); `static_tolerance` levels still counted as
+/// unchanged (default 4); `fast_render` 1 = texture-sampled render (same quality, cheaper per generated frame);
+/// `linear_t` 1 = the t-dependent network once per pair (with fast_render).
 #[repr(C)]
 pub struct FhOptions {
     pub width: u32,

@@ -1,11 +1,10 @@
 //! The GPU cost of one stage (pair, mid, present) as the scheduler believes it.
 use std::collections::VecDeque;
 
-/// Median of the last 16 timestamp samples, joined with attack and slow release: GPU timestamps exclude queue
-/// backlog, so a slower content-dependent sample is real work and must tighten admission at once; relaxation is
-/// gradual so one fast scene does not re-inflate the factor. A spike that is over is the exception: once the last
-/// [`RollingCost::SPIKE_OVER_AFTER`] samples all sit far under the value, the older ones came from a GPU busy with
-/// other work (a game, another tab) and are forgotten, so admission is back in a few samples instead of tens.
+/// Median of the last 16 timestamp samples with fast attack and slow release: GPU timestamps exclude queue backlog,
+/// so a slower sample is real work and must tighten admission at once; relaxation is gradual so one fast scene does
+/// not re-inflate the factor. Exception: once the last [`RollingCost::SPIKE_OVER_AFTER`] samples all sit far under
+/// the value, the older ones came from a GPU busy with other work and are forgotten.
 #[derive(Default, Debug, Clone)]
 pub struct RollingCost {
     samples: VecDeque<f64>,

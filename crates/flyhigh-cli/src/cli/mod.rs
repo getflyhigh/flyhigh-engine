@@ -1,5 +1,3 @@
-//! The subcommands of the developer binary and what they share: the model directory, the CLI network options, fixture readers, the WxH parser.
-
 pub mod bench;
 pub mod classify;
 pub mod coop_tests;
@@ -17,7 +15,6 @@ use anyhow::{Context, Result};
 use flyhigh_engine::{Blob, NetOpts, DEFAULT_REPAIR};
 use std::path::{Path, PathBuf};
 
-/// `WxH` -> (w, h), for the `--internal` options.
 pub fn parse_size(s: &str) -> Result<(u32, u32), String> {
     let (w, h) = s.split_once('x').ok_or_else(|| format!("'{s}' is not WxH"))?;
     Ok((w.parse().map_err(|e| format!("width: {e}"))?, h.parse().map_err(|e| format!("height: {e}"))?))
@@ -35,12 +32,10 @@ pub fn psnr(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-/// The repository root (two levels above this crate).
 pub fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-/// Model directory (graph.json + flyhighfg.json/.bin): FH_MODEL_DIR, else `models/` of this repository.
 pub fn model_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("FH_MODEL_DIR") {
         return PathBuf::from(d);

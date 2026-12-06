@@ -1,6 +1,6 @@
 enable f16;
 enable wgpu_cooperative_matrix;
-// Minimal Tensor-Core proof: one 16x16x16 f16 matmul C = A * B via cooperative matrix
+// Cooperative-matrix probe: one 16x16x16 f16 matmul C = A * B
 @group(0) @binding(0) var<storage, read> a: array<f16>;
 @group(0) @binding(1) var<storage, read> b: array<f16>;
 @group(0) @binding(2) var<storage, read_write> c: array<f16>;

@@ -83,14 +83,13 @@ impl AutoController {
         now >= self.settle_until
     }
 
-    /// The host's loop stood still (GC, layout, another script, a compositor stall): load ~ stalls per 2 s.
+    /// The host's loop stood still (GC, layout, a compositor stall). The load approximates stalls per 2 s.
     pub fn stall(&mut self, now: f64) {
         self.stall_load = self.stall_load * libm::exp((self.stall_t - now) / 2000.0) + 1.0;
         self.stall_t = now;
     }
 
-    /// Leaky integrators (tau 300 ms): a burst of drops is visible in milliseconds instead of averaging out over
-    /// seconds.
+    /// Leaky integrators, so a burst of drops shows at once instead of averaging out over seconds.
     pub fn decay(&mut self, now: f64, tau_ms: f64) {
         if let Some(last) = self.last_pressure_t {
             let k = libm::exp((last - now) / tau_ms);
@@ -101,7 +100,7 @@ impl AutoController {
     }
 
     /// `due` frames were skipped to show the newest one. Several frames due in one tick are one event: charging
-    /// each pinned Auto at x1 for seconds.
+    /// each would pin Auto at x1.
     pub fn charge_drops(&mut self, now: f64, due: usize, o: &ControlOptions) -> DropCharge {
         if !self.settled(now) {
             return DropCharge::SettleExempt;
@@ -125,9 +124,8 @@ impl AutoController {
         self.strain_last_t = now;
     }
 
-    /// The AIMD evaluation, every tick: aggressive decrease on pressure, additive recovery after a clean stretch.
-    /// Strain gives a provisional one-step penalty that lifts 500 ms after the strain ends; durable penalties are
-    /// reserved for real drops, so harmonic 4 / 8 ms service cannot escalate.
+    /// Strain gives a provisional one-step penalty that lifts `strain_release_ms` after the strain ends; durable
+    /// penalties are reserved for real drops, so harmonic tick service cannot escalate.
     pub fn step(&mut self, now: f64, o: &ControlOptions) {
         if self.strain_pressure > o.penalty_up {
             self.strain_penalty = 1;
@@ -136,7 +134,7 @@ impl AutoController {
             self.strain_penalty = 0;
             self.strain_pressure = 0.0;
         }
-        // stalls that persist at a lower factor are the host's (Firefox, with anything over the canvas): forgive them
+        // stalls that persist at a lower factor are the host's: forgive them
         if self.penalty > 0
             && now - self.penalty_t > HOST_BOUND_CHECK_MS
             && self.stall_load >= (0.7 * self.stall_load_at_penalty).max(0.5 * o.stall_rate_limit)

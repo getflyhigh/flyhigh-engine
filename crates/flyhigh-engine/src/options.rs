@@ -89,9 +89,9 @@ impl std::error::Error for OptionsError {}
 
 /// Fixed when the engine (the device) is created; the sessions and streams on it inherit them. A host that passes
 /// nothing gets the platform's best backend and adapter, the f16 kernels, the tensor-core kernels on an NVIDIA GPU
-/// over Vulkan and an autotune at the first build of every frame size. In the browser only `precision`, `tensor_cores` and
-/// `autotune` apply: the browser picks the backend and the adapter. `from_env` adds the developer overrides (`FH_*`,
-/// docs/development.md) the CLI tools honour; library hosts pass the options explicitly.
+/// over Vulkan and an autotune at the first build of every frame size. In the browser only `precision`,
+/// `tensor_cores` and `autotune` apply: the browser picks the backend and the adapter. `from_env` adds the developer
+/// overrides (`FH_*`, docs/development.md) the CLI tools honour; library hosts pass the options explicitly.
 #[derive(Clone, Debug, Options)]
 pub struct EngineOptions {
     /// wgpu backend. Automatic picks the platform's best (Vulkan on Windows and Linux, Metal on macOS, WebGPU in the
@@ -105,12 +105,12 @@ pub struct EngineOptions {
     pub backend: Option<wgpu::Backends>,
     /// Use the cooperative-matrix kernels on the GPUs they are known to run on: NVIDIA over Vulkan. A GPU of another
     /// vendor gets the portable kernels even when its driver exposes cooperative matrices. Off = the portable
-    /// kernels everywhere, the same ones the browser runs, within a few percent on this network.
+    /// kernels everywhere, the same ones the browser runs.
     #[option(values = "on, off", c = "tensor_cores (0, 1)")]
     pub tensor_cores: bool,
-    /// When a session is built, time every applicable conv kernel per layer shape and keep the fastest: a few seconds per
-    /// new frame size at build time (0.9 s at 1080p on an RTX 4060 Ti over Vulkan, 9.6 s over DX12), faster frames after.
-    /// Off = the fixed kernel routing. Native only; the browser tunes explicitly.
+    /// When a session is built, time every applicable conv kernel per layer shape and keep the fastest: slower builds
+    /// of a new frame size, faster frames after. Off = the fixed kernel routing. Native only; the browser tunes
+    /// explicitly.
     #[option(values = "on, off", c = "autotune (0, 1)")]
     pub autotune: bool,
     /// Which GPU. `low-power` for the integrated one, `#N` for an index in `list_adapters()`, `vvvv:dddd` for a PCI
@@ -122,26 +122,25 @@ pub struct EngineOptions {
         c = "adapter (NULL = default)"
     )]
     pub adapter: Option<String>,
-    /// Tensor precision. Automatic uses f16 where the GPU has shader-f16 and the f32 path elsewhere (GTX 10xx and other
-    /// GPUs without f16 arithmetic, WebGPU without the feature), so the engine runs there instead of failing. f32 moves
-    /// twice the bytes and costs a few percent on the fast render path (1080p pair 1.45 against 1.40 ms on an RTX 4060
-    /// Ti); the pictures match within rounding (full-graph parity 84 dB against 72 dB with f16). Tensor cores need f16.
+    /// Tensor precision. Automatic uses f16 where the GPU has shader-f16 and the f32 path elsewhere (GPUs without f16
+    /// arithmetic, WebGPU without the feature), so the engine runs there instead of failing. f32 moves twice the bytes
+    /// and is slightly slower; the pictures match within rounding. Tensor cores need f16.
     #[option(default = "automatic", values = "automatic, f16, f32", c = "precision (0, 1, 2)")]
     pub precision: Precision,
-    /// Where the autotune results persist, one file per GPU, driver, precision, kernel set and engine version. The first
-    /// build on a GPU times the kernels (a few seconds; 20 to 30 s on a laptop GTX 1650), later starts reuse the choices
-    /// (1080p plan build 1.6 s to 10 ms). None = in memory for this process only. Native only.
+    /// Where the autotune results persist, one file per GPU, driver, precision, kernel set and engine version. The
+    /// first build on a GPU times the kernels, later starts reuse the choices. None = in memory for this process only.
+    /// Native only.
     #[option(default = "none (in memory)", values = "a directory", c = "tune_cache (NULL = none)")]
     pub tune_cache: Option<std::path::PathBuf>,
-    /// Small blocks from the GPU memory allocator. At 1080p the engine's buffers take about 100 MB; with large blocks
-    /// (off) the allocator keeps 512 MB reserved and never hands it back, with small blocks about 190 MB. Matters when a
-    /// game fills the video memory: the driver starts moving memory and both stutter.
+    /// Small blocks from the GPU memory allocator. With large blocks (off) the allocator keeps far more memory reserved
+    /// than the engine uses and never hands it back. Matters when a game fills the video memory: the driver starts
+    /// moving memory and both stutter.
     #[option(values = "on, off", c = "compact_memory (0, 1)")]
     pub compact_memory: bool,
     /// Windows, DX12 only: the directory (or the file) of `dxcompiler.dll`, with `dxil.dll` beside it. By default the
     /// engine looks beside its own module (the executable, or flyhigh.dll), then wgpu looks on the DLL search path, and
-    /// without the DLL the kernels go through FXC: the set compiles in minutes instead of seconds and has no shader-f16,
-    /// so the f32 kernels run. `DeviceInfo::shader_compiler` says which one loaded.
+    /// without the DLL the kernels go through FXC: the set compiles far slower and has no shader-f16, so the f32
+    /// kernels run. `DeviceInfo::shader_compiler` says which one loaded.
     #[option(
         default = "beside the library",
         values = "a directory, or dxcompiler.dll itself",
@@ -210,17 +209,17 @@ pub struct NetOpts {
     pub keep_maps: bool,
     /// bicubic source sampling in the render kernel (false = bilinear)
     pub cubic: bool,
-    /// static protection: pixels that stayed the same for the last `STATIC_MIN_AGE` source pairs (a HUD, subtitles burnt
-    /// into the picture, a logo) are taken from the sources instead of the network (keep_static.wgsl). The age lives in
-    /// the session, so it counts the pairs that session ran (video mode rotates three sessions: every third pair).
+    /// static protection: pixels that stayed the same for the last `static_frames` source pairs (a HUD, burnt-in
+    /// subtitles, a logo) are taken from the sources instead of the network (keep_static.wgsl). The age lives in the
+    /// session, so it counts the pairs that session ran (video mode rotates three sessions: every third pair).
     pub keep_static: bool,
     /// static protection: consecutive unchanged source pairs before a pixel is protected (1..255)
     pub static_frames: u32,
     /// static protection: largest per-channel change (0..255 levels) still counted as unchanged
     pub static_tolerance: u32,
-    /// fast render (texture path): the in-between is sampled from the source
-    /// textures with hardware bilinear filtering straight into the output texture (render_tex.wgsl); false = the exact
-    /// bicubic render of the model. Honoured by `SessionExt` only.
+    /// fast render (texture path): the in-between is sampled from the source textures with hardware bilinear filtering
+    /// straight into the output texture (render_tex.wgsl); false = the exact bicubic render of the model. Honoured by
+    /// `SessionExt` only.
     pub fast_render: bool,
     /// the host's protection mask (`SessionExt::write_mask`): the pixels it marks are taken from the sources like
     /// statically protected ones, with or without `keep_static`
@@ -241,7 +240,7 @@ pub fn precise_default() -> bool {
     std::env::var("FH_PRECISE").is_ok_and(|v| v.trim() == "1")
 }
 /// Whether precise motion applies to a frame: above 1280 px on the long side only, where its 800-line rung is
-/// smaller than the frame. Measured at 1080p; smaller frames keep the plain pair stage.
+/// smaller than the frame; smaller frames keep the plain pair stage.
 pub fn precise_applies(w: u32, h: u32) -> bool {
     w.max(h) > 1280
 }
@@ -285,10 +284,8 @@ pub fn cascade_default() -> (u32, [u32; 3]) {
 pub fn decisive_default() -> bool {
     std::env::var("FH_BLEND").is_ok_and(|v| v.trim() == "decisive")
 }
-/// The default of `SessionOptions::nearest_source`: off, FH_NEAR=1 turns it on. On a flick
-/// the network cannot follow, the blend of two misplaced copies reads as fog and the nearer frame, warped, reads as a
-/// short hold; on ordinary motion the regions cost quality, so they wait for a test that separates the flicks they
-/// help from the motion they hurt.
+/// The default of `SessionOptions::nearest_source`: off, FH_NEAR=1 turns it on. The regions help on flicks the network
+/// cannot follow but cost quality on ordinary motion, so they stay off until a test separates the two.
 pub fn near_default() -> bool {
     std::env::var("FH_NEAR").is_ok_and(|v| v.trim() == "1")
 }
@@ -297,7 +294,8 @@ pub fn near_default() -> bool {
 pub fn still_default() -> bool {
     std::env::var("FH_STILL").map_or(true, |v| v.trim() != "0")
 }
-/// Default `static_tolerance`: below 4 levels a pixel counts as unchanged (lossless capture: exactly equal; video: codec noise).
+/// Default `static_tolerance`: below 4 levels a pixel counts as unchanged (lossless capture: exactly equal; video:
+/// codec noise).
 pub const DEFAULT_STATIC_TOLERANCE: u32 = 4;
 /// Default `static_frames`: about 130 ms of a 60 fps source, long enough that an object passing over a background
 /// does not qualify.
@@ -345,8 +343,7 @@ impl NetOpts {
 }
 
 /// The internal network size the runtime picks when the host gives none: the frame itself up to 960 px on the long
-/// side, above that the 480-line rung (aspect kept, multiples of 8). The model is scale-specific; this is the size the
-/// extension and the benchmarks use.
+/// side, above that the 480-line rung (aspect kept, multiples of 8). The model is scale-specific.
 pub fn default_internal(w: u32, h: u32) -> (u32, u32) {
     if w.max(h) <= 960 {
         return (w, h);

@@ -42,7 +42,7 @@ pub(crate) fn nearest_rate(rates: &[f64], v: f64) -> f64 {
     nearest
 }
 
-/// `host_min_present_ms` is the host's own limit on present spacing (Firefox: 7 ms), 0 for none.
+/// `host_min_present_ms` is the host's own limit on present spacing, 0 for none.
 pub fn measure_display_hz(floor_ms: f64, host_min_present_ms: f64) -> DisplayMeasure {
     let host_cap = if host_min_present_ms > 0.0 { 1000.0 / host_min_present_ms } else { f64::INFINITY };
     if !(floor_ms > 2.0 && floor_ms < 90.0) {
@@ -133,7 +133,7 @@ impl DisplayEstimator {
     /// One gap between consecutive ticks. Returns the gap when it is a usable sample (1 to 100 ms).
     pub fn sample(&mut self, d: f64) -> Option<f64> {
         if d > 1.0 && d < 100.0 {
-            // pessimist: believe slowdowns fast (40 %), speedups slowly (3 %), so Auto cannot re-inflate on a lull
+            // pessimist: believe slowdowns fast, speedups slowly, so Auto cannot re-inflate on a lull
             self.tick_ms = if self.tick_ms == 0.0 {
                 d
             } else if d > self.tick_ms {
@@ -169,8 +169,8 @@ impl DisplayEstimator {
     }
 
     /// The refresh period as the mean over the last ticks (missed ticks counted as the periods they span): the
-    /// service floor is a conservative single-gap figure, half a percent long on a clock with 0.1 ms steps, while a
-    /// grid that must stay on the ticks needs the period itself. The floor until enough ticks are in.
+    /// service floor is a conservative single-gap figure, long on a coarse clock, while a grid that must stay on the
+    /// ticks needs the period itself. The floor until enough ticks are in.
     pub fn period_ms(&self) -> f64 {
         let (time, periods) = self.spans.iter().fold((0.0, 0.0), |a, s| (a.0 + s.0, a.1 + s.1));
         if periods >= 30.0 {
@@ -271,8 +271,8 @@ impl DisplayEstimator {
         self.stable_samples
     }
 
-    /// By the tick period once it is known: the floor reads a 240 Hz display on a 0.1 ms clock as 238.6 Hz, under
-    /// what x4 of 60 fps needs.
+    /// By the tick period once it is known: the floor reads long on a coarse clock and would rate a display under
+    /// whole multiples of a source it can serve.
     pub fn measure(&self) -> DisplayMeasure {
         measure_display_hz(self.period_ms(), self.host_min_present_ms)
     }

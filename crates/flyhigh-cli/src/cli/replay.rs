@@ -1,4 +1,3 @@
-//! Replays a `trace v1` recording through the Pacer and prints what it decided, second by second.
 use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
 use flyhigh_engine::pacer::trace::{replay_with, Compute, Trace};

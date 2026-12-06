@@ -1,5 +1,3 @@
-//! Conv kernel microbenchmarks: the fused tensor-core kernels, or the portable tiled kernels against the naive conv.
-
 use anyhow::Result;
 use flyhigh_engine::*;
 
@@ -132,8 +130,6 @@ fn tiled_bench(gpu: &Gpu) {
     }
 }
 
-/// The conv microbenchmarks of this device's kernel class: fused tensor-core kernels where cooperative matrices exist,
-/// else the portable tiled kernels against the naive conv.
 pub fn run() -> Result<()> {
     let gpu = Gpu::new()?;
     if gpu.coop {

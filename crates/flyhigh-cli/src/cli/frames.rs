@@ -1,5 +1,3 @@
-//! `frames`: one generated frame between two images through the PlanSession path.
-
 use super::{model_dir, net_from_env, parse_size};
 use anyhow::{Context, Result};
 use flyhigh_engine::*;
@@ -39,7 +37,7 @@ pub fn run(cmd: Args) -> Result<()> {
     let net = net_from_env(&blob);
     let sess = PlanSession::new_int(&gpu, &blob, &ops, w, h, k, t, iw, ih, &net);
     sess.submit(&gpu, ia.as_raw(), ib.as_raw());
-    gpu.wait(); // warm
+    gpu.wait(); // warm-up, not timed
     let t0 = std::time::Instant::now();
     sess.submit(&gpu, ia.as_raw(), ib.as_raw());
     gpu.wait();

@@ -1,10 +1,7 @@
-//! The Stream (ARCHITECTURE.md): source frames with timestamps in, generatable intervals out. It owns the input ring and
-//! the output slots, runs the pair stage when a frame arrives (at once in realtime mode, one frame behind in video
-//! mode), classifies each pair (scene cut, held frame, motion), keeps the cadence statistics and synthesises any
-//! phase of the current interval on request.
-//!
-//! It wraps `GenTex`, the texture-path generator, and adds timestamps and intervals, the classifier, the camera warp
-//! (once the host passes mouse input) and the report.
+//! The Stream (ARCHITECTURE.md): source frames with timestamps in, generatable intervals out. It owns the input ring
+//! and the output slots, runs the pair stage when a frame arrives (at once in realtime mode, one frame behind in video
+//! mode), classifies each pair (scene cut, held frame, motion) and synthesises any phase of the current interval on
+//! request. It wraps `GenTex`, the texture-path generator.
 pub mod classify;
 
 pub use classify::{Classification, Classifier, Thresholds};
@@ -63,7 +60,7 @@ pub struct HeldFrames {
 
 impl Default for HeldFrames {
     fn default() -> Self {
-        // the extension's measured thresholds (2.5 / 765 and 45 / 765): codec noise on a re-encoded hold stays below
+        // above codec noise on a re-encoded hold (2.5 / 765 and 45 / 765 in cell units)
         HeldFrames { mean: 0.0033, max: 0.06 }
     }
 }
@@ -79,24 +76,22 @@ pub struct StreamOptions {
     #[option(default = "realtime", values = "realtime, video", c = "mode (0, 1)")]
     pub mode: Mode,
     /// Video mode only. Anime is often drawn on twos (each drawing held for two frames) over a camera pan on every
-    /// frame; with cadence on, held elements are re-timed onto a smooth path. Presented frames are then generated
-    /// in-betweens, the real drawings included, except where the model could not match the frames (there the real
-    /// drawing stays): big drawing steps show the generator's softness more often. A choice for the viewer, not a
-    /// default. Needs repair at least 1 (0 is raised to 1).
+    /// frame; with cadence on, held elements are re-timed onto a smooth path. Presented frames are then generated, the
+    /// real drawings included, except where the model could not match the frames (there the real drawing stays), so
+    /// big drawing steps show the generator's softness more often. Needs repair at least 1 (0 is raised to 1).
     #[option(values = "on, off", c = "cadence (0, 1)")]
     pub cadence: bool,
-    /// A pair whose mean per-channel difference on a 48 x 27 grid is above the threshold is a cut when a movement search
-    /// does not find its textured tiles in the other frame and the change stands out of the pairs before it; a step of
-    /// the whole frame's brightness is a flash. The player shows source frames across these transitions. In video mode
-    /// with `nearest_source`, a burst of them (effects redrawn in every frame) is interpolated instead, except a pair
-    /// that keeps almost nothing of the frame before: what the network cannot follow there steps to the nearer frame.
-    /// Off disables both checks.
+    /// A pair whose mean per-channel difference is above the threshold is a cut when a movement search does not find
+    /// its textured tiles in the other frame and the change stands out of the pairs before it; a step of the whole
+    /// frame's brightness is a flash. Source frames are shown across both. In video mode with `nearest_source`, a burst
+    /// of them (effects redrawn in every frame) is interpolated instead, except a pair that keeps almost nothing of the
+    /// frame before. Off disables both checks.
     #[option(values = "off, or a threshold 0 to 1", c = "scene_cut (threshold, 0 = off)")]
     pub scene_cut: Option<SceneCut>,
-    /// A pair whose mean difference is below `mean` and whose most different cell is below `max` is a held frame: shown
-    /// as is and counted for the unique-frame rate, instead of a still in-between. The first change after a held frame is
-    /// then shown as drawn too (animation on twos and threes is not motion), unless cadence re-timing spreads it. On for
-    /// anime; the defaults 0.0033 and 0.06 stay above codec noise on a re-encoded hold.
+    /// A pair whose mean difference is below `mean` and whose most different cell is below `max` is a held frame:
+    /// shown as is and counted for the unique-frame rate, instead of a still in-between. The first change after a held
+    /// frame is then shown as drawn too (animation on twos and threes is not motion), unless cadence re-timing spreads
+    /// it. For anime; the defaults 0.0033 and 0.06 stay above codec noise on a re-encoded hold.
     #[option(values = "off, or mean and max thresholds 0 to 1", c = "held_frames (0, 1), held_mean, held_max")]
     pub held_frames: Option<HeldFrames>,
     /// Input slots created up front (more with `add_input`); the Pacer's history says how many a host needs.
@@ -524,8 +519,8 @@ impl Stream {
     }
 
     /// Compiles every kernel the stream runs before the first real frame: the warm-up pushes and one mid on its own
-    /// slots (added when missing), then `reset`. Browsers compile pipelines on first use (Firefox serially, 0.1 to 2 s
-    /// each); a host calls this and awaits the queue before playback.
+    /// slots (added when missing), then `reset`. Browsers compile pipelines on first use, which stalls playback; a
+    /// host calls this and awaits the queue before playback.
     pub fn warm_up(&mut self, gpu: &Gpu) -> Result<()> {
         let need = self.warmup();
         while self.gen.ins.len() < need {

@@ -32,7 +32,6 @@ typedef struct FhGenerator FhGenerator;
 /* message of the last failed call on this thread (empty string if none) */
 const char*  fh_last_error(void);
 
-/* ---- Engine: the device ---- */
 typedef struct FhEngineOptions {
     uint32_t backend;           /* 0 automatic (default), 1 Vulkan, 2 DX12, 3 Metal, 4 OpenGL */
     uint32_t tensor_cores;      /* 1 = cooperative-matrix kernels on NVIDIA over Vulkan (default), 0 = portable only */
@@ -40,7 +39,7 @@ typedef struct FhEngineOptions {
     const char* adapter;        /* NULL = the high-performance GPU (default); "#1", "10de:2803", "4060", "low-power" */
     uint32_t precision;         /* 0 automatic (default: f16 where the GPU has shader-f16, else f32), 1 f16, 2 f32 */
     const char* tune_cache;     /* NULL (default) or a directory: autotune results persist there, timed once per GPU / driver */
-    uint32_t compact_memory;    /* 1 = small allocator blocks (default): ~190 MB reserved at 1080p instead of 512 MB */
+    uint32_t compact_memory;    /* 1 = small allocator blocks (default) */
     const char* dxc_path;       /* Windows DX12: directory or path of dxcompiler.dll (dxil.dll beside it). NULL (default) =
                                    beside this library, then the DLL search path; without it FXC: slow compiles, no f16 */
 } FhEngineOptions;
@@ -54,7 +53,6 @@ int          fh_engine_info(const FhEngine* engine, char* buf, size_t cap);
 /* JSON: the device, kernels compiled so far, autotune entries, tensor bytes; bytes written or -1 */
 int          fh_engine_report_json(const FhEngine* engine, char* buf, size_t cap);
 
-/* ---- Model: weights and graph ---- */
 FhModel*     fh_model_load(const char* dir);                /* graph.json, flyhighfg.json, flyhighfg.bin in dir */
 FhModel*     fh_model_from_bytes(const uint8_t* graph_json, size_t graph_len, const uint8_t* manifest_json, size_t manifest_len,
                                  const uint8_t* weights, size_t weights_len);
@@ -62,7 +60,6 @@ void         fh_model_destroy(FhModel* model);
 /* JSON {"name","train_step","graph_ops","tensors","render_sampling","format_version"}; bytes written or -1 */
 int          fh_model_info(const FhModel* model, char* buf, size_t cap);
 
-/* ---- Session: the plans for one frame size ---- */
 typedef struct FhSessionOptions {
     uint32_t width, height;     /* frame size (>= 64 x 64) */
     uint32_t internal_w, internal_h;   /* network resolution; 0,0 = automatic (480-line rung above 960 px, else the frame) */
@@ -100,7 +97,6 @@ int          fh_session_warm_up(FhSession* session);                          /*
 int          fh_session_import_d3d11(FhSession* session, const FhEngine* engine, intptr_t handle, uint32_t width, uint32_t height);
 int          fh_session_report_json(const FhSession* session, char* buf, size_t cap);
 
-/* ---- Stream: frames with timestamps in, intervals out (ARCHITECTURE.md) ---- */
 typedef struct FhStreamOptions {
     uint32_t mode;              /* 0 realtime (default), 1 video (one frame of lookahead) */
     uint32_t cadence;           /* video: 1 = re-time elements animated on 2s (anime) */
@@ -156,7 +152,7 @@ int          fh_stream_set_mouse_captured(FhStream* stream, uint32_t captured);
 int          fh_stream_warp(FhStream* stream, const FhEngine* engine, uint32_t output, uint32_t slot, uint32_t out, double now);
 int          fh_stream_report_json(const FhStream* stream, char* buf, size_t cap);
 
-/* ---- Pacer: the engine's scheduler for a host with its own display loop (ARCHITECTURE.md) ----
+/* Pacer: the engine's scheduler for a host with its own display loop (ARCHITECTURE.md).
  * Pure logic, no clock: every call takes `now`, the host's monotonic milliseconds. Per display tick call
  * fh_pacer_tick, present what it says, generate the requests (fh_pacer_requests) through the stream and report
  * each with fh_pacer_generated. Per source frame, once its kind is known, call fh_pacer_source_frame, generate the
@@ -187,8 +183,7 @@ typedef struct FhPacerOptions {
     double   playback_rate;                       /* media seconds per wall second (1) */
     double   mid_cost_seed_ms, pair_cost_seed_ms; /* assumed GPU costs until measured (10, 4) */
     uint32_t gpu_timestamps;                      /* 1 (default) = the host measures GPU time, probes make sense */
-    uint32_t low_latency;                         /* 1 = games: the least presentation delay that still fits the work
-                                                     (10 to 20 ms at 60 fps instead of the video floor of 60) */
+    uint32_t low_latency;                         /* 1 = games: the least presentation delay that still fits the work */
 } FhPacerOptions;
 
 typedef struct FhSourceFrame {
@@ -244,7 +239,6 @@ int          fh_pacer_report_json(const FhPacer* pacer, char* buf, size_t cap); 
 int          fh_pacer_record(FhPacer* pacer, const char* host);                /* record the calls from now on as trace v1 */
 int          fh_pacer_trace_json(const FhPacer* pacer, char* buf, size_t cap);    /* the recording; bytes written or -1 */
 
-/* ---- Generator: the CPU convenience ---- */
 typedef struct FhOptions {
     uint32_t width, height;     /* frame size (>= 64 x 64) */
     uint32_t k;                 /* fine-flow iterations 1..3 (default 1; 0 = default) */
@@ -271,7 +265,7 @@ int          fh_generator_push(FhGenerator* generator, const uint8_t* rgba, size
  * NULL), 0 = queue empty, -1 = error */
 int          fh_generator_pop(FhGenerator* generator, uint8_t* rgba, size_t cap, float* phase, int* real);
 
-/* ---- Vulkan interop: frames from the host's own Vulkan device (Windows, Linux) ----
+/* Vulkan interop: frames from the host's own Vulkan device (Windows, Linux).
  * The host exports memory and semaphores on the same GPU (compare its deviceUUID with fh_engine_vulkan_interop's):
  * NT handles on Windows (OPAQUE_WIN32), file descriptors on Linux (OPAQUE_FD; owned by the engine once imported).
  * Frames cross as RGBA8 rows of fh_vk_row_pitch(width) bytes in buffers: a dedicated allocation for a buffer with

@@ -1,6 +1,6 @@
-//! The pair classifier: is the interval between two source frames motion, a scene cut or a held frame. A tiny
-//! compute pass over the two textures (classify.wgsl) and a 40-byte readback; the decision lands asynchronously,
-//! before the interval's first mid is due.
+//! The pair classifier: is the interval between two source frames motion, a scene cut or a held frame. A compute
+//! pass over the two textures (classify.wgsl) and a small readback; the decision lands asynchronously, before the
+//! interval's first mid is due.
 use super::IntervalKind;
 use crate::gpu::memory::Buffer;
 use crate::gpu::readback::Readback;
@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 /// Cells sampled per frame.
 pub const GRID: (u32, u32) = (48, 27);
-/// Readbacks that may be in flight at once (two are, at 120 fps sources); beyond that a pair counts as motion.
+/// Readbacks that may be in flight at once; beyond that a pair counts as motion.
 const IN_FLIGHT: usize = 3;
 /// The kernel's unit: the rgb absolute difference of one cell, 0..765 in 1/255 steps.
 const CELL_MAX: f32 = 765.0;
@@ -72,9 +72,9 @@ pub struct Thresholds {
     pub hold_max: f32,
     /// The first change after a held frame is not interpolated (see `Classification::after_hold`).
     pub step_after_hold: bool,
-    /// Sudden pairs close together are a burst whose pairs are motion (`BURST_PAIRS`); counted in pairs and tuned on
-    /// 24 fps video, so off for realtime capture, and off without nearest source: the real cuts it lets through are
-    /// ghosts as a blend.
+    /// Sudden pairs close together are a burst whose pairs are motion (`BURST_PAIRS`). Counted in pairs and tuned on
+    /// film rates, so off for realtime capture; off without nearest source, where the real cuts it lets through ghost
+    /// as a blend.
     pub burst: bool,
 }
 

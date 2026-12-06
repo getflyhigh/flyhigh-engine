@@ -5,7 +5,7 @@ pub const CAND_DIRECT: u8 = 0; // xshift3 + fdirect32 (no gather), stride 1, w %
 pub const CAND_TC: u8 = 1; // gathering Tensor-Core implicit GEMM (fused / fused2)
 pub const CAND_TILED: u8 = 2; // portable FMA tiled conv (+ split-K), the browser-class kernel
 pub const CAND_TILED8: u8 = 3; // portable FMA, 8x4 register block (128 px x 64 ch), cout > 32
-pub const CAND_DIRECT64: u8 = 4; // xshift3 + fdirect64, 16 accumulators; only with FH_TRY_DIRECT64=1, the tiled kernels beat it
+pub const CAND_DIRECT64: u8 = 4; // xshift3 + fdirect64, 16 accumulators; FH_TRY_DIRECT64=1 only (the tiled ones win)
 pub const CAND_TILED16: u8 = 5; // portable FMA, 128 px x 16 ch tile (cout <= 32)
 pub const CAND_TILEDN8: u8 = 6; // portable FMA, 128 px x 8 ch tile (cout <= 16)
 pub const CAND_TILED88: u8 = 7; // portable FMA, 8x8 register block, 128 px x 64 ch / 128 thr (cout > 32)

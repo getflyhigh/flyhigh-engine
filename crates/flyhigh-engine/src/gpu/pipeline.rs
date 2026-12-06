@@ -281,8 +281,8 @@ impl Gpu {
     /// Compiles the named kernels that are not compiled yet and returns how many it compiled; a name that is not a
     /// kernel is skipped, so a list recorded with another version of the engine stays usable. A browser compiles
     /// pipelines in the process that also composites the page, and a whole stream's worth at once freezes the video
-    /// playing under it: a host passes a few names per frame
-    /// instead, ahead of `Stream::open`, which then finds them compiled.
+    /// playing under it: a host passes a few names per frame instead, ahead of `Stream::open`, which then finds them
+    /// compiled.
     pub fn precompile(&self, names: &[&str]) -> usize {
         let mut compiled = 0;
         for k in names.iter().filter_map(|n| kernel_name(n)) {

@@ -1,5 +1,3 @@
-//! `phases`: PSNR per generated phase against the dropped real frames of a high-frame-rate video.
-
 use super::model_dir;
 use anyhow::Result;
 

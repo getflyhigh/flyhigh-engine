@@ -1,18 +1,16 @@
-// Host adapters for the browser (ARCHITECTURE.md): what every WebGPU host needs around the engine's
-// classes and nothing the engine itself should know about: how a <video> gets into a slot in each browser, how a slot
-// gets onto a canvas, requestAnimationFrame as the Pacer's ticks, the readbacks Firefox sits on, the GPU cost samples
-// the Pacer learns from. A plain ES module, no build step; it is shipped next to flyhigh_web.js.
+// Host adapters for the browser (ARCHITECTURE.md): what every WebGPU host needs around the engine's classes and the
+// engine itself should not know about. A plain ES module, no build step; it is shipped next to flyhigh_web.js.
 
 export const FIREFOX = typeof navigator !== 'undefined' && /firefox/i.test(navigator.userAgent);
 
-/** Pacer option defaults for this browser: Firefox's compositor stalls 40 to 90 ms when two canvas presents come
- * closer than 7 ms. Spread them into your own options. */
+/** Pacer option defaults for this browser: Firefox's compositor stalls when two canvas presents come closer than
+ * 7 ms. Spread them into your own options. */
 export function pacerDefaults() {
   return FIREFOX ? { min_present_interval_ms: 7 } : {};
 }
 
-/** Firefox resolves mapAsync only on its GPU polls (70 to 100 ms) unless work is submitted; empty submits while a
- * readback is pending bring it to 5 ms. Wrap every promise of a readback: classify, stats, cost, readRgba. */
+/** Firefox resolves mapAsync only on its periodic GPU polls unless work is submitted, so this submits empty work
+ * while a readback is pending. Wrap every promise of a readback: classify, stats, cost, readRgba. */
 export class ReadbackNudge {
   constructor(device, enabled = FIREFOX) {
     this.device = device; this.enabled = enabled; this.pending = 0; this.running = false;
@@ -34,7 +32,7 @@ export class ReadbackNudge {
 }
 
 /** Compiles every kernel a session or a stream runs and waits for the GPU, before the first real frame: Firefox
- * compiles pipelines serially in its GPU process, 0.1 to 2 s each, and they would land on the first frames. */
+ * compiles pipelines serially in its GPU process and they would land on the first frames. */
 export async function warmUp(device, sessionOrStream) {
   sessionOrStream.warmUp();
   await device.queue.onSubmittedWorkDone();
@@ -164,9 +162,9 @@ export class TickSource {
  * plus every probe the Pacer asks for. Replaces `stream.push` and `stream.generate` in the host's loop; call `push`
  * after `pacer.sourceFrame` for the same frame: a pair the Pacer will not generate from is pushed idle, except the one
  * the pair sample is due on (`pacer` may be any object with `costSample` and, for that, `wantsPair`). A sample that
- * did not land is taken again on the next call: a request that wrote nothing has no cost (in video mode the requests
- * of an interval start with the re-timing of a real frame, and a fixed stride over 2 or 5 requests an interval only
- * ever met those), and the Pacer refuses samples inside a settle window. Without a sample Auto stays on the seeds. */
+ * did not land is taken again on the next call: a request that wrote nothing has no cost (in video mode each
+ * interval's requests start with the re-timing of a real frame, which a fixed stride can keep hitting), and the Pacer
+ * refuses samples inside a settle window. Without a sample Auto stays on the seeds. */
 export class CostSampler {
   constructor(pacer, nudge, every = 30) {
     this.pacer = pacer; this.nudge = nudge; this.every = every; this.pushes = 0; this.mids = 0;

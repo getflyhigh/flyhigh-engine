@@ -1,5 +1,3 @@
-//! Tensor-core probes: cooperative-matrix availability, the GEMM and conv kernels against CPU references, shared-memory staging.
-
 use bytemuck::{Pod, Zeroable};
 use flyhigh_engine::*;
 use wgpu::util::DeviceExt;
@@ -42,10 +40,10 @@ pub fn coop_test() {
     let mut bb = vec![0u16; 256];
     for i in 0..16 {
         ab[i * 16 + i] = half::f16::from_f32(2.0).to_bits();
-    } // A = 2*I
+    }
     for (i, b) in bb.iter_mut().enumerate() {
         *b = half::f16::from_f32((i % 7) as f32).to_bits();
-    } // B = ramp
+    }
     let mk = |data: &[u16], usage| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -344,7 +342,6 @@ pub fn conv_tc_test() {
     let wgtf: Vec<f32> = (0..(cout * cin * 9)).map(|i| ((i % 13) as f32 - 6.0) * 0.04).collect(); // [cout,cin,3,3]
     let biasf: Vec<f32> = (0..cout).map(|i| (i as f32 % 5.0 - 2.0) * 0.1).collect();
     let slopef: Vec<f32> = (0..cout).map(|_| 0.1f32).collect();
-    // B [K,N]: B[k*N+co] = wgt[co*K + k]
     let mut bmat = vec![0f32; (kk * nn) as usize];
     for co in 0..cout as usize {
         for k in 0..kk as usize {

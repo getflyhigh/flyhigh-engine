@@ -74,8 +74,8 @@ impl Gpu {
 }
 
 impl Gpu {
-    /// Pack torch `[cout][cin][3][3]` weights as the implicit-GEMM B matrix `[kp][np]` (ci-major K padded to 16, N padded
-    /// to 32 or 64); returns the buffer and the paddings.
+    /// Pack torch `[cout][cin][3][3]` weights as the implicit-GEMM B matrix `[kp][np]` (ci-major K padded to 16, N
+    /// padded to 32 or 64); returns the buffer and the paddings.
     pub fn buildb(&self, wf: &[f32], cin: u32, cout: u32) -> (Rc<Buffer>, u32, u32) {
         let k = cin * 9;
         let kp = k.div_ceil(16) * 16;
@@ -143,9 +143,9 @@ impl Gpu {
         self.conv_tiled_with(c, TiledOpts::default(), None)
     }
     /// The tiled conv with explicit tile / split-K choices (`TiledOpts`). Split-K when the tile grid is too small to
-    /// fill the GPU: the kernel writes f32 partials `[z][n][m]` and `splitk_reduce` applies bias, PReLU and the residual.
-    /// `FH_KSPLIT=<n>` forces a split count. `res`: fused residual (out = f16(prelu(conv)) + res), a plain tensor of the
-    /// output's shape.
+    /// fill the GPU: the kernel writes f32 partials `[z][n][m]` and `splitk_reduce` applies bias, PReLU and the
+    /// residual. `FH_KSPLIT=<n>` forces a split count. `res`: fused residual (out = f16(prelu(conv)) + res), a plain
+    /// tensor of the output's shape.
     pub fn conv_tiled_with(&self, c: &ConvArgs, opts: TiledOpts, res: Option<&Tensor>) -> OpOutput {
         let (hout, wout) = out_size(c.x, c.stride);
         let m = hout * wout;
