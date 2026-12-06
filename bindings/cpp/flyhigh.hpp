@@ -183,7 +183,7 @@ public:
     uint32_t addOutput() { return static_cast<uint32_t>(detail::check(fh_stream_add_output(h_.get(), e_), "fh_stream_add_output")); }
     /// The slot to write the next frame into, or -1 when the ring is exhausted.
     int nextInput(const std::vector<uint32_t>& inUse = {}) {
-        return detail::check(fh_stream_next_input(h_.get(), inUse.data(), inUse.size()), "fh_stream_next_input");
+        return fh_stream_next_input(h_.get(), inUse.data(), inUse.size());
     }
     void write(uint32_t slot, const uint8_t* rgba, size_t len) {
         detail::check(fh_stream_write_rgba(h_.get(), e_, slot, rgba, len), "fh_stream_write_rgba");

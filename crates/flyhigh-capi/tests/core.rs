@@ -154,6 +154,9 @@ fn a_c_host_generates_an_inbetween_through_the_core_and_the_stream() {
     assert_inbetween(&got);
     let s2 = unsafe { fh_stream_next_input(st, &[s0 as u32, s1 as u32] as *const u32, 2) };
     assert!(s2 >= 0 && s2 != s0 && s2 != s1);
+    let all = [0u32, 1, 2, 3];
+    assert_eq!(unsafe { fh_stream_next_input(st, all.as_ptr(), all.len()) }, -1);
+    assert!(last_error().contains("add inputs"), "{}", last_error());
     assert_eq!(unsafe { fh_stream_write_rgba(st, e, s2 as u32, f0.as_ptr(), f0.len()) }, 0);
     assert_eq!(unsafe { fh_stream_push_idle(st, e, s2 as u32, 83.4, &mut push) }, 0, "{}", last_error());
     assert_eq!(push.ready, 0);

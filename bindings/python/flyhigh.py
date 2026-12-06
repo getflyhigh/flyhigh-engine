@@ -442,18 +442,19 @@ class Push:
 
 class Stream:
     """Frames with timestamps in, intervals out: Stream(engine, model, width, height, mode="realtime"|"video",
-    cadence=False, scene_cut=0.08 (0 = never), held_frames=False|True|{"mean", "max"}, inputs=4, outputs=4, plus the
-    Session options)."""
+    cadence=False, scene_cut=None (the engine's default; 0 = never), held_frames=False|True|{"mean", "max"},
+    inputs=4, outputs=4, plus the Session options)."""
 
     def __init__(self, engine: Engine, model: Model, width: int, height: int, mode: str = "realtime",
-                 cadence: bool = False, scene_cut: float = 0.08, held_frames=False, inputs: int = 4, outputs: int = 4,
-                 **session_options):
+                 cadence: bool = False, scene_cut: Optional[float] = None, held_frames=False, inputs: int = 4,
+                 outputs: int = 4, **session_options):
         lib = _load()
         self._so = _session_options(width, height, **session_options)
         o = lib.fh_stream_options_default()
         o.mode = _MODE[mode]
         o.cadence = int(cadence)
-        o.scene_cut = float(scene_cut)
+        if scene_cut is not None:
+            o.scene_cut = float(scene_cut)
         o.held_frames = int(bool(held_frames))
         if isinstance(held_frames, dict):
             o.held_mean = float(held_frames.get("mean", 0.0))
@@ -474,7 +475,7 @@ class Stream:
     def next_input(self, in_use: Sequence[int] = ()) -> Optional[int]:
         """The slot to write the next frame into, or None when the ring is exhausted."""
         arr = (c_uint32 * max(1, len(in_use)))(*in_use)
-        slot = _check(_load().fh_stream_next_input(self._h, arr, len(in_use))) if True else -1
+        slot = _load().fh_stream_next_input(self._h, arr, len(in_use))
         return None if slot < 0 else slot
 
     def write(self, slot: int, rgba) -> None:

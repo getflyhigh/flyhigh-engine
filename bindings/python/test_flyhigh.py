@@ -66,6 +66,7 @@ def main():
             st.write(s0, frame(0.0))
             assert not st.push(s0, 0.0).ready
             s1 = st.next_input([s0])
+            assert st.next_input([0, 1, 2, 3]) is None
             st.write(s1, frame(2.0))
             c = st.classify(s0, s1)
             print("classify:", c)

@@ -166,7 +166,13 @@ pub unsafe extern "C" fn fh_stream_next_input(s: *mut Stream, in_use: *const u32
         live!(mut s);
         let used: &[u32] =
             if in_use.is_null() || n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(in_use, n) } };
-        s.next_input(|slot| used.contains(&(slot as u32))).map_or(-1, |slot| slot as i32)
+        s.next_input(|slot| used.contains(&(slot as u32))).map_or_else(
+            || {
+                set_err("every input slot is still read or in use: add inputs");
+                -1
+            },
+            |slot| slot as i32,
+        )
     })
 }
 

@@ -5,6 +5,14 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `fh_stream_next_input` on a full ring returned -1 with no message in `fh_last_error`; it now says to add inputs.
+- The C++ `Stream::nextInput` and the Python `Stream.next_input` threw on a full ring instead of returning -1 and
+  `None` as documented.
+- The Python `Stream` cut scenes at 0.08 instead of the engine's default 0.06; it now keeps the engine's default
+  unless `scene_cut` is given.
+
 ## [0.9.0] - 2026-12-06
 
 ### Changed
