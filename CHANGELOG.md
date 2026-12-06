@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-06
+
 ### Changed
 
 - Less video memory, the same frames bit for bit. A session's tensors that only its plans use now share a few buffers,
