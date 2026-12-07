@@ -115,8 +115,9 @@ pub struct PacerOptions {
     /// The highest factor Auto may use.
     #[option(values = "1 to 8")]
     pub max_factor: u32,
-    /// Auto capped at this many presentations per second: a strict ceiling, never raised to the 2x floor. Off = the
-    /// display's rate.
+    /// Auto capped at this many presentations per second: a strict ceiling, never raised to the 2x floor. With
+    /// `limit_to_display` it comes down to a rate the display holds for whole ticks (100 on 180 Hz is 90) unless that
+    /// costs over a third. Off = the display's rate.
     #[option(values = "off, or a rate", c = "fps_limit (0 = off)")]
     pub fps_limit: Option<f64>,
     /// Generate one source interval back (the Stream's video mode), so the real slot may still be re-timed.
@@ -332,6 +333,7 @@ const AUTO_ASK_MS: f64 = 250.0;
 const AUTO_GRID_VOTES: u32 = 4;
 /// The grid needs no 2x: 60 fps on 75 Hz is 75 even pictures at their own media time.
 const AUTO_GRID_MIN_RATIO: f64 = 1.15;
+const LIMIT_GRID_MIN_SHARE: f64 = 0.66;
 const AUTO_HOLD_MS: f64 = 1000.0;
 /// Long enough to describe the scene, not one camera move, so a run of moves keeps one factor.
 const MOTION_CEILING_MS: f64 = 3000.0;
@@ -996,6 +998,7 @@ impl Pacer {
                 RateMode::Target(self.auto_grid_hz().unwrap_or(display_hz))
             }
             (RateMode::Auto, Some(limit)) => {
+                let limit = self.limit_on_grid(limit);
                 let requested = match source_hz {
                     Some(hz) => {
                         let policy = self.auto_policy(hz, self.opts.motion_adaptive);
@@ -1099,6 +1102,21 @@ impl Pacer {
             output_hz
         } else {
             tick_hz / k
+        }
+    }
+
+    /// 100 fps on 180 Hz alternates 1- and 2-tick holds.
+    fn limit_on_grid(&self, limit: f64) -> f64 {
+        let d = self.display.measure();
+        let Some(source_hz) = self.source.source_hz() else { return limit };
+        if !self.opts.limit_to_display || !self.display.ready() || !d.measured || d.host_capped() {
+            return limit;
+        }
+        let least = (limit * LIMIT_GRID_MIN_SHARE).max(AUTO_GRID_MIN_RATIO * source_hz);
+        let tol = rate::CADENCE_TOLERANCE;
+        match (1..=8).map(|k| d.display_hz / k as f64).find(|r| *r <= limit * (1.0 + tol)) {
+            Some(grid) if grid >= least && grid < limit * (1.0 - tol) => grid,
+            _ => limit,
         }
     }
 

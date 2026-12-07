@@ -537,6 +537,23 @@ fn auto_takes_the_exact_grid_where_no_factor_is_even() {
 }
 
 #[test]
+fn an_fps_limit_keeps_to_the_display_grid() {
+    let opts = |limit: f64| PacerOptions { mid_cost_seed_ms: 0.3, fps_limit: Some(limit), ..PacerOptions::default() };
+    for (limit, hz, want) in [(100.0, 180.0, 90.0), (100.0, 165.0, 82.5), (100.0, 240.0, 80.0), (100.0, 120.0, 100.0)] {
+        let s = shown(&opts(limit), 1000.0 / hz, &regular(30.0, 12.0), 1.0);
+        let mut pictures = s.iter().map(|x| x.1).collect::<Vec<_>>();
+        pictures.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+        let rate = pictures.len() as f64 / 9.0;
+        let off = off_pace(&s, 1000.0 / hz);
+        eprintln!("limit {limit} on {hz} Hz: {rate:.1} pictures a second, {:.2} % off pace", off * 100.0);
+        assert!((rate - want).abs() < want * 0.03, "limit {limit} on {hz} Hz: {rate:.1} a second, want {want}");
+        if want < limit {
+            assert!(off < 0.02, "limit {limit} on {hz} Hz: {off:.3} off pace");
+        }
+    }
+}
+
+#[test]
 fn a_source_that_skips_frames_is_paced_by_its_timestamps() {
     // 60 fps at 1.5x: two of every three frames arrive, media steps of one and two frames
     let auto = PacerOptions { mid_cost_seed_ms: 0.3, playback_rate: 1.5, ..PacerOptions::default() };
