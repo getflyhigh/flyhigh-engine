@@ -5,11 +5,17 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-07
+
 ### Fixed
 
 - Auto with an `fps_limit` the display cannot hold for whole ticks alternated 1- and 2-tick holds (100 on 180 Hz: one
   picture in five up for half as long). The limit now comes down to the highest rate on the display's grid, unless
   that costs over a third of it: 100 on 180 Hz is 90, on 165 Hz 82.5, on 240 Hz 80.
+
+### Security
+
+- serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650).
 
 ## [0.10.0] - 2026-12-06
 
