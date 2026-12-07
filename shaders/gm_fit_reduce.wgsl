@@ -6,7 +6,9 @@ struct Par { h: u32, w: u32, nwg: u32, use_w: u32, delta: f32, _a: u32, _b: u32,
 @group(0) @binding(2) var<storage, read_write> part: array<f32>;  // [nwg][4][9]
 @group(0) @binding(3) var<uniform> pp: Par;
 
-var<workgroup> sh: array<f32, 2304>;   // 9 sums x 256 threads
+// one sum at a time: WebGPU zeroes workgroup memory first, and Firefox's D3D12 path does that one element at a time
+// in code the driver takes about 0.3 ms per element to compile
+var<workgroup> sh: array<f32, 256>;
 
 @compute @workgroup_size(256, 1, 1)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {
@@ -30,13 +32,15 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid
             s[6] = s[6] + w2 * f; s[7] = s[7] + w2 * x * f; s[8] = s[8] + w2 * y * f;
             i = i + stride;
         }
-        for (var k: u32 = 0u; k < 9u; k = k + 1u) { sh[k * 256u + tid] = s[k]; }
-        workgroupBarrier();
-        for (var off: u32 = 128u; off > 0u; off = off >> 1u) {
-            if (tid < off) { for (var k: u32 = 0u; k < 9u; k = k + 1u) { sh[k * 256u + tid] = sh[k * 256u + tid] + sh[k * 256u + tid + off]; } }
+        for (var k: u32 = 0u; k < 9u; k = k + 1u) {
+            sh[tid] = s[k];
+            workgroupBarrier();
+            for (var off: u32 = 128u; off > 0u; off = off >> 1u) {
+                if (tid < off) { sh[tid] = sh[tid] + sh[tid + off]; }
+                workgroupBarrier();
+            }
+            if (tid == 0u) { part[(wid.x * 4u + c) * 9u + k] = sh[0]; }
             workgroupBarrier();
         }
-        if (tid == 0u) { for (var k: u32 = 0u; k < 9u; k = k + 1u) { part[(wid.x * 4u + c) * 9u + k] = sh[k * 256u]; } }
-        workgroupBarrier();
     }
 }

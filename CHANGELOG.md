@@ -5,6 +5,13 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The cadence fit's reduction shares one 256-value workgroup array instead of 2304 values. WebGPU zeroes workgroup
+  memory before a kernel runs, and Firefox's D3D12 path does that one element at a time in code the driver compiles
+  slowly: the kernel now compiles in 72 ms instead of 589 (RTX 4060 Ti), a Firefox start about 1 s shorter. The same
+  frames; the fit costs about 0.04 ms more per frame pair at 1080p.
+
 ## [0.10.1] - 2026-12-07
 
 ### Fixed
