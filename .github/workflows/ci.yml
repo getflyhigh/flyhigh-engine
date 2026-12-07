@@ -9,9 +9,34 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changes:
+    name: changed code
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          code=true
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            files=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+            # docs/options.md is generated from the code and checked with it
+            echo "$files" | grep -qvE '^(LICENSE.*|docs/.*|.*\.md)$' || echo "$files" | grep -qx docs/options.md || code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  # skipped per step: a skipped matrix job never satisfies its required check
   build-test:
     name: build + tests + lints (${{ matrix.os }})
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -19,17 +44,26 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.code == 'true'
       - uses: dtolnay/rust-toolchain@stable
+        if: needs.changes.outputs.code == 'true'
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        if: needs.changes.outputs.code == 'true'
       - run: cargo build --release --all-targets
+        if: needs.changes.outputs.code == 'true'
       - run: cargo test --release
+        if: needs.changes.outputs.code == 'true'
       - run: cargo fmt --check
+        if: needs.changes.outputs.code == 'true'
       - run: cargo clippy --release --all-targets -- -D warnings
+        if: needs.changes.outputs.code == 'true'
       # docs/options.md is generated from the option declarations; a stale file fails here
       - run: cargo run --release -p flyhigh-cli -- options-doc --check
+        if: needs.changes.outputs.code == 'true'
       - run: cargo doc --no-deps --release
+        if: needs.changes.outputs.code == 'true'
         env:
           RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links
 
@@ -57,6 +91,8 @@ jobs:
   # lavapipe spreads over every core, so 16 of them instead of 4 cut the slowest job.
   linux-lavapipe:
     name: GPU tests (Linux, lavapipe)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: blacksmith-16vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
@@ -79,6 +115,8 @@ jobs:
   # artifact (examples/web/pkg is not in git).
   wasm:
     name: browser module (wasm32)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
