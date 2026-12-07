@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-07
+
 ### Changed
 
 - The cadence fit's reduction shares one 256-value workgroup array instead of 2304 values. WebGPU zeroes workgroup
