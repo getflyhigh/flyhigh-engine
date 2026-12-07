@@ -54,9 +54,10 @@ jobs:
       - run: cargo test --release -- --ignored --nocapture
 
   # Software Vulkan (lavapipe): the GPU tests and the golden plans run on it (f32 class, f16 where it has shader-f16).
+  # lavapipe spreads over every core, so 16 of them instead of 4 cut the slowest job.
   linux-lavapipe:
     name: GPU tests (Linux, lavapipe)
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers vulkan-tools
