@@ -1,9 +1,7 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
-  <img src="assets/banner-light.svg" alt="FlyHigh Engine">
-</picture>
+<img src="assets/banner-light.svg#gh-light-mode-only" alt="FlyHigh Engine">
+<img src="assets/banner-dark.svg#gh-dark-mode-only" alt="FlyHigh Engine">
 
 **One frame-generation engine, one set of WGSL shaders.<br>Native (Vulkan, DX12, Metal) and browser (WebGPU), on `wgpu`.**
 
@@ -17,10 +15,8 @@
 [Options](docs/options.md) / [Architecture](ARCHITECTURE.md) /
 [Contributing](CONTRIBUTING.md)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/divider-dark.svg">
-  <img src="assets/divider-light.svg" alt="">
-</picture>
+<img src="assets/divider-light.svg#gh-light-mode-only" alt="">
+<img src="assets/divider-dark.svg#gh-dark-mode-only" alt="">
 
 </div>
 
@@ -54,10 +50,8 @@ application and in a web page.
 
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/layers-dark.svg">
-  <img src="assets/layers-light.svg" alt="FlyHigh Engine is layered: your app holds the Pacer, the Pacer the Stream, the Stream the Core">
-</picture>
+<img src="assets/layers-light.svg#gh-light-mode-only" alt="FlyHigh Engine is layered: your app holds the Pacer, the Pacer the Stream, the Stream the Core">
+<img src="assets/layers-dark.svg#gh-dark-mode-only" alt="FlyHigh Engine is layered: your app holds the Pacer, the Pacer the Stream, the Stream the Core">
 
 </div>
 
@@ -173,10 +167,8 @@ GPU time with the default settings on an RTX 4060 Ti (Vulkan, tensor-core kernel
 
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/performance-dark.svg">
-  <img src="assets/performance-light.svg" alt="GPU time per generated frame at 2x from 720p to 4K, all well under one 60 fps frame">
-</picture>
+<img src="assets/performance-light.svg#gh-light-mode-only" alt="GPU time per generated frame at 2x from 720p to 4K, all well under one 60 fps frame">
+<img src="assets/performance-dark.svg#gh-dark-mode-only" alt="GPU time per generated frame at 2x from 720p to 4K, all well under one 60 fps frame">
 
 </div>
 
@@ -253,12 +245,7 @@ the same way ([model format](docs/model-format.md)).
 
 <div align="center">
 
-<a href="https://cloudrift.ai">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/sponsor-cloudrift-dark.svg">
-  <img src="assets/sponsor-cloudrift-light.svg" alt="CloudRift" height="40">
-</picture>
-</a>
+<a href="https://cloudrift.ai#gh-light-mode-only"><img src="assets/sponsor-cloudrift-light.svg" alt="CloudRift" height="40"></a><a href="https://cloudrift.ai#gh-dark-mode-only"><img src="assets/sponsor-cloudrift-dark.svg" alt="CloudRift" height="40"></a>
 
 The FlyHighFG models this engine runs were trained and evaluated on GPU time generously provided by
 **[CloudRift](https://cloudrift.ai)**, and so were the measurements in this README. Thank you.

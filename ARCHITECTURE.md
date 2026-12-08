@@ -13,10 +13,8 @@ as options with defaults. A host is a thin shell: capture or decode, hand over, 
 
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/layers-dark.svg">
-  <img src="assets/layers-light.svg" alt="FlyHigh Engine is layered: your app holds the Pacer, the Pacer the Stream, the Stream the Core">
-</picture>
+<img src="assets/layers-light.svg#gh-light-mode-only" alt="FlyHigh Engine is layered: your app holds the Pacer, the Pacer the Stream, the Stream the Core">
+<img src="assets/layers-dark.svg#gh-dark-mode-only" alt="FlyHigh Engine is layered: your app holds the Pacer, the Pacer the Stream, the Stream the Core">
 
 </div>
 

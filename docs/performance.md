@@ -29,10 +29,8 @@ is shared by all the frames of an interval, so 3x and 4x cost less per generated
 
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/factors-dark.svg">
-  <img src="../assets/factors-light.svg" alt="GPU time per generated frame at 2x, 3x and 4x from 720p to 4K">
-</picture>
+<img src="../assets/factors-light.svg#gh-light-mode-only" alt="GPU time per generated frame at 2x, 3x and 4x from 720p to 4K">
+<img src="../assets/factors-dark.svg#gh-dark-mode-only" alt="GPU time per generated frame at 2x, 3x and 4x from 720p to 4K">
 
 </div>
 

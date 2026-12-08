@@ -28,10 +28,8 @@ Frame generation by interpolation always needs the newer frame first, so the out
 
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/latency-dark.svg">
-  <img src="../assets/latency-light.svg" alt="At factor 2, realtime mode shows each source frame half a source interval after it arrives, video mode one and a half">
-</picture>
+<img src="../assets/latency-light.svg#gh-light-mode-only" alt="At factor 2, realtime mode shows each source frame half a source interval after it arrives, video mode one and a half">
+<img src="../assets/latency-dark.svg#gh-dark-mode-only" alt="At factor 2, realtime mode shows each source frame half a source interval after it arrives, video mode one and a half">
 
 </div>
 
