@@ -11,6 +11,15 @@ A host gives the engine frames and the time; the engine gives back the frames to
 those two lines (motion estimation, synthesis, scheduling, adapting to the GPU and the display) lives in the engine,
 as options with defaults. A host is a thin shell: capture or decode, hand over, present.
 
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/layers-dark.svg">
+  <img src="assets/layers-light.svg" alt="FlyHigh Engine is layered: your app holds the Pacer, the Pacer the Stream, the Stream the Core">
+</picture>
+
+</div>
+
 | Layer | Modules | Takes | Gives | Enter here when |
 |---|---|---|---|---|
 | Core (`Engine`, `Model`, `Session`) | `engine.rs`, `model/`, `session.rs` | a device, a model, two frames and a phase `t` | the frame at `t`: `pair` once per interval, `mid` once per generated frame | you schedule frames yourself and only want the synthesis |

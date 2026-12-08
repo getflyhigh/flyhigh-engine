@@ -27,6 +27,15 @@ The work splits into two parts: estimating the motion between two source frames 
 synthesising a frame at a given phase (once per generated frame). With the host-pool and generator APIs the first part
 is shared by all the frames of an interval, so 3x and 4x cost less per generated frame than 2x.
 
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/factors-dark.svg">
+  <img src="../assets/factors-light.svg" alt="GPU time per generated frame at 2x, 3x and 4x from 720p to 4K">
+</picture>
+
+</div>
+
 | Output (k = 1) | Motion, per source frame | Synthesis, per generated frame | 2x | 3x | 4x |
 |---|---|---|---|---|---|
 | 1280x720 | 1.49 ms | 0.59 ms | 2.08 ms | 1.33 ms | 1.08 ms |

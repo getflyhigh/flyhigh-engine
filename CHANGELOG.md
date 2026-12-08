@@ -5,6 +5,11 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- A new look for the README and the docs: the FlyHigh mark, a before-and-after clip rendered by the engine itself,
+  charts for the performance tables and diagrams for the layers and the latency of the two modes, in light and dark.
+
 ## [0.10.2] - 2026-12-07
 
 ### Changed

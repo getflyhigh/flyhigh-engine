@@ -26,6 +26,15 @@ Frame generation by interpolation always needs the newer frame first, so the out
 | realtime | half a source interval (the in-between is shown first, the new frame one output interval later) |
 | video | one more source interval (lookahead) |
 
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/latency-dark.svg">
+  <img src="../assets/latency-light.svg" alt="At factor 2, realtime mode shows each source frame half a source interval after it arrives, video mode one and a half">
+</picture>
+
+</div>
+
 At 24 fps that is about 21 ms (realtime) and about 63 ms (video). Players hide it by delaying audio by the same amount.
 
 That is the floor. The Pacer's default is made for video and keeps 60 ms at least, which a player never notices and
