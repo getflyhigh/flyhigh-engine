@@ -66,6 +66,10 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         env:
           RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links
+      # the release ships these DLLs beside the library; a runner image change breaks their fetch here, not at a tag
+      - run: sh tools/fetch_dxc.sh "$RUNNER_TEMP/dxc"
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Windows'
+        shell: bash
 
   # dependency licences, advisories and sources (deny.toml)
   deny:
