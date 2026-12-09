@@ -323,7 +323,7 @@ Native (`examples/player`, the `interop` module):
 | Piece | Does |
 |---|---|
 | ticks | Windows: DWM vblank timing with a PLL that keeps the phase; elsewhere the window system's frame callbacks |
-| `interop::d3d11_shared_texture(engine, handle, &desc)` | a D3D11 shared texture (screen capture) into the Vulkan device without a copy, then `add_input_texture` on a session or a stream; C: `fh_session_import_d3d11` / `fh_stream_import_d3d11`. DX12 import and IOSurface on macOS are open |
+| `interop::d3d11_shared_texture(engine, handle, &desc)` | a D3D11 shared texture (screen capture) into the Vulkan device without a copy, then `add_input_texture` on a session or a stream; C: `fh_session_import_d3d11` / `fh_stream_import_d3d11`. Import before the first D3D11 write (NVIDIA counts a texture written before the import twice in the process's video memory) and before the warm-up (which then runs on the imported slots instead of adding its own); a host that imports its textures opens the stream with 0 / 0 slots. DX12 import and IOSurface on macOS are open |
 | `vulkan_interop` | a host's own Vulkan device (an emulator, a game) on the same GPU: frames in and out through buffers it exports, ordered by timeline semaphores in both directions; the engine keeps its own device and queue. C: `fh_vk_*`, `fh_stream_copy_in` / `fh_stream_copy_out` |
 | presentation | the host's swapchain; the engine hands back the output texture, the host blits or composites it |
 
@@ -366,7 +366,10 @@ CLI and the kernel builders only; library hosts set options through the API.
 It gives live totals and lifetime high-water marks, both overall and for each category:
 
 - `tensors`: network and render buffers, including arena buffers counted once even when reused.
-- `initialized_buffers`: model weights, initialized network state and engine constants.
+- `initialized_buffers`: model weights, initialized network state and engine constants. Most of it is per-pixel
+  state at the frame's size, not weights: static protection keeps two (fast render) or three f16 counter planes and
+  an age plane per session, 12.6 MB at 1080p on the fast render; the small constants share one 4 MB + 64 KB slab,
+  just above wgpu's smallest allocator block, so that it gets a block of its own.
 - `cadence_scratch`: the separate re-timing composite buffers. The three video pair plans and their retained maps
   are counted in the plan categories, so compare realtime, video, and video with cadence at the same settings.
 - `frame_textures`: input and output slots allocated by the engine.

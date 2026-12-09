@@ -107,7 +107,9 @@ int          fh_session_pair_timed(const FhSession* session, uint32_t a, uint32_
 int          fh_session_mid_timed(const FhSession* session, float t, uint32_t out, double* ms);
 int          fh_session_warm_up(FhSession* session);                          /* compile every kernel before the first frame */
 /* Windows: a D3D11 texture shared through an NT handle (D3D11_RESOURCE_MISC_SHARED_NTHANDLE) becomes an input slot of the
- * session without a copy (Vulkan engine with VK_KHR_external_memory_win32); the slot, or -1 (elsewhere always -1) */
+ * session without a copy (Vulkan engine with VK_KHR_external_memory_win32); the slot, or -1 (elsewhere always -1).
+ * Import before the first D3D11 write and before fh_*_warm_up: NVIDIA's driver counts a texture written before the
+ * import twice in the process's video memory, and the warm-up then runs on the imported slots instead of its own. */
 int          fh_session_import_d3d11(FhSession* session, const FhEngine* engine, intptr_t handle, uint32_t width, uint32_t height);
 int          fh_session_report_json(const FhSession* session, char* buf, size_t cap);
 
@@ -118,7 +120,8 @@ typedef struct FhStreamOptions {
     double   scene_cut;         /* mean-difference threshold (0..1) above which a pair is tested for a cut; 0 = never (default 0.06) */
     uint32_t held_frames;       /* 1 = detect repeated frames (default 0) */
     double   held_mean, held_max;   /* their thresholds; 0 = the defaults 0.0033 / 0.06 */
-    uint32_t inputs, outputs;   /* slots created up front (default 4 / 4) */
+    uint32_t inputs, outputs;   /* slots created up front (default 4 / 4; 8 MB each at 1080p): a host that imports
+                                   its own textures sets 0 and adds what it needs */
 } FhStreamOptions;
 
 typedef struct FhClassification {
