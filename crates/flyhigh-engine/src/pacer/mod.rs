@@ -852,11 +852,11 @@ impl Pacer {
         (next - self.display.floor_ms()).max(e.due)
     }
 
-    /// Until when generating `request` is still worth it (the host's milliseconds): a frame reported `generated` by
-    /// then is shown, at most a tick before the entry after it, later than its `due_ms`; after that the anchor is
-    /// shown instead. A re-time is worth it until the source frame it replaces is shown. None once the Pacer no longer
-    /// waits for it (its anchor was shown, it was dropped or skipped). A host that saves GPU time drops a request past
-    /// this, not past its `due_ms`.
+    /// Until when generating `request` is still worth it (the host's milliseconds): an in-between reported
+    /// `generated` by then is shown, at most a tick before the entry after it, later than its `due_ms`; after that the
+    /// anchor is shown instead. A re-time is worth it until the source frame it replaces is shown, which can be before
+    /// its `due_ms`. None once the Pacer no longer waits for it (its anchor was shown, it was dropped or skipped). A
+    /// host that saves GPU time drops a request past this, not past its `due_ms`.
     pub fn deadline_ms(&self, request: u64) -> Option<f64> {
         let entries = self.queue.entries();
         match self.pending.get(&request)? {

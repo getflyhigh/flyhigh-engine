@@ -113,8 +113,9 @@ impl FhPacer {
         self.pacer.skipped(request as u64);
     }
 
-    /// Until when generating `request` is still worth it (the clock of `tick`): later than its `due_ms` by up to the
-    /// entry after it less a tick. Undefined once the pacer no longer waits for it.
+    /// Until when generating `request` is still worth it (the clock of `tick`): for an in-between later than its
+    /// `due_ms` by up to the entry after it less a tick, for a re-time the slot of the source frame it replaces.
+    /// Undefined once the pacer no longer waits for it.
     pub fn deadline(&self, request: f64) -> Option<f64> {
         self.pacer.deadline_ms(request as u64)
     }

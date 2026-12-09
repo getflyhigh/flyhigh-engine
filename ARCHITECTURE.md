@@ -151,7 +151,8 @@ look like.
 - **Order with the Pacer.** Classify the new frame against the previous one, then `pacer.source_frame` with the kind,
   generate the requests it returns, then `push`: the pair must not change before the previous interval's mids are out.
   A tick on another thread between `source_frame` and that push may already ask for the new pair: such a request
-  waits for the push. A request is worth generating until `deadline_ms`, later than its `due_ms` (the queue below).
+  waits for the push. A request is worth generating until `deadline_ms`: an in-between later than its `due_ms`
+  (the queue below), a re-time until the source frame it replaces is shown.
   When `pacer.wants_pair()` is false after `source_frame` (a cut, a held frame, a factor of 1, no GPU time for the
   pair), `push_idle` takes the frame without the pair stage: only the static protection's counters run, `generate`
   writes nothing until the next push, and later frames come out as they would have. In video mode it is `push`.

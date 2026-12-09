@@ -389,8 +389,9 @@ pub unsafe extern "C" fn fh_pacer_skipped(p: *mut FhPacer, request: u64) -> i32 
     })
 }
 
-/// Until when generating `request` is still worth it, in the host's milliseconds (`Pacer::deadline_ms`): later than
-/// its `due_ms` by up to the entry after it less a tick. -1 once the pacer no longer waits for it, or on error.
+/// Until when generating `request` is still worth it, in the host's milliseconds (`Pacer::deadline_ms`): for an
+/// in-between later than its `due_ms` by up to the entry after it less a tick, for a re-time the slot of the source
+/// frame it replaces. -1 once the pacer no longer waits for it, or on error.
 /// # Safety
 /// `p` is a live handle.
 #[no_mangle]

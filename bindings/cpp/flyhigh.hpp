@@ -311,7 +311,8 @@ public:
         detail::check(fh_pacer_generated(h_.get(), now, request, output), "fh_pacer_generated");
     }
     void skipped(uint64_t request) { detail::check(fh_pacer_skipped(h_.get(), request), "fh_pacer_skipped"); }
-    /// Until when generating `request` is still worth it (host ms); negative once the pacer no longer waits for it.
+    /// Until when generating `request` is still worth it (host ms; for a re-time, the slot of the source frame it
+    /// replaces, which can be before its due_ms); negative once the pacer no longer waits for it.
     double deadline(uint64_t request) const { return fh_pacer_request_deadline(h_.get(), request); }
     /// After `sourceFrame`: whether the pair that frame closed will be generated from; false: `Stream::pushIdle`.
     bool wantsPair() const { return detail::check(fh_pacer_wants_pair(h_.get()), "fh_pacer_wants_pair") == 1; }

@@ -5,6 +5,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- The documentation of the request deadline (`deadline_ms`, `fh_pacer_request_deadline`) said it is always later
+  than the request's `due_ms`. That holds for in-betweens; a re-time (video with lookahead) is worth it only until the
+  source frame it replaces is shown, which can be earlier, and the deadline says so. The engine is unchanged.
+
 ## [0.12.0] - 2026-12-09
 
 ### Added

@@ -184,8 +184,9 @@ The Pacer decides with the pair cost whether the GPU has time for a pair. A host
 `fh_pacer_cost_sample` feeds measured GPU times (stage 0 pair, 1 mid, 2 present; 1 taken, 0 ignored inside the settle
 window), `fh_pacer_mode_change` opens the settle window after a fullscreen change, `fh_pacer_reset` forgets the
 history on a seek, `fh_pacer_report_json` writes the report (what was decided, measured and dropped, and why).
-`fh_pacer_request_deadline(pacer, id)` says until when a request is still worth generating (later than its
-`due_ms`, -1 once the pacer no longer waits for it): drop late requests past that, not past `due_ms`. A tick on
+`fh_pacer_request_deadline(pacer, id)` says until when a request is still worth generating (-1 once the pacer no
+longer waits for it): drop late requests past that, not past `due_ms`. For an in-between it is later than `due_ms`;
+for a re-time (`retime` 1, video) it is the slot of the source frame it replaces, which can be earlier. A tick on
 another thread between `fh_pacer_source_frame` and the push of that frame may ask for the new pair already: hold
 such a request until the push.
 `fh_pacer_set_options` changes options live. The C surface decides exactly what the Rust one does:

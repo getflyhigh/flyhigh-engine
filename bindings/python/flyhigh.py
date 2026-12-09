@@ -682,8 +682,9 @@ class Pacer:
         _check(_load().fh_pacer_skipped(self._h, request))
 
     def deadline(self, request: int) -> Optional[float]:
-        """Until when generating the request is still worth it (host ms): later than its due_ms by up to the entry
-        after it less a tick. None once the pacer no longer waits for it."""
+        """Until when generating the request is still worth it (host ms): for an in-between later than its due_ms
+        by up to the entry after it less a tick, for a re-time the slot of the source frame it replaces. None once the
+        pacer no longer waits for it."""
         d = _load().fh_pacer_request_deadline(self._h, request)
         return None if d < 0 else d
 
