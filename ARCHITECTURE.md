@@ -575,8 +575,9 @@ it off on the exact render for comparisons.
 ## Cadence (video mode)
 
 Anime often holds each drawing for two or more frames while the camera pans on every frame. Interpolating such a
-pair moves the background smoothly but makes the character jump. In video mode the generator keeps three pair
-contexts (previous, current, next) and per-pair statistics from the repair maps: how much of the frame moves against
+pair moves the background smoothly but makes the character jump. In video mode with cadence the generator keeps
+three pair contexts (previous, current, next; without cadence two, the current and the next, on one shared workspace,
+and the fast render if asked for) and per-pair statistics from the repair maps: how much of the frame moves against
 the global motion (an element jump), how much changed at all, and whether the pair is a scene cut. From the recent
 hold lengths it places each drawing on a uniform path and renders the element from the pair that contains its
 transition, at a re-timed phase, composited over the background by a mask (or the whole frame on a still shot). The

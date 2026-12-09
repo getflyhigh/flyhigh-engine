@@ -49,7 +49,7 @@ pub enum TexMode {
 
 /// Frame size, fine iterations, network size, mode, repair level (0..2; cadence needs >= 1 and raises 0 to 1),
 /// cadence re-timing (video mode only), render sampler (None = the model's), static protection
-/// (`NetOpts::keep_static`), fast render (`NetOpts::fast_render`, realtime mode), linear_t (with fast render: the
+/// (`NetOpts::keep_static`), fast render (`NetOpts::fast_render`, not with cadence), linear_t (with fast render: the
 /// t-dependent network runs once per pair at t = 0.5, other phases scale its motion linearly).
 #[derive(Clone, Debug)]
 pub struct TexOptions {
@@ -237,8 +237,13 @@ impl GenTex {
             opts.iw >= 32 && opts.ih >= 32 && opts.iw <= opts.w && opts.ih <= opts.h,
             "internal size must be within 32 x 32 .. the frame size"
         );
-        let n_sess = if opts.mode == TexMode::Video { 3 } else { 1 };
         let cadence = opts.mode == TexMode::Video && opts.cadence;
+        // video draws from the pair before the newest; only cadence reads the pair before that
+        let n_sess = match opts.mode {
+            TexMode::Video if cadence => 3,
+            TexMode::Video => 2,
+            TexMode::Realtime => 1,
+        };
         let net = NetOpts {
             repair: if cadence { opts.repair.max(1) } else { opts.repair },
             keep_maps: cadence,
@@ -246,7 +251,8 @@ impl GenTex {
             keep_static: opts.keep_static,
             static_frames: opts.static_frames,
             static_tolerance: opts.static_tolerance,
-            fast_render: opts.fast_render && opts.mode == TexMode::Realtime,
+            // cadence composites from the full-resolution render maps the fast render does not make
+            fast_render: opts.fast_render && !cadence,
             protection_mask: opts.protection_mask,
             // TODO: realtime only; video keeps the soft blend until it is validated there
             decisive: crate::options::decisive_default() && opts.mode == TexMode::Realtime,
@@ -262,7 +268,7 @@ impl GenTex {
         if cadence {
             resources.render = Some(gpu.alloc((3 * (opts.w.div_ceil(32) * 32) * (opts.h.div_ceil(32) * 32)) as usize));
         }
-        let can_share_workspace = cadence && std::env::var_os("FH_NO_ARENA").is_none();
+        let can_share_workspace = n_sess > 1 && std::env::var_os("FH_NO_ARENA").is_none();
         let mut warmed_tune = None;
         for attempt in 0..3 {
             resources.workspace = (can_share_workspace && attempt < 2).then(Default::default);
@@ -309,7 +315,8 @@ impl GenTex {
             ins: Vec::new(),
             outs: Vec::new(),
             owned_slots: Vec::new(),
-            order: [0, 1, 2],
+            // with two sessions order[0] is unused and the newest pair alternates between them
+            order: if n_sess == 2 { [0, 0, 1] } else { [0, 1, 2] },
             stats: [PairStats::default(); 3],
             scratch,
             pan,
@@ -476,7 +483,11 @@ impl GenTex {
                 Ok((PushInfo { ready: true, base_slot: prev, real_replaced: false }, run))
             }
             TexMode::Video => {
-                self.order.rotate_left(1);
+                if self.sess.len() == 3 {
+                    self.order.rotate_left(1);
+                } else {
+                    self.order.swap(1, 2);
+                }
                 let sn = self.order[2];
                 let steps = self.pair_steps(gpu, sn, prev, slot);
                 let run = run(gpu, &steps, timed);
@@ -593,6 +604,32 @@ impl GenTex {
         self.generate_ex(gpu, t, out, true)
     }
 
+    /// The steps of the in-between at `t` of session `si`'s pair of input slots into output `out`: the steps to run
+    /// once per pair first (the t = 0.5 maps of `linear_t`), then the frame's own.
+    fn mid_steps_of(
+        &mut self,
+        gpu: &Gpu,
+        si: usize,
+        (sa, sb): (usize, usize),
+        t: f32,
+        out: usize,
+    ) -> (Vec<Step>, Vec<Step>) {
+        let s = &self.sess[si];
+        let view = &self.outs[out].1;
+        if !s.is_fast() {
+            s.set_t(gpu, t);
+            return (Vec::new(), s.mid_steps(gpu, out, view));
+        }
+        let (a, b) = ((sa, &self.ins[sa].1), (sb, &self.ins[sb].1));
+        if !self.opts.linear_t {
+            s.set_t(gpu, t);
+            return (Vec::new(), s.mid_steps_fast(gpu, a, b, (out, view)));
+        }
+        let setup = if self.half_done { Vec::new() } else { s.mid_map_steps_half(gpu) };
+        self.half_done = true;
+        (setup, vec![s.render_tex_step(gpu, a, b, (out, view), Some(t))])
+    }
+
     fn generate_ex(&mut self, gpu: &Gpu, t: f32, out: usize, timed: bool) -> Result<(bool, Option<TimedRun>)> {
         anyhow::ensure!(out < self.outs.len(), "bad output slot");
         let view = &self.outs[out].1;
@@ -602,28 +639,9 @@ impl GenTex {
                     return Ok((false, None));
                 }
                 anyhow::ensure!(self.slots.len() >= 2, "realtime mode: push two frames first");
-                let s = &self.sess[0];
-                let (sa, sb) = (self.slots[self.slots.len() - 2], self.slots[self.slots.len() - 1]);
-                let (setup, mut steps) = if s.is_fast() {
-                    let (a, b) = ((sa, &self.ins[sa].1), (sb, &self.ins[sb].1));
-                    if self.opts.linear_t {
-                        let setup = if self.half_done {
-                            Vec::new()
-                        } else {
-                            let setup = s.mid_map_steps_half(gpu);
-                            self.half_done = true;
-                            setup
-                        };
-                        (setup, vec![s.render_tex_step(gpu, a, b, (out, view), Some(t))])
-                    } else {
-                        s.set_t(gpu, t);
-                        (Vec::new(), s.mid_steps_fast(gpu, a, b, (out, view)))
-                    }
-                } else {
-                    s.set_t(gpu, t);
-                    (Vec::new(), s.mid_steps(gpu, out, view))
-                };
-                self.repair_pan(gpu, &mut steps, 0, (sa, sb), out, t);
+                let pair = (self.slots[self.slots.len() - 2], self.slots[self.slots.len() - 1]);
+                let (setup, mut steps) = self.mid_steps_of(gpu, 0, pair, t, out);
+                self.repair_pan(gpu, &mut steps, 0, pair, out, t);
                 Ok((true, gpu.submit_optional_timing(&setup, &steps, timed)))
             }
             TexMode::Video => {
@@ -646,11 +664,10 @@ impl GenTex {
                         if t <= 0.0 {
                             return Ok((false, None));
                         }
-                        let s = &self.sess[sc_];
-                        s.set_t(gpu, t);
-                        let mut steps = s.mid_steps(gpu, out, view);
-                        self.repair_pan(gpu, &mut steps, sc_, (self.slots[0], self.slots[1]), out, t);
-                        Ok((true, run(gpu, &steps, timed)))
+                        let pair = (self.slots[0], self.slots[1]);
+                        let (setup, mut steps) = self.mid_steps_of(gpu, sc_, pair, t, out);
+                        self.repair_pan(gpu, &mut steps, sc_, pair, out, t);
+                        Ok((true, gpu.submit_optional_timing(&setup, &steps, timed)))
                     }
                 }
             }

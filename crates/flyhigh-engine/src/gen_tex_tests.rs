@@ -486,6 +486,32 @@ fn fast_render_matches_the_exact_render_on_a_pan() {
 
 #[test]
 #[ignore = "requires a GPU"]
+fn video_without_cadence_keeps_two_pairs_and_takes_the_fast_render() {
+    let e = engine();
+    let gpu = &e.gpu;
+    let build = |fast: bool| {
+        let mut o = TexOptions::new(W, H);
+        o.mode = TexMode::Video;
+        o.cadence = false;
+        o.fast_render = fast;
+        o.linear_t = fast;
+        (o.iw, o.ih) = (128, 96);
+        let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+        for _ in 0..3 {
+            g.add_input(gpu);
+        }
+        g.add_output(gpu);
+        g
+    };
+    let (mut fast, mut exact) = (build(true), build(false));
+    assert_eq!((fast.sess.len(), exact.sess.len()), (2, 2), "the pair before the current one is cadence's alone");
+    assert!(fast.sess[0].is_fast() && !exact.sess[0].is_fast());
+    let (worst, _, _) = worst_agreement(gpu, &mut fast, &mut exact, W, H);
+    assert!(worst > 45.0, "the fast render departs from the exact render in video mode: {worst:.1} dB");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
 fn fast_render_with_precise_motion_matches_the_exact_render() {
     // above 1280 px for the cascade, the internal size below the frame for the fast render
     let (w, h) = (1408, 320);

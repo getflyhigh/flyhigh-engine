@@ -5,6 +5,14 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Video mode without cadence keeps two pair contexts instead of three (the pair before the current one is read by
+  cadence alone), on one shared workspace as with cadence, and takes `fast_render` when the host asks for it (it was
+  ignored in video mode). Frames are bit for bit those of before on the exact render; the fast render gives the exact
+  render's frames within 62 dB. 1080p, video, no cadence: tensors 158.5 -> 85.5 MB, initialized buffers 57.3 -> 39.6
+  MB; with the fast render 42.9 and 31.2 MB.
+
 ## [0.13.0] - 2026-12-09
 
 ### Added
