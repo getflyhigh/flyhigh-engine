@@ -3,10 +3,11 @@
 //! (warp_cells): every candidate on the coarsest (warp_shift), then a few cells around the result on each finer one
 //! (warp_refine), the minimum of each taken by warp_best. It reaches the calibrator through a 16-byte readback a frame
 //! or so later; nothing here waits on the GPU.
-use super::calib::{CalibOptions, Calibration, InputCalibrator};
+use super::calib::{CalibOptions, InputCalibrator};
 use crate::gpu::memory::{Buffer, Charge, Kind};
 use crate::gpu::readback::Readback;
-use crate::Gpu;
+use crate::options::Options;
+use crate::{Gpu, OptionsError};
 use bytemuck::{Pod, Zeroable};
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
@@ -39,22 +40,64 @@ impl Level {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The camera warp of a Stream (`Stream::set_warp_options`), changeable at any time; the warp itself starts with the
+/// first mouse input. Screen-locked blocks (a weapon, a HUD) are kept in place while the world turns: a block is
+/// locked when the camera turn explains it worse than standing still and it barely changed in place, on
+/// `lock_confirm` moving pairs in a row. Blocks the host protects (`SessionOptions::protection_mask`) are always kept.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize, Options)]
+#[serde(default, deny_unknown_fields)]
 pub struct WarpOptions {
     /// The game's horizontal field of view: how a shift at the centre maps to a turn of the camera, and so how the
-    /// rest of the frame moves with it. 106 is a 90 degree vertical view at 16:9, the default of most shooters.
+    /// rest of the frame moves with it. 106 is a 90 degree vertical view at 16:9, the default of most shooters; set
+    /// the game's own (and the zoomed one while a scope is up), or the edges of a turned frame move too much or too
+    /// little.
+    #[option(values = "10 to 170 degrees")]
     pub hfov_deg: f64,
+    #[option(skip)]
+    #[serde(skip)]
     pub calib: CalibOptions,
-    /// A block is screen-locked when standing still explains it better than the camera motion by this much (0..1 of
-    /// the mean channel difference) and by this share of the moved difference.
+    /// On a pair that turned, a block counts as locked to the screen when standing still explains it better than the
+    /// turn by this much (a mean channel difference) and by `lock_rel`, and it barely changed in place (`lock_still`,
+    /// `lock_still_rel`).
+    #[option(default = "6/255", values = "0 to 1")]
     pub lock_margin: f32,
+    /// The share of the turned difference by which standing still must explain a block better, beside `lock_margin`.
+    /// Higher locks fewer blocks.
+    #[option(values = "0 to 1")]
     pub lock_rel: f32,
-    /// ... and when it barely changed in place: its unmoved difference stays under this (0..1) and under this share
-    /// of the moved difference. A block that changes this much on a pair without camera motion is unlocked.
+    /// A locked block's difference in place stays under this (a mean channel difference); a locked block that changes
+    /// this much on a pair without a measured turn is unlocked.
+    #[option(default = "4/255", values = "0 to 1")]
     pub lock_still: f32,
+    /// The share of the turned difference a block's difference in place stays under, beside `lock_still`.
+    #[option(values = "0 to 1")]
     pub lock_still_rel: f32,
-    /// Moving pairs in a row that must lock a block before the render keeps it.
+    /// Moving pairs in a row that must lock a block before the render keeps it: one is quicker on a HUD that just
+    /// appeared and takes more of the world with it.
+    #[option(values = "1 to 255")]
     pub lock_confirm: u32,
+}
+
+impl WarpOptions {
+    pub fn validate(&self) -> Result<(), OptionsError> {
+        let err = |field, reason: String| Err(OptionsError { field, reason });
+        if !(10.0..=170.0).contains(&self.hfov_deg) {
+            return err("hfov_deg", format!("{} is not 10 to 170 degrees", self.hfov_deg));
+        }
+        let shares = [
+            ("lock_margin", self.lock_margin),
+            ("lock_rel", self.lock_rel),
+            ("lock_still", self.lock_still),
+            ("lock_still_rel", self.lock_still_rel),
+        ];
+        if let Some((field, v)) = shares.into_iter().find(|(_, v)| !(0.0..=1.0).contains(v)) {
+            return err(field, format!("{v} is not 0 to 1"));
+        }
+        if !(1..=255).contains(&self.lock_confirm) {
+            return err("lock_confirm", format!("{} is not 1 to 255", self.lock_confirm));
+        }
+        Ok(())
+    }
 }
 
 impl Default for WarpOptions {
@@ -166,6 +209,23 @@ struct RenderP {
 
 type Shift = Option<(f64, f64)>;
 
+/// What the camera warp believes now (`Calibration`) and the options it runs with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WarpReport {
+    pub on: bool,
+    /// The host captured the mouse (relative input, no cursor).
+    pub captured: bool,
+    /// Correlation of the last fit between counts and image shifts.
+    pub r: f64,
+    pub lag_ms: f64,
+    /// Image pixels per count, horizontal and vertical (signed: a game may invert either axis).
+    pub gain_x: f64,
+    pub gain_y: f64,
+    pub hfov_deg: f64,
+    /// The host protects some pixels (`SessionOptions::protection_mask`): their blocks are kept in place.
+    pub host_mask: bool,
+}
+
 struct LevelBufs {
     cells: [Buffer; 2],
     p_cells: Buffer,
@@ -180,6 +240,7 @@ struct LevelBufs {
 pub struct CameraWarp {
     w: u32,
     h: u32,
+    opts: WarpOptions,
     focal: f32,
     calib: InputCalibrator,
     sampler: wgpu::Sampler,
@@ -191,6 +252,9 @@ pub struct CameraWarp {
     zero: Buffer,
     mask: Buffer,
     confirmed: Buffer,
+    /// [gh][gw], 1 = a block with a pixel the host protects (`set_host_mask`)
+    host: Buffer,
+    host_mask: Cell<bool>,
     grown: Buffer,
     p_lock: Buffer,
     p_grow: Buffer,
@@ -208,11 +272,82 @@ pub struct CameraWarp {
 }
 
 fn uniform<T: Pod>(gpu: &Gpu, label: &str, v: &T) -> Buffer {
+    uniform_bytes(gpu, label, bytemuck::bytes_of(v))
+}
+
+fn uniform_bytes(gpu: &Gpu, label: &str, bytes: &[u8]) -> Buffer {
     gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
-        contents: bytemuck::bytes_of(v),
+        contents: bytes,
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     })
+}
+
+fn rewrite(gpu: &Gpu, b: &Buffer, bytes: &[u8]) {
+    gpu.queue.write_buffer(b.raw(), b.offset(), bytes);
+}
+
+/// The uniforms that follow from the frame size and the options: the focal length in pixels, per level the cell, search
+/// and best parameters, and the lock's.
+struct Params {
+    focal: f32,
+    levels: Vec<(CellsP, Vec<u8>, BestP)>,
+    lock: LockP,
+}
+
+fn params(w: u32, h: u32, opts: &WarpOptions) -> Params {
+    let (mgw, mgh) = (w.div_ceil(BLOCK), h.div_ceil(BLOCK));
+    let ha = (opts.hfov_deg.clamp(10.0, 170.0) * 0.5).to_radians();
+    let f = (0.5 * w as f64 / ha.tan()) as f32;
+    let (ha, he) = (ha as f32, (0.5 * h as f32 / f).atan());
+    let levels = LEVELS
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let (gw, gh) = l.grid;
+            let (ncx, ncy) = l.candidates();
+            let (cw, ch) = (f * 2.0 * ha / gw as f32, f * 2.0 * he / gh as f32);
+            let (rx, ry) = l.range;
+            let search = if i == 0 {
+                bytemuck::bytes_of(&ShiftP { gw, gh, rx, ry, ncx, _a: 0, _b: 0, _c: 0 }).to_vec()
+            } else {
+                let stride = l.stride;
+                let p = RefineP { gw, gh, rx, ry, ncx, mgw, mgh, stride, cw, ch, ha, he, w, h, _a: 0, _b: 0 };
+                bytemuck::bytes_of(&p).to_vec()
+            };
+            let fine = (i > 0) as u32;
+            let cells = CellsP { gw, gh, w, h, f, ha, he, _a: 0.0 };
+            (cells, search, BestP { fine, _a: 0, rx, ry, ncx, ncy, cw, ch })
+        })
+        .collect();
+    let lock = LockP {
+        w,
+        h,
+        gw: mgw,
+        gh: mgh,
+        margin: opts.lock_margin,
+        rel: opts.lock_rel,
+        f,
+        still: opts.lock_still,
+        still_rel: opts.lock_still_rel,
+        confirm: opts.lock_confirm as f32,
+        _a: 0.0,
+        _b: 0.0,
+    };
+    Params { focal: f, levels, lock }
+}
+
+/// The host's protection mask (one byte per pixel of a `w` x `h` frame, nonzero protects) on the warp's 8 x 8 blocks:
+/// 1 where a block has a protected pixel.
+pub fn host_blocks(w: u32, h: u32, mask: &[u8]) -> Vec<f32> {
+    let gw = w.div_ceil(BLOCK) as usize;
+    let mut blocks = vec![0.0f32; gw * h.div_ceil(BLOCK) as usize];
+    for (y, row) in mask.chunks_exact(w as usize).enumerate() {
+        for (x, _) in row.iter().enumerate().filter(|(_, v)| **v != 0) {
+            blocks[y / BLOCK as usize * gw + x / BLOCK as usize] = 1.0;
+        }
+    }
+    blocks
 }
 
 fn storage(gpu: &Gpu, label: &str, bytes: u64, extra: wgpu::BufferUsages) -> Buffer {
@@ -241,9 +376,7 @@ fn bind(gpu: &Gpu, pipe: &wgpu::ComputePipeline, label: &str, list: &[wgpu::Bind
 impl CameraWarp {
     pub fn new(gpu: &Gpu, w: u32, h: u32, opts: WarpOptions) -> CameraWarp {
         let (mgw, mgh) = (w.div_ceil(BLOCK), h.div_ceil(BLOCK));
-        let ha = (opts.hfov_deg.clamp(10.0, 170.0) * 0.5).to_radians();
-        let f = (0.5 * w as f64 / ha.tan()) as f32;
-        let (ha, he) = (ha as f32, (0.5 * h as f32 / f).atan());
+        let params = params(w, h, &opts);
         let none = wgpu::BufferUsages::empty();
         let sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("fh_warp"),
@@ -253,25 +386,15 @@ impl CameraWarp {
         });
         let levels = LEVELS
             .iter()
+            .zip(&params.levels)
             .enumerate()
-            .map(|(i, l)| {
+            .map(|(i, (l, (cells, search, best)))| {
                 let (gw, gh) = l.grid;
-                let (ncx, ncy) = l.candidates();
-                let (cw, ch) = (f * 2.0 * ha / gw as f32, f * 2.0 * he / gh as f32);
-                let (rx, ry) = l.range;
-                let p_search = if i == 0 {
-                    uniform(gpu, "fh_warp_shift_p", &ShiftP { gw, gh, rx, ry, ncx, _a: 0, _b: 0, _c: 0 })
-                } else {
-                    let stride = l.stride;
-                    let p = RefineP { gw, gh, rx, ry, ncx, mgw, mgh, stride, cw, ch, ha, he, w, h, _a: 0, _b: 0 };
-                    uniform(gpu, "fh_warp_refine_p", &p)
-                };
-                let fine = (i > 0) as u32;
                 LevelBufs {
                     cells: [0, 1].map(|_| storage(gpu, "fh_warp_cells", (gw * gh * 4) as u64, none)),
-                    p_cells: uniform(gpu, "fh_warp_cells_p", &CellsP { gw, gh, w, h, f, ha, he, _a: 0.0 }),
-                    p_search,
-                    p_best: uniform(gpu, "fh_warp_best_p", &BestP { fine, _a: 0, rx, ry, ncx, ncy, cw, ch }),
+                    p_cells: uniform(gpu, "fh_warp_cells_p", cells),
+                    p_search: uniform_bytes(gpu, if i == 0 { "fh_warp_shift_p" } else { "fh_warp_refine_p" }, search),
+                    p_best: uniform(gpu, "fh_warp_best_p", best),
                     best: storage(gpu, "fh_warp_best", 16, wgpu::BufferUsages::COPY_SRC),
                     bg_cells: HashMap::new(),
                     bg_search: [None, None],
@@ -307,26 +430,13 @@ impl CameraWarp {
                 (Rc::new(b), Rc::new(Cell::new(false)))
             })
             .collect();
-        let lock_p = LockP {
-            w,
-            h,
-            gw: mgw,
-            gh: mgh,
-            margin: opts.lock_margin,
-            rel: opts.lock_rel,
-            f,
-            still: opts.lock_still,
-            still_rel: opts.lock_still_rel,
-            confirm: opts.lock_confirm as f32,
-            _a: 0.0,
-            _b: 0.0,
-        };
         let render_p = RenderP { w, h, gw: mgw, gh: mgh, sx: 0.0, sy: 0.0, f: 0.0, _a: 0.0 };
         let mask_bytes = (mgw * mgh * 4) as u64;
         CameraWarp {
             w,
             h,
-            focal: f,
+            opts,
+            focal: params.focal,
             calib: InputCalibrator::new(opts.calib),
             sampler,
             levels,
@@ -337,8 +447,10 @@ impl CameraWarp {
             // zeroed at creation: nothing is screen-locked until a pair with motion says so
             mask: storage(gpu, "fh_warp_mask", mask_bytes, wgpu::BufferUsages::COPY_SRC),
             confirmed: storage(gpu, "fh_warp_confirmed", mask_bytes, none),
+            host: storage(gpu, "fh_warp_host", mask_bytes, wgpu::BufferUsages::COPY_DST),
+            host_mask: Cell::new(false),
             grown: storage(gpu, "fh_warp_grown", mask_bytes, none),
-            p_lock: uniform(gpu, "fh_warp_lock_p", &lock_p),
+            p_lock: uniform(gpu, "fh_warp_lock_p", &params.lock),
             p_grow: uniform(gpu, "fh_warp_grow_p", &GridP { gw: mgw, gh: mgh, _a: 0, _b: 0 }),
             p_render: [0, 1].map(|_| uniform(gpu, "fh_warp_render_p", &render_p)),
             out,
@@ -357,8 +469,51 @@ impl CameraWarp {
         (self.w, self.h)
     }
 
-    pub fn report(&self) -> Calibration {
-        self.calib.report()
+    pub fn report(&self) -> WarpReport {
+        let c = self.calib.report();
+        WarpReport {
+            on: c.on,
+            captured: c.captured,
+            r: c.r,
+            lag_ms: c.lag_ms,
+            gain_x: c.gain_x,
+            gain_y: c.gain_y,
+            hfov_deg: self.opts.hfov_deg,
+            host_mask: self.host_mask.get(),
+        }
+    }
+
+    pub fn options(&self) -> &WarpOptions {
+        &self.opts
+    }
+
+    /// New options from the next source frame on; the calibration stays. A new field of view starts the next shift
+    /// afresh: the cells of the frame before were taken at the old one.
+    pub fn set_options(&mut self, gpu: &Gpu, opts: WarpOptions) {
+        let p = params(self.w, self.h, &opts);
+        if p.focal != self.focal {
+            self.break_pair();
+        }
+        for (l, (cells, search, best)) in self.levels.iter().zip(&p.levels) {
+            rewrite(gpu, &l.p_cells, bytemuck::bytes_of(cells));
+            rewrite(gpu, &l.p_search, search);
+            rewrite(gpu, &l.p_best, bytemuck::bytes_of(best));
+        }
+        rewrite(gpu, &self.p_lock, bytemuck::bytes_of(&p.lock));
+        self.focal = p.focal;
+        self.calib.set_options(opts.calib);
+        self.opts = opts;
+    }
+
+    /// The blocks the host protects (`host_blocks`), None for none: kept in place by the render and left out of the
+    /// shift search from the next source frame on, whatever the lock finds.
+    pub fn set_host_mask(&self, gpu: &Gpu, blocks: Option<&[f32]>) {
+        let n = (self.w.div_ceil(BLOCK) * self.h.div_ceil(BLOCK)) as usize;
+        let zero = vec![0.0f32; n];
+        let blocks = blocks.unwrap_or(&zero);
+        assert_eq!(blocks.len(), n, "host mask blocks");
+        rewrite(gpu, &self.host, bytemuck::cast_slice(blocks));
+        self.host_mask.set(blocks.iter().any(|&b| b > 0.0));
     }
 
     /// The last measured shift between consecutive source frames (pixels), None when it could not be measured.
@@ -511,6 +666,7 @@ impl CameraWarp {
                 self.p_lock.binding(),
                 result.binding(),
                 self.confirmed.binding(),
+                self.host.binding(),
             ];
             bind(gpu, &p_lock, "fh_warp_lock", &r)
         });

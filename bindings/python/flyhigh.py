@@ -59,6 +59,11 @@ class StreamOptions(Structure):
                 ("outputs", c_uint32)]
 
 
+class WarpOptions(Structure):
+    _fields_ = [("size", c_uint32), ("lock_confirm", c_uint32), ("hfov_deg", c_double), ("lock_margin", c_float),
+                ("lock_rel", c_float), ("lock_still", c_float), ("lock_still_rel", c_float)]
+
+
 class _Classification(Structure):
     _fields_ = [("kind", c_uint32), ("mean", c_float), ("max", c_float), ("black", c_uint32), ("motion", c_double)]
 
@@ -157,6 +162,8 @@ def _load():
     f("fh_session_warm_up", c_int, c_void_p)
     f("fh_session_report_json", c_int, c_void_p, c_char_p, c_size_t)
     f("fh_stream_options_init", c_int, POINTER(StreamOptions), c_size_t)
+    f("fh_warp_options_init", c_int, POINTER(WarpOptions), c_size_t)
+    f("fh_stream_set_warp_options", c_int, c_void_p, c_void_p, POINTER(WarpOptions))
     f("fh_stream_create", c_void_p, c_void_p, c_void_p, POINTER(SessionOptions), POINTER(StreamOptions))
     f("fh_stream_destroy", None, c_void_p)
     f("fh_stream_add_input", c_int, c_void_p, c_void_p)
@@ -556,6 +563,17 @@ class Stream:
 
     def set_mouse_captured(self, captured: bool) -> None:
         _check(_load().fh_stream_set_mouse_captured(self._h, int(bool(captured))))
+
+    def set_warp_options(self, **options) -> None:
+        """The camera warp's options with the names of FhWarpOptions (hfov_deg, lock_margin, lock_rel, lock_still,
+        lock_still_rel, lock_confirm), at any time; the ones not given are the defaults."""
+        lib = _load()
+        o = _options(lib.fh_warp_options_init, WarpOptions)
+        for k, v in options.items():
+            if k == "size" or not hasattr(o, k):
+                raise TypeError(f"unknown warp option '{k}'")
+            setattr(o, k, int(v) if isinstance(getattr(o, k), int) else float(v))
+        _check(lib.fh_stream_set_warp_options(self._h, self._e._h, byref(o)))
 
     def warp(self, slot: int, out: int, now: float, output: bool = False) -> bool:
         """The frame about to be presented at now (input slot, or output slot with output=True) turned by the mouse

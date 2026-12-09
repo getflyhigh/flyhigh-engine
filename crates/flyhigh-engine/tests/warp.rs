@@ -1,4 +1,4 @@
-use flyhigh_engine::warp::{CalibOptions, CameraWarp, InputCalibrator, WarpOptions};
+use flyhigh_engine::warp::{host_blocks, CalibOptions, CameraWarp, InputCalibrator, WarpOptions};
 
 const FPS: f64 = 60.0;
 const LAG: f64 = 45.0;
@@ -155,14 +155,18 @@ fn world(x: f64, y: f64) -> [f64; 3] {
     ]
 }
 
-fn focal() -> f64 {
-    0.5 * W as f64 / (53.0f64).to_radians().tan()
+fn focal(hfov: f64) -> f64 {
+    0.5 * W as f64 / (0.5 * hfov).to_radians().tan()
 }
 
-/// `turn` is in pixels at the centre (yaw and pitch times the focal length of the default 106 degree view; positive
-/// moves the content right and down), the same turn as warp_render.wgsl's.
 fn frame(turn: (f64, f64)) -> Vec<u8> {
-    let f = focal();
+    frame_at(turn, 106.0)
+}
+
+/// `turn` is in pixels at the centre (yaw and pitch times the focal length of a `hfov` degree view; positive moves the
+/// content right and down), the same turn as warp_render.wgsl's.
+fn frame_at(turn: (f64, f64), hfov: f64) -> Vec<u8> {
+    let f = focal(hfov);
     let (ty, tp) = (turn.0 / f, turn.1 / f);
     let mut v = vec![0u8; (W * H * 4) as usize];
     for y in 0..H {
@@ -268,6 +272,22 @@ fn turned(e: &flyhigh_engine::api::Engine, turns: &[(f64, f64)], picture: fn((f6
     e.gpu.wait();
     w.collect(&e.gpu);
     w
+}
+
+/// The mean channel difference of `a` and `b` inside `r`.
+fn mean_diff(r: (u32, u32, u32, u32), a: &[u8], b: &[u8]) -> f64 {
+    let mut s = 0.0;
+    let mut n = 0.0;
+    for y in r.1..r.3 {
+        for x in r.0..r.2 {
+            for c in 0..3 {
+                let o = ((y * W + x) * 4) as usize + c;
+                s += (a[o] as f64 - b[o] as f64).abs();
+                n += 1.0;
+            }
+        }
+    }
+    s / n
 }
 
 /// The share of the 8 x 8 blocks inside `r` that the mask locks.
@@ -419,29 +439,136 @@ fn the_render_turns_the_world_by_the_shift_and_keeps_the_weapon() {
     let out = read(&e, w.render_shift(&e.gpu, (10, &vb), (30.0, 0.0)));
     let want = frame((pan.0 + 30.0, pan.1));
     let src = frame(pan);
-    let region = |x0: u32, y0: u32, x1: u32, y1: u32, a: &[u8], b: &[u8]| {
-        let mut s = 0.0;
-        let mut n = 0.0;
-        for y in y0..y1 {
-            for x in x0..x1 {
-                for c in 0..3 {
-                    let o = ((y * W + x) * 4) as usize + c;
-                    s += (a[o] as f64 - b[o] as f64).abs();
-                    n += 1.0;
-                }
-            }
-        }
-        s / n
-    };
     let (cx, cy) = (W / 2, H / 2);
-    let centre_turned = region(cx - 40, cy - 40, cx + 40, cy + 40, &out, &want);
-    let centre_kept = region(cx - 40, cy - 40, cx + 40, cy + 40, &out, &src);
-    let weapon = region(LOCK.0 + 16, LOCK.1 + 16, LOCK.2 - 16, LOCK.3, &out, &src);
+    let centre = (cx - 40, cy - 40, cx + 40, cy + 40);
+    let centre_turned = mean_diff(centre, &out, &want);
+    let centre_kept = mean_diff(centre, &out, &src);
+    let weapon = mean_diff((LOCK.0 + 16, LOCK.1 + 16, LOCK.2 - 16, LOCK.3), &out, &src);
     eprintln!(
         "centre vs turned world {centre_turned:.2}, vs the source {centre_kept:.2}; weapon vs source {weapon:.2}"
     );
     assert!(centre_turned < 3.0 && centre_kept > 15.0, "the centre shows the world turned the right way");
     assert!(weapon < 1.0, "the weapon keeps its own pixels");
+}
+
+#[test]
+fn warp_options_out_of_range_are_refused() {
+    assert!(WarpOptions::default().validate().is_ok());
+    let bad = [
+        WarpOptions { hfov_deg: 5.0, ..WarpOptions::default() },
+        WarpOptions { hfov_deg: 175.0, ..WarpOptions::default() },
+        WarpOptions { lock_rel: 1.5, ..WarpOptions::default() },
+        WarpOptions { lock_still: -0.1, ..WarpOptions::default() },
+        WarpOptions { lock_confirm: 0, ..WarpOptions::default() },
+    ];
+    for o in bad {
+        assert!(o.validate().is_err(), "{o:?}");
+    }
+}
+
+/// The right of the frame above the weapon, where a turn moves the picture well past the centre's shift and, at
+/// 120 degrees too, takes it from inside the frame.
+const EDGE: (u32, u32, u32, u32) = (500, 40, 580, 200);
+
+#[test]
+#[ignore]
+fn the_render_and_the_search_follow_the_field_of_view_they_are_given() {
+    let Some(e) = engine() else { return };
+    for hfov in [90.0, 120.0] {
+        let given = WarpOptions { hfov_deg: hfov, ..WarpOptions::default() };
+        // made with the default view and changed live, as a host that learns the game's view later does
+        let mut w = CameraWarp::new(&e.gpu, W, H, WarpOptions::default());
+        w.set_options(&e.gpu, given);
+        assert_eq!(w.report().hfov_deg, hfov);
+        let mut keep = Vec::new();
+        let mut at = 0.0;
+        for (i, pan) in [0.0, 23.4, -61.0, 40.0].into_iter().enumerate() {
+            at += pan;
+            let (t, v) = texture(&e, &frame_at((at, 0.0), hfov));
+            w.frame(&e.gpu, (i, &v), 16.7 * i as f64);
+            e.gpu.wait();
+            w.collect(&e.gpu);
+            keep.push(t);
+            if i > 0 {
+                let s = w.last_shift().unwrap_or_else(|| panic!("{hfov} degrees, pan {pan}: no shift measured"));
+                eprintln!("{hfov} degrees, pan {pan}: measured {:.2}", s.0);
+                assert!((s.0 - pan).abs() < 0.75 && s.1.abs() < 0.75, "{hfov} degrees, pan {pan}: measured {s:?}");
+            }
+        }
+        let (_t, v) = texture(&e, &frame_at((0.0, 0.0), hfov));
+        let want = frame_at((30.0, 0.0), hfov);
+        let out = read(&e, w.render_shift(&e.gpu, (20, &v), (30.0, 0.0)));
+        let mut assumed = CameraWarp::new(&e.gpu, W, H, WarpOptions::default());
+        let out_assumed = read(&e, assumed.render_shift(&e.gpu, (21, &v), (30.0, 0.0)));
+        let (right, wrong) = (mean_diff(EDGE, &out, &want), mean_diff(EDGE, &out_assumed, &want));
+        eprintln!("{hfov} degrees: edge vs the turned world {right:.2} at this view, {wrong:.2} at 106");
+        assert!(right < 3.0 && wrong > 3.0 * right, "{hfov} degrees: the edges turn by this view's geometry");
+    }
+}
+
+/// An overlay the host draws and protects: it stays put and is more detailed than the world.
+const OVERLAY: (u32, u32, u32, u32) = (40, 40, 280, 200);
+
+fn frame_overlay(turn: (f64, f64)) -> Vec<u8> {
+    let mut v = frame(turn);
+    for y in OVERLAY.1..OVERLAY.3 {
+        for x in OVERLAY.0..OVERLAY.2 {
+            let (u, w) = (x as f64 * 0.21, y as f64 * 0.17);
+            let k = (u * u * 0.05 + w).sin() * (1.7 * w - 0.03 * u * w).cos();
+            let o = ((y * W + x) * 4) as usize;
+            for (ch, base) in [40.0, 200.0, 120.0].into_iter().enumerate() {
+                v[o + ch] = (base + 110.0 * k).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    v
+}
+
+fn overlay_mask() -> Vec<u8> {
+    let mut m = vec![0u8; (W * H) as usize];
+    for y in OVERLAY.1..OVERLAY.3 {
+        m[(y * W + OVERLAY.0) as usize..(y * W + OVERLAY.2) as usize].fill(255);
+    }
+    m
+}
+
+#[test]
+#[ignore]
+fn pixels_the_host_protects_are_kept_and_left_out_of_the_search() {
+    let Some(e) = engine() else { return };
+    let turns = [(0.0, 0.0), (23.4, 0.0), (46.8, 0.0)];
+    let run = |protect: bool, pairs: usize| {
+        let mut w = CameraWarp::new(&e.gpu, W, H, WarpOptions::default());
+        if protect {
+            w.set_host_mask(&e.gpu, Some(&host_blocks(W, H, &overlay_mask())));
+        }
+        let mut keep = Vec::new();
+        let mut shifts = Vec::new();
+        for (i, t) in turns[..=pairs].iter().enumerate() {
+            let (tex, view) = texture(&e, &frame_overlay(*t));
+            w.frame(&e.gpu, (i, &view), 16.7 * i as f64);
+            e.gpu.wait();
+            w.collect(&e.gpu);
+            keep.push(tex);
+            shifts.extend(w.last_shift().filter(|_| i > 0).map(|s| s.0));
+        }
+        (w, shifts)
+    };
+    let (mut w, _) = run(true, 1);
+    assert!(w.report().host_mask);
+    let m = w.read_mask(&e.gpu);
+    assert_eq!(locked_in(&m, OVERLAY), 1.0, "the protected blocks are kept after the first pair");
+    assert_eq!(locked_in(&m, LOCK), 0.0, "the weapon still needs its second moving pair");
+    let src = frame_overlay(turns[1]);
+    let (_t, v) = texture(&e, &src);
+    let out = read(&e, w.render_shift(&e.gpu, (10, &v), (30.0, 0.0)));
+    let kept = mean_diff(OVERLAY, &out, &src);
+    eprintln!("overlay vs its own pixels after a 30 px turn: {kept:.2}");
+    assert!(kept < 0.5, "the render keeps the protected pixels");
+    let (_, with) = run(true, 2);
+    let (_, without) = run(false, 2);
+    eprintln!("second pair (23.4 px): measured {:.2} with the host's mask, {:.2} without", with[1], without[1]);
+    assert!((with[1] - 23.4).abs() < 0.75, "the search leaves the protected overlay out: {with:?}");
 }
 
 #[test]

@@ -2,13 +2,14 @@
 use crate::core::{session_options_read, FhSessionOptions};
 use crate::{guard, options_init, options_read, set_err, write_json};
 use flyhigh_engine::stream::{Generated, HeldFrames, IntervalKind, Mode, SceneCut, Shown, Stream, StreamOptions};
+use flyhigh_engine::warp::WarpOptions;
 use flyhigh_engine::{Engine, Model};
 use std::ffi::c_char;
 
 /// Options for `fh_stream_create`; start from `fh_stream_options_init(&o, sizeof o)`. `mode` 0 realtime, 1 video (one
-/// frame of lookahead); `cadence` 1 = re-time elements animated on 2s (video); `scene_cut` the mean-difference threshold
-/// (0..1) above which a pair is tested for a cut, 0 = never (default 0.06); `held_frames` 1 = detect repeated frames
-/// with `held_mean` / `held_max` (0 = the defaults 0.0033 / 0.06); `inputs` / `outputs` slots created up front.
+/// frame of lookahead); `cadence` 1 = re-time elements animated on 2s (video); `scene_cut` the mean-difference
+/// threshold (0..1) above which a pair is tested for a cut, 0 = never (default 0.06); `held_frames` 1 = detect repeated
+/// frames with `held_mean` / `held_max` (0 = the defaults 0.0033 / 0.06); `inputs` / `outputs` slots created up front.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FhStreamOptions {
@@ -568,6 +569,80 @@ pub unsafe extern "C" fn fh_stream_set_mouse_captured(s: *mut Stream, captured: 
         live!(mut s);
         s.set_mouse_captured(captured != 0);
         0
+    })
+}
+
+/// Options for `fh_stream_set_warp_options`; start from `fh_warp_options_init(&o, sizeof o)`. `hfov_deg` the game's
+/// horizontal field of view (10..170, default 106); the lock thresholds as the Rust `WarpOptions`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FhWarpOptions {
+    pub size: u32,
+    pub lock_confirm: u32,
+    pub hfov_deg: f64,
+    pub lock_margin: f32,
+    pub lock_rel: f32,
+    pub lock_still: f32,
+    pub lock_still_rel: f32,
+}
+
+impl FhWarpOptions {
+    pub fn from_rust(o: &WarpOptions) -> FhWarpOptions {
+        FhWarpOptions {
+            size: std::mem::size_of::<FhWarpOptions>() as u32,
+            lock_confirm: o.lock_confirm,
+            hfov_deg: o.hfov_deg,
+            lock_margin: o.lock_margin,
+            lock_rel: o.lock_rel,
+            lock_still: o.lock_still,
+            lock_still_rel: o.lock_still_rel,
+        }
+    }
+
+    /// Over `base`, which keeps what C does not carry (the calibration's options).
+    pub fn to_rust(&self, base: &WarpOptions) -> WarpOptions {
+        WarpOptions {
+            hfov_deg: self.hfov_deg,
+            lock_margin: self.lock_margin,
+            lock_rel: self.lock_rel,
+            lock_still: self.lock_still,
+            lock_still_rel: self.lock_still_rel,
+            lock_confirm: self.lock_confirm,
+            ..*base
+        }
+    }
+}
+
+/// The defaults into the first `size` bytes of `out`; 0, or -1 when `size` is not one this library knows.
+/// # Safety
+/// `out` is null or points to `size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fh_warp_options_init(out: *mut FhWarpOptions, size: usize) -> i32 {
+    guard(-1, || unsafe { options_init(out, size, FhWarpOptions::from_rust(&WarpOptions::default())) })
+}
+
+/// The camera warp's options (`Stream::set_warp_options`), at any time: before the first mouse input they wait for the
+/// warp to start. 0, or -1 for an option out of range.
+/// # Safety
+/// `s` is a live handle created on `e`; `o` points to an options struct of at least the size in its first field.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_set_warp_options(s: *mut Stream, e: *const Engine, o: *const FhWarpOptions) -> i32 {
+    guard(-1, || {
+        live!(mut s);
+        live!(e);
+        if o.is_null() {
+            set_err("null argument");
+            return -1;
+        }
+        let current = *s.warp_options();
+        let read = unsafe { options_read(o, FhWarpOptions::from_rust(&current)) };
+        match read.and_then(|o| s.set_warp_options(e.gpu(), o.to_rust(&current)).map_err(|err| err.to_string())) {
+            Ok(()) => 0,
+            Err(err) => {
+                set_err(err);
+                -1
+            }
+        }
     })
 }
 

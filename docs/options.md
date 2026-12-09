@@ -57,6 +57,19 @@ How source frames with timestamps become generatable intervals (ARCHITECTURE.md)
 | `inputs` | 4 |  | Input slots created up front (more with `add_input`); the Pacer's history says how many a host needs. | `inputs` |
 | `outputs` | 4 |  | Output slots created up front (more with `add_output`). | `outputs` |
 
+## Warp options
+
+The camera warp of a Stream (`Stream::set_warp_options`), changeable at any time; the warp itself starts with the first mouse input. Screen-locked blocks (a weapon, a HUD) are kept in place while the world turns: a block is locked when the camera turn explains it worse than standing still and it barely changed in place, on `lock_confirm` moving pairs in a row. Blocks the host protects (`SessionOptions::protection_mask`) are always kept.
+
+| Option | Default | Values | What it does, when to change it | C |
+|---|---|---|---|---|
+| `hfov_deg` | 106 | 10 to 170 degrees | The game's horizontal field of view: how a shift at the centre maps to a turn of the camera, and so how the rest of the frame moves with it. 106 is a 90 degree vertical view at 16:9, the default of most shooters; set the game's own (and the zoomed one while a scope is up), or the edges of a turned frame move too much or too little. | `hfov_deg` |
+| `lock_margin` | 6/255 | 0 to 1 | On a pair that turned, a block counts as locked to the screen when standing still explains it better than the turn by this much (a mean channel difference) and by `lock_rel`, and it barely changed in place (`lock_still`, `lock_still_rel`). | `lock_margin` |
+| `lock_rel` | 0.3 | 0 to 1 | The share of the turned difference by which standing still must explain a block better, beside `lock_margin`. Higher locks fewer blocks. | `lock_rel` |
+| `lock_still` | 4/255 | 0 to 1 | A locked block's difference in place stays under this (a mean channel difference); a locked block that changes this much on a pair without a measured turn is unlocked. | `lock_still` |
+| `lock_still_rel` | 0.25 | 0 to 1 | The share of the turned difference a block's difference in place stays under, beside `lock_still`. | `lock_still_rel` |
+| `lock_confirm` | 2 | 1 to 255 | Moving pairs in a row that must lock a block before the render keeps it: one is quicker on a HUD that just appeared and takes more of the world with it. | `lock_confirm` |
+
 ## Pacer options
 
 The Pacer's settings: what to present on a display tick and what to generate for the coming ones. Times in milliseconds, rates in Hz. They may change live (`set_options`); the defaults are tuned on the recorded sessions in `crates/flyhigh-engine/tests/traces/`.

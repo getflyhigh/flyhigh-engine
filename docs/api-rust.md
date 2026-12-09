@@ -83,8 +83,11 @@ must keep polling the device until the result is ready; the blocking methods han
 Camera warp for games: `stream.mouse(gpu, t_ms, dx, dy)` per mouse event (on the clock of `push`'s timestamps:
 arrival times in host ms), `stream.set_mouse_captured(bool)`, and at present time
 `stream.warp(gpu, Shown::Input(slot) | Shown::Output(slot), out, now_ms)?`: true when output slot `out` holds the
-turned frame. The pieces are public for other hosts: `warp::CameraWarp` (GPU measurement and render on any textures)
-and `warp::InputCalibrator` (pure logic) ([integration guide](integration.md#input-latency-the-camera-warp)).
+turned frame. `stream.set_warp_options(gpu, WarpOptions { hfov_deg, .. })?` sets the game's field of view and the
+screen-lock thresholds at any time ([options.md](options.md#warp-options)); with `protection_mask` in the session
+options, the pixels `write_mask` protects are also kept in place by the warp and left out of its shift search. The
+pieces are public for other hosts: `warp::CameraWarp` (GPU measurement and render on any textures) and
+`warp::InputCalibrator` (pure logic) ([integration guide](integration.md#input-latency-the-camera-warp)).
 
 ## Pacer
 

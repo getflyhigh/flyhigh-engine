@@ -76,6 +76,12 @@ mouse drives a cursor. `stream.report().camera_warp` shows what it believes. Cos
 0.06 ms per presented frame at 1080p; a host that never calls `mouse` pays nothing. Rotation only
 ([ARCHITECTURE.md](../ARCHITECTURE.md#camera-warp)).
 
+Two things only the host knows. The game's horizontal field of view: give it with `set_warp_options` (`hfov_deg`,
+default 106), and the zoomed one while a scope is up, or the edges of a turned frame move too far or not far enough.
+And the overlays it draws itself or knows the place of (its own HUD, a crosshair): with `protection_mask` in the
+session options, the pixels `write_mask` protects are kept in place by the warp too, from the next source frame,
+without waiting for the warp to find them.
+
 ## Events the host must handle
 
 | Event | Do |

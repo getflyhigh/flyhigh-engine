@@ -100,7 +100,11 @@ Camera warp (games): `fh_stream_mouse(st, engine, t_ms, dx, dy)` per mouse event
 times in host ms), `fh_stream_set_mouse_captured(st, 0 / 1)`, and at present time
 `fh_stream_warp(st, engine, output, slot, out, now_ms)`: the frame you would present (input slot, or output slot
 with `output` 1) turned by the mouse motion since, into output slot `out`; 1 = present `out`, 0 = present the frame
-as it is ([integration guide](integration.md#input-latency-the-camera-warp)).
+as it is ([integration guide](integration.md#input-latency-the-camera-warp)). The game's field of view and the
+screen-lock thresholds go in `FhWarpOptions` (`fh_warp_options_init(&wo, sizeof wo)`, then
+`fh_stream_set_warp_options(st, engine, &wo)`, at any time; [options.md](options.md#warp-options)). With
+`protection_mask` in the session options, the pixels `fh_stream_write_mask` protects are also kept in place by the
+warp and left out of its shift search.
 
 ## Vulkan interop
 

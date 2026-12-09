@@ -94,7 +94,10 @@ Camera warp on a pointer-locked page: `mouse(performance.now(), e.movementX, e.m
 `setMouseCaptured(document.pointerLockElement !== null)` on `pointerlockchange`, and at present time
 `warp(output, slot, out, now)` (true: present output slot `out`; false: present the frame as it is). It needs `push`
 timestamps on the same clock (`performance.now()` at arrival), not media time
-([integration guide](integration.md#input-latency-the-camera-warp)).
+([integration guide](integration.md#input-latency-the-camera-warp)). `setWarpOptions({ hfovDeg, lockMargin, lockRel,
+lockStill, lockStillRel, lockConfirm })` sets the game's field of view and the screen-lock thresholds at any time
+([options.md](options.md#warp-options)); with `protectionMask` in the session options, the pixels `writeMask` protects
+are also kept in place by the warp. `report().camera_warp` has the calibration, `hfov_deg` and `host_mask`.
 `pacer.wantsPair()` after `sourceFrame` says whether anything will be generated from the pair that frame closed. On a
 cut, a held frame, a factor of 1 or a pair the GPU has no time for it is `false`, and `pushIdle(slot, pts)` takes the
 frame without the pair stage, which is most of what a source frame costs: `generate` then returns `false` until the

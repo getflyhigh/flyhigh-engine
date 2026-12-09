@@ -80,6 +80,15 @@ def main():
             st.set_mouse_captured(True)
             assert not st.warp(0, 0, 43.0, output=True), "nor before the calibration holds"
             assert st.report()["camera_warp"]["on"] is False
+            st.set_warp_options(hfov_deg=90, lock_confirm=3)
+            warp = st.report()["camera_warp"]
+            assert warp["hfov_deg"] == 90, warp
+            try:
+                st.set_warp_options(hfov_deg=200)
+            except flyhigh.FlyHighError:
+                pass
+            else:
+                raise AssertionError("a view of 200 degrees must raise")
             print("stream:", st.report()["counters"])
         print("engine report:", engine.report())
     # the Pacer without a GPU: 120 Hz ticks, a 24 fps source, every request generated at once

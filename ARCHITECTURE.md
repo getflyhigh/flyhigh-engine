@@ -509,8 +509,9 @@ far and how late is measured.
   block, on each pair that turned by 4 px or more, a block counts as screen-locked when standing still explains it
   better than the turn and it barely changed in place (`warp_lock`); it is locked after `lock_confirm` such pairs in a
   row, and a pair without a measured turn on which it changed unlocks it. A near wall seen while strafing, or an
-  edge along the motion, passes the first test on single pairs and would freeze pieces of the world. The search
-  leaves locked blocks out (otherwise they pull small turns towards zero) and the render keeps their pixels.
+  edge along the motion, passes the first test on single pairs and would freeze pieces of the world. Blocks with a
+  pixel the host protects (`protection_mask`, `write_mask`) are locked from the next source frame without a test. The
+  search leaves locked blocks out (otherwise they pull small turns towards zero) and the render keeps their pixels.
 - **Calibration** (`warp::InputCalibrator`, pure logic). The shift between two frames is explained by the mouse
   counts of the same interval moved back by the picture's lag. Over the last two seconds the calibrator searches the
   lag (0 to 200 ms in 2 ms steps) whose counts explain the shifts best and fits pixels per count through the origin,
@@ -527,10 +528,15 @@ On recorded CS2 play at 60 fps, while the camera turned more than a degree per f
 camera motion of one interval is 3.2 dB closer to the next frame than the frame itself (18.5 to 21.7 dB), with the
 locked mask and the blurred edge 3.3 dB over the whole frame.
 
-Limits. Rotation only: strafing and moving forward are not turned (they change the picture by depth). The field of
-view is assumed (`WarpOptions::hfov_deg`, 106 degrees, the default of most shooters); another view gets the centre
-right and the edges a little off. A game with mouse acceleration fits a single gain worse and stays off when the fit
-does.
+Options (`WarpOptions`, `Stream::set_warp_options`, at any time). The field of view is the host's to give
+(`hfov_deg`, 106 degrees by default, the view of most shooters at 16:9): another view gets the centre right and the
+edges off: 220 px from the centre of a 640 px frame turned by 30 px, by 15 px at a 90 degree view and 28 px at 120.
+A new view takes effect from the next source frame and restarts the shift measurement; the calibration stays (a
+scope's zoom changes the gain as well, and the fit follows within its window). The lock thresholds are the `lock_*`
+fields.
+
+Limits. Rotation only: strafing and moving forward are not turned (they change the picture by depth). A game with
+mouse acceleration fits a single gain worse and stays off when the fit does.
 
 ## Where the network fails: the render's last decisions
 

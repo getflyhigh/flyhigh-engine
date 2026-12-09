@@ -9,7 +9,7 @@ pub use classify::{Classification, Classifier, Thresholds};
 use crate::gen_tex::{FinishedPairStats, GenTex, PendingPairStats, Retime, TexMode, TexOptions};
 use crate::gpu::readback::Readback;
 use crate::options::Options;
-use crate::warp::{Calibration, CameraWarp, WarpOptions};
+use crate::warp::{CameraWarp, WarpOptions, WarpReport};
 use crate::{Blob, Engine, Gpu, Model, SessionOptions, TimedRun, TuneTable};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -184,9 +184,9 @@ pub struct StreamReport {
     pub outputs: usize,
     pub pushed: usize,
     pub counters: StreamCounters,
-    /// The camera warp's calibration; None until the host passes mouse input.
+    /// The camera warp's calibration and options; None until the host passes mouse input.
     #[serde(default)]
-    pub camera_warp: Option<Calibration>,
+    pub camera_warp: Option<WarpReport>,
 }
 
 pub struct Stream {
@@ -197,6 +197,9 @@ pub struct Stream {
     next_in: usize,
     counters: StreamCounters,
     warp: Option<CameraWarp>,
+    warp_opts: WarpOptions,
+    /// The host's protection mask on the warp's blocks, for a warp that starts later.
+    host_blocks: std::cell::RefCell<Option<Vec<f32>>>,
     /// The moment each slot shows, in push timestamps: inputs by their own, outputs by their interval and phase.
     in_pts: HashMap<usize, f64>,
     out_pts: HashMap<usize, f64>,
@@ -250,6 +253,8 @@ impl Stream {
             next_in: 0,
             counters: StreamCounters::default(),
             warp: None,
+            warp_opts: WarpOptions::default(),
+            host_blocks: std::cell::RefCell::new(None),
             in_pts: HashMap::new(),
             out_pts: HashMap::new(),
             interval: None,
@@ -323,9 +328,16 @@ impl Stream {
     }
 
     /// The protection mask (`SessionOptions::protection_mask`): one byte per pixel, 0 interpolates, anything else is
-    /// taken from the source frames; applies from the next pair.
+    /// taken from the source frames; applies from the next pair. The camera warp keeps the protected pixels in place
+    /// and leaves them out of its shift search, from the next source frame.
     pub fn write_mask(&self, gpu: &Gpu, mask: &[u8]) -> Result<()> {
-        self.gen.write_mask(gpu, mask)
+        self.gen.write_mask(gpu, mask)?;
+        let blocks = crate::warp::host_blocks(self.gen.opts.w, self.gen.opts.h, mask);
+        if let Some(w) = &self.warp {
+            w.set_host_mask(gpu, Some(&blocks));
+        }
+        *self.host_blocks.borrow_mut() = Some(blocks);
+        Ok(())
     }
 
     /// Frames to push before the first interval can be generated (realtime 2, video 3).
@@ -558,7 +570,27 @@ impl Stream {
     /// first call starts the warp; a host that never calls it runs none of it.
     pub fn mouse(&mut self, gpu: &Gpu, t: f64, dx: f64, dy: f64) {
         let (w, h) = (self.gen.opts.w, self.gen.opts.h);
-        self.warp.get_or_insert_with(|| CameraWarp::new(gpu, w, h, WarpOptions::default())).mouse(t, dx, dy);
+        let (opts, host) = (self.warp_opts, &self.host_blocks);
+        let warp = self.warp.get_or_insert_with(|| {
+            let warp = CameraWarp::new(gpu, w, h, opts);
+            warp.set_host_mask(gpu, host.borrow().as_deref());
+            warp
+        });
+        warp.mouse(t, dx, dy);
+    }
+
+    /// The camera warp's options, at any time: before the first mouse input they wait for the warp to start.
+    pub fn set_warp_options(&mut self, gpu: &Gpu, opts: WarpOptions) -> Result<()> {
+        opts.validate()?;
+        if let Some(w) = &mut self.warp {
+            w.set_options(gpu, opts);
+        }
+        self.warp_opts = opts;
+        Ok(())
+    }
+
+    pub fn warp_options(&self) -> &WarpOptions {
+        &self.warp_opts
     }
 
     /// Whether the host has the mouse captured (relative input turning a game camera) or released (a cursor on

@@ -166,6 +166,20 @@ int          fh_stream_reset(FhStream* stream);                               /*
 int          fh_stream_mouse(FhStream* stream, const FhEngine* engine, double t, double dx, double dy);
 int          fh_stream_set_mouse_captured(FhStream* stream, uint32_t captured);
 int          fh_stream_warp(FhStream* stream, const FhEngine* engine, uint32_t output, uint32_t slot, uint32_t out, double now);
+
+/* the camera warp's options (docs/options.md), set at any time; before the first mouse input they wait for it */
+typedef struct FhWarpOptions {
+    uint32_t size;              /* sizeof the struct as the host built it: fh_warp_options_init sets it */
+    uint32_t lock_confirm;      /* moving pairs in a row that lock a block before the render keeps it (1..255, default 2) */
+    double hfov_deg;            /* the game's horizontal field of view, 10..170 (default 106); the zoomed one while a scope is up */
+    float lock_margin;          /* a block is locked when standing still explains it better than the turn by this (default 6/255) */
+    float lock_rel;             /* and by this share of the turned difference (default 0.3); higher locks fewer blocks */
+    float lock_still;           /* and its difference in place stays under this (default 4/255) */
+    float lock_still_rel;       /* and under this share of the turned difference (default 0.25) */
+} FhWarpOptions;
+
+int          fh_warp_options_init(FhWarpOptions* out, size_t size);
+int          fh_stream_set_warp_options(FhStream* stream, const FhEngine* engine, const FhWarpOptions* options);
 int          fh_stream_report_json(const FhStream* stream, char* buf, size_t cap);
 
 /* Pacer: the engine's scheduler for a host with its own display loop (ARCHITECTURE.md).

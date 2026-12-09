@@ -1,10 +1,11 @@
 // What the sized option structs promise a host built against another version of the library. No GPU needed.
 use flyhigh::{
     fh_abi_version, fh_last_error, fh_pacer_create, fh_pacer_options_default, fh_pacer_options_init,
-    fh_session_options_init, FhPacerOptions, FhSessionOptions,
+    fh_session_options_init, FhEngineOptions, FhOptions, FhPacerOptions, FhSessionOptions, FhStreamOptions,
+    FhWarpOptions,
 };
-use std::ffi::CStr;
-use std::mem::size_of;
+use std::ffi::{c_char, CStr};
+use std::mem::{offset_of, size_of};
 
 #[test]
 fn the_header_states_the_library_abi() {
@@ -54,4 +55,20 @@ fn create_refuses_a_struct_newer_than_the_library() {
     let message = unsafe { CStr::from_ptr(fh_last_error()) }.to_string_lossy().into_owned();
     assert!(message.contains(&format!("options of {} bytes", size_of::<Newer>())), "{message}");
     assert_eq!(newer.added, 1);
+}
+
+#[test]
+fn no_options_struct_ends_in_padding() {
+    // a field appended later lands at the old size; in tail padding it would read an older host's garbage
+    macro_rules! ends_at {
+        ($t:ty, $last:ident, $lt:ty) => {
+            assert_eq!(size_of::<$t>(), offset_of!($t, $last) + size_of::<$lt>(), stringify!($t))
+        };
+    }
+    ends_at!(FhEngineOptions, dxc_path, *const c_char);
+    ends_at!(FhSessionOptions, precise_motion, u32);
+    ends_at!(FhStreamOptions, outputs, u32);
+    ends_at!(FhPacerOptions, low_latency, u32);
+    ends_at!(FhOptions, linear_t, u32);
+    ends_at!(FhWarpOptions, lock_still_rel, f32);
 }

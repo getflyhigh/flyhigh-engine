@@ -5,6 +5,7 @@
 use crate::pacer::{from_js, from_js_snake, to_js};
 use flyhigh_engine::gpu::readback::Readback;
 use flyhigh_engine::stream::{Classification, Generated, Push, Shown, Stream, StreamOptions};
+use flyhigh_engine::warp::WarpOptions;
 use flyhigh_engine::{autotune, format_tune, TimedRun, TuneRequest};
 use flyhigh_engine::{
     Engine, EngineOptions, Gpu, Internal, Model, Precision, RenderSampling, Session, SessionOptions, StaticProtection,
@@ -731,6 +732,19 @@ impl FhStream {
     #[wasm_bindgen(js_name = setMouseCaptured)]
     pub fn set_mouse_captured(&self, captured: bool) {
         self.inner.borrow_mut().set_mouse_captured(captured);
+    }
+
+    /// The camera warp's options (`{ hfovDeg, lockMargin, lockRel, lockStill, lockStillRel, lockConfirm }`, camelCase or
+    /// snake_case; the ones not given are the defaults), at any time: before the first `mouse` they wait for it.
+    #[wasm_bindgen(js_name = setWarpOptions)]
+    pub fn set_warp_options(&self, options: JsValue) -> Result<(), JsValue> {
+        let o: WarpOptions = from_js_snake(&options, "warp options")?;
+        self.inner.borrow_mut().set_warp_options(&self.gpu, o).map_err(err)
+    }
+
+    #[wasm_bindgen(js_name = warpOptions)]
+    pub fn warp_options(&self) -> Result<JsValue, JsValue> {
+        to_js(self.inner.borrow().warp_options())
     }
 
     /// The frame about to be presented at `now` (input slot `slot`, or output slot `slot` when `output`) turned by the

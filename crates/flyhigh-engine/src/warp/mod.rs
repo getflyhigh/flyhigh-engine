@@ -6,4 +6,4 @@ pub mod calib;
 pub mod gpu;
 
 pub use calib::{CalibOptions, Calibration, InputCalibrator};
-pub use gpu::{CameraWarp, WarpOptions};
+pub use gpu::{host_blocks, CameraWarp, WarpOptions, WarpReport};

@@ -14,6 +14,14 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   through `FH_NEAR` / `FH_PRECISE` in the environment, which stay as the defaults. Both act on the exact render only;
   the session report has `nearest_source` and `precise_motion` set when they are in effect, so a host that also turns
   on `fast_render` can see they are not.
+- Camera warp options for every host: the game's field of view (`hfov_deg`) and the screen-lock thresholds, at any
+  time, through `Stream::set_warp_options`, `FhWarpOptions` with `fh_warp_options_init` and
+  `fh_stream_set_warp_options`, `setWarpOptions` in JavaScript and `set_warp_options` in Python; they are in
+  docs/options.md. The warp assumed 106 degrees: 220 px from the centre of a 640 px frame turned by 30 px, a game at
+  90 degrees was off by 15 px and one at 120 by 28 px.
+- The camera warp keeps the pixels a host protects (`protection_mask`, `write_mask`) in place and leaves them out of
+  its shift search, from the next source frame, without waiting to find them itself.
+- The stream report's `camera_warp` has `hfov_deg` and `host_mask`.
 
 ### Changed
 
@@ -22,7 +30,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   bigger than the library's is refused. Hosts rebuild once against the new header and fill structs with
   `fh_*_options_init`. The C++ and Python bindings do this and check the ABI version when they load.
 - `WarpOptions` has three more fields for the camera warp fix below: `lock_still`, `lock_still_rel` and `lock_confirm`
-  (a Rust API change).
+  (a Rust API change). `CameraWarp::report` and `StreamReport::camera_warp` are a `WarpReport` (the calibration's
+  fields and the two above) instead of a `Calibration`.
 
 ### Deprecated
 

@@ -1,4 +1,4 @@
-// Camera warp: lock 8 x 8 px blocks that stay with the screen (a weapon, a HUD)
+// Camera warp: lock 8 x 8 px blocks that stay with the screen (a weapon, a HUD) or that the host protects
 struct P { w: u32, h: u32, gw: u32, gh: u32, margin: f32, rel: f32, f: f32, still: f32, still_rel: f32, confirm: f32, _a: f32, _b: f32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
@@ -7,6 +7,7 @@ struct P { w: u32, h: u32, gw: u32, gh: u32, margin: f32, rel: f32, f: f32, stil
 @group(0) @binding(4) var<uniform> p: P;
 @group(0) @binding(5) var<storage, read> best: array<f32>;
 @group(0) @binding(6) var<storage, read_write> confirmed: array<f32>;   // [gh][gw], moving pairs in a row that locked it
+@group(0) @binding(7) var<storage, read> host: array<f32>;   // [gh][gw], 1 = the host protects a pixel of it
 
 // Where frame A had the content that a camera turned by `s` (pixels at the centre, warp_render.wgsl) shows at `px`.
 fn turned_back(px: vec2<f32>, s: vec2<f32>, size: vec2<f32>) -> vec2<f32> {
@@ -46,5 +47,5 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         n = 0.0;
     }
     confirmed[k] = n;
-    mask[k] = select(0.0, 1.0, n >= p.confirm);
+    mask[k] = max(select(0.0, 1.0, n >= p.confirm), host[k]);
 }

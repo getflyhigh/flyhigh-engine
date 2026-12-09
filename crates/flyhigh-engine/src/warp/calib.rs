@@ -72,6 +72,10 @@ pub struct InputCalibrator {
 }
 
 impl InputCalibrator {
+    pub fn set_options(&mut self, opts: CalibOptions) {
+        self.opts = opts;
+    }
+
     pub fn new(opts: CalibOptions) -> InputCalibrator {
         InputCalibrator {
             opts,

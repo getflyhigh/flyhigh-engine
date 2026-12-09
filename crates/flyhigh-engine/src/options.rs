@@ -27,7 +27,7 @@ pub struct OptionGroup {
 
 /// Every group in layer order, with the defaults a host gets when it passes nothing (the session at 1920 x 1080).
 pub fn groups() -> Vec<OptionGroup> {
-    use crate::{pacer::PacerOptions, stream::StreamOptions, SessionOptions};
+    use crate::{pacer::PacerOptions, stream::StreamOptions, warp::WarpOptions, SessionOptions};
     vec![
         OptionGroup {
             name: EngineOptions::GROUP,
@@ -43,6 +43,11 @@ pub fn groups() -> Vec<OptionGroup> {
             name: StreamOptions::GROUP,
             doc: StreamOptions::GROUP_DOC,
             options: StreamOptions::default().describe(),
+        },
+        OptionGroup {
+            name: WarpOptions::GROUP,
+            doc: WarpOptions::GROUP_DOC,
+            options: WarpOptions::default().describe(),
         },
         OptionGroup {
             name: PacerOptions::GROUP,
@@ -361,7 +366,7 @@ mod tests {
     #[test]
     fn every_group_and_option_is_documented() {
         let groups = groups();
-        assert_eq!(groups.iter().map(|g| g.name).collect::<Vec<_>>(), ["Engine", "Session", "Stream", "Pacer"]);
+        assert_eq!(groups.iter().map(|g| g.name).collect::<Vec<_>>(), ["Engine", "Session", "Stream", "Warp", "Pacer"]);
         for g in &groups {
             assert!(!g.doc.is_empty(), "{} has no introduction", g.name);
             let mut seen = std::collections::HashSet::new();
