@@ -316,8 +316,13 @@ fn cadence_shares_transient_inference_buffers_but_keeps_pair_data() {
         assert!(temps(a).intersection(&temps(b)).count() > 5, "mid kernels reuse one workspace");
     }
     assert!(temps(a).is_disjoint(&temps(&other.sess[0])), "independent streams never alias workspace");
-    for field in ["gm_maps", "static:state", "mask"] {
-        assert!(!std::rc::Rc::ptr_eq(&a.env[field].buf.charge, &b.env[field].buf.charge));
+    for field in ["gm_maps", "static:age"] {
+        if let (Some(x), Some(y)) = (a.env.get(field), b.env.get(field)) {
+            assert!(!std::rc::Rc::ptr_eq(&x.buf.charge, &y.buf.charge), "{field} is the pair's own");
+        }
+    }
+    for field in ["static:state", "mask"] {
+        assert!(std::rc::Rc::ptr_eq(&a.env[field].buf, &b.env[field].buf), "one {field} sees every pair in order");
     }
     assert!(!std::rc::Rc::ptr_eq(&a.a.buf.charge, &b.a.buf.charge));
     assert!(!std::rc::Rc::ptr_eq(&a.b.buf.charge, &b.b.buf.charge));
@@ -372,38 +377,40 @@ fn cadence_readbacks_follow_their_pair_and_reset_generation() {
 }
 
 // fast path: counters packed in one plane from the textures; exact path: a plane per counter from the tensors
+/// A pan with uneven steps and holds under a still overlay, a flat patch and a flickering corner.
+fn overlay_pan(i: u32) -> Vec<u8> {
+    let pan =
+        [0, 3, 6, 9, 9, 9, 9, 12, 15, 15, 18, 21, 24, 24, 24, 27, 30, 33, 36, 39, 42, 42, 45, 48][i as usize % 24];
+    let mut v = Vec::with_capacity((W * H * 4) as usize);
+    for y in 0..H {
+        for x in 0..W {
+            let u = (x + pan) as f32 * 0.19;
+            let px = if (30..110).contains(&x) && (20..70).contains(&y) {
+                let on = (x / 3 + y / 2) % 2 == 0;
+                [if on { 235 } else { 20 }, if on { 235 } else { 20 }, 60]
+            } else if (140..230).contains(&x) && (100..170).contains(&y) {
+                [30, 30, 34]
+            } else if (200..216).contains(&x) && (10..26).contains(&y) {
+                let n = (x * 31 + y * 17 + i * 7919) % 5;
+                [(n * 50) as u8, 90, 200]
+            } else {
+                [
+                    (128.0 + 100.0 * u.sin()) as u8,
+                    (128.0 + 90.0 * (u * 0.7 + y as f32 * 0.21).cos()) as u8,
+                    (y % 251) as u8,
+                ]
+            };
+            v.extend_from_slice(&[px[0], px[1], px[2], 255]);
+        }
+    }
+    v
+}
+
 #[test]
 #[ignore = "requires a GPU"]
 fn fast_and_exact_paths_count_the_same_ages() {
     let e = engine();
     let gpu = &e.gpu;
-    let picture = |i: u32| -> Vec<u8> {
-        let pan =
-            [0, 3, 6, 9, 9, 9, 9, 12, 15, 15, 18, 21, 24, 24, 24, 27, 30, 33, 36, 39, 42, 42, 45, 48][i as usize % 24];
-        let mut v = Vec::with_capacity((W * H * 4) as usize);
-        for y in 0..H {
-            for x in 0..W {
-                let u = (x + pan) as f32 * 0.19;
-                let px = if (30..110).contains(&x) && (20..70).contains(&y) {
-                    let on = (x / 3 + y / 2) % 2 == 0;
-                    [if on { 235 } else { 20 }, if on { 235 } else { 20 }, 60]
-                } else if (140..230).contains(&x) && (100..170).contains(&y) {
-                    [30, 30, 34]
-                } else if (200..216).contains(&x) && (10..26).contains(&y) {
-                    let n = (x * 31 + y * 17 + i * 7919) % 5;
-                    [(n * 50) as u8, 90, 200]
-                } else {
-                    [
-                        (128.0 + 100.0 * u.sin()) as u8,
-                        (128.0 + 90.0 * (u * 0.7 + y as f32 * 0.21).cos()) as u8,
-                        (y % 251) as u8,
-                    ]
-                };
-                v.extend_from_slice(&[px[0], px[1], px[2], 255]);
-            }
-        }
-        v
-    };
     for frames in [2, 3, 8] {
         let build = |fast: bool| {
             let mut o = TexOptions::new(W, H);
@@ -424,7 +431,7 @@ fn fast_and_exact_paths_count_the_same_ages() {
         let (mut fast, mut exact) = (build(true), build(false));
         let mut protected = 0;
         for i in 0..24u32 {
-            let (slot, rgba) = ((i % 3) as usize, picture(i));
+            let (slot, rgba) = ((i % 3) as usize, overlay_pan(i));
             write(gpu, &fast, slot, &rgba);
             write(gpu, &exact, slot, &rgba);
             if i % 4 == 3 {
@@ -446,7 +453,7 @@ fn fast_and_exact_paths_count_the_same_ages() {
         }
         // long enough for a counter to reach its ceiling of 255 and stay there
         for i in 24..300u32 {
-            let (slot, rgba) = ((i % 3) as usize, picture(i));
+            let (slot, rgba) = ((i % 3) as usize, overlay_pan(i));
             write(gpu, &fast, slot, &rgba);
             write(gpu, &exact, slot, &rgba);
             fast.push_slot_idle(gpu, slot).unwrap();
@@ -506,6 +513,8 @@ fn video_without_cadence_keeps_two_pairs_and_takes_the_fast_render() {
     let (mut fast, mut exact) = (build(true), build(false));
     assert_eq!((fast.sess.len(), exact.sess.len()), (2, 2), "the pair before the current one is cadence's alone");
     assert!(fast.sess[0].is_fast() && !exact.sess[0].is_fast());
+    let state = |g: &GenTex, i: usize| g.sess[i].env["static:state"].buf.clone();
+    assert!(Rc::ptr_eq(&state(&fast, 0), &state(&fast, 1)), "one set of static counters for both pairs");
     let (worst, _, _) = worst_agreement(gpu, &mut fast, &mut exact, W, H);
     assert!(worst > 45.0, "the fast render departs from the exact render in video mode: {worst:.1} dB");
 }
@@ -536,4 +545,46 @@ fn fast_render_with_precise_motion_matches_the_exact_render() {
     let (mut plain, mut plain_exact) = (build(true, false), build(false, false));
     let (_, plain_frame, _) = worst_agreement(gpu, &mut plain, &mut plain_exact, w, h);
     assert_ne!(precise_frame, plain_frame, "precise motion is in effect on the fast render");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn video_counts_static_ages_like_realtime() {
+    let e = engine();
+    let gpu = &e.gpu;
+    for fast in [false, true] {
+        let build = |mode: TexMode| {
+            let mut o = TexOptions::new(W, H);
+            o.mode = mode;
+            o.cadence = false;
+            o.keep_static = true;
+            o.static_frames = 3;
+            o.fast_render = fast;
+            o.linear_t = fast;
+            o.repair = 2;
+            (o.iw, o.ih) = (128, 96);
+            let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+            for _ in 0..4 {
+                g.add_input(gpu);
+            }
+            g.add_output(gpu);
+            g
+        };
+        let (mut rt, mut video) = (build(TexMode::Realtime), build(TexMode::Video));
+        let key = if fast { "fast:age" } else { "static:age" };
+        for i in 0..24u32 {
+            let (slot, rgba) = ((i % 4) as usize, overlay_pan(i));
+            write(gpu, &rt, slot, &rgba);
+            write(gpu, &video, slot, &rgba);
+            rt.push_slot(gpu, slot).unwrap();
+            video.push_slot(gpu, slot).unwrap();
+            if i == 0 {
+                continue;
+            }
+            let a = gpu.readback_t(&rt.sess[0].env[key]);
+            let b = gpu.readback_t(&video.sess[video.order[2]].env[key]);
+            let differ = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+            assert_eq!(differ, 0, "pair {i} (fast render {fast}): {differ} ages differ from realtime's");
+        }
+    }
 }

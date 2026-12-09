@@ -29,6 +29,10 @@ pub(crate) struct PlanResources {
     pub(crate) workspace: Option<Workspace>,
     pub(crate) layout_mismatch: bool,
     pub(crate) carry: Option<CarriedPair>,
+    /// Static protection's counters and the protection mask, one for every pair session of a generator: the counters
+    /// see each pair once, in order, whichever session runs it, as the one session of realtime does.
+    pub(crate) static_state: Option<Rc<Buffer>>,
+    pub(crate) mask: Option<Rc<Buffer>>,
 }
 
 /// The pair plan for a frame A that was the last frame B: `copies` take over the encoder steps marked in `skip`.
@@ -666,11 +670,14 @@ pub(crate) fn build_network_with(
     let static_age = net.protects().then(|| gpu.frame_state((wp * hp) as usize));
     // counters of unchanged pairs and of moving surroundings; keep_static_age_tex.wgsl packs both in one plane
     let planes = if net.fast_render { 2 } else { 3 };
-    let static_state = static_age.as_ref().map(|_| gpu.frame_state((planes * wp * hp) as usize));
+    let static_state = static_age
+        .as_ref()
+        .map(|_| resources.static_state.get_or_insert_with(|| gpu.frame_state((planes * wp * hp) as usize)).clone());
     if let Some(st) = &static_state {
         env.insert("static:state".into(), Tensor { buf: st.clone(), c: planes, h: hp, w: wp, c0: 0, scale: 1.0 });
     }
-    let mask = net.protection_mask.then(|| gpu.frame_state((wp * hp) as usize));
+    let mask =
+        net.protection_mask.then(|| resources.mask.get_or_insert_with(|| gpu.frame_state((wp * hp) as usize)).clone());
     if let Some(m) = &mask {
         env.insert("mask".into(), Tensor { buf: m.clone(), c: 1, h: hp, w: wp, c0: 0, scale: 1.0 });
     }
