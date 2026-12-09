@@ -18,6 +18,9 @@ pub struct Args {
     /// with --fast: the t-dependent network once per pair
     #[arg(long)]
     pub linear: bool,
+    /// precise motion (the cascade)
+    #[arg(long)]
+    pub precise: bool,
     /// static protection on
     #[arg(long = "static")]
     pub keep_static: bool,
@@ -40,6 +43,7 @@ pub fn run(cmd: Args) -> Result<()> {
     o.fast_render = cmd.fast;
     o.keep_static = cmd.keep_static;
     o.linear_t = cmd.linear;
+    o.precise = cmd.precise;
     let blob = Blob::load(&model_dir())?;
     let graph: Value = serde_json::from_slice(&std::fs::read(model_dir().join("graph.json"))?)?;
     let ops: Vec<Value> = graph["ops"].as_array().unwrap().clone();
@@ -151,7 +155,7 @@ pub fn run(cmd: Args) -> Result<()> {
         let ps = s.pair_steps_views(&gpu, (0, &g.ins[0].1), (1, &g.ins[1].1));
         let prof = gpu.profile_plan(&ps);
         let tot: f64 = prof.iter().map(|x| x.1).sum();
-        for (k, ms) in prof.iter().take(14) {
+        for (k, ms) in prof.iter().take(24) {
             println!("    {:<14} {:>6.3} ms  {:>5.1}%", k, ms, 100.0 * ms / tot);
         }
     }
