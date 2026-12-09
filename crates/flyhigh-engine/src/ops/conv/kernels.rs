@@ -285,6 +285,28 @@ impl Gpu {
         );
         (Tensor { buf: out, c: c.cout, h, w, c0: 0, scale: 1.0 }, vec![s0, s1])
     }
+    /// `conv_direct` with the K loop split between two subgroups of a workgroup (`fdirect32k2`): twice the
+    /// subgroups in flight on a small layer (four were slower again); the one-subgroup kernel where a 32-pixel tile
+    /// could cross a row.
+    pub fn conv_direct2(&self, c: &ConvArgs) -> OpOutput {
+        let x = c.x;
+        let (h, w) = (x.h, x.w);
+        let m = h * w;
+        if !(w % 16 == 0 && m % 32 == 0) {
+            return self.conv_direct(c);
+        }
+        let (sh, s0) = self.xshift3(x, c.cinp);
+        let out = self.alloc((c.cout * h * w) as usize);
+        let ip = self.gemm_params(c, h, w, 0, 0);
+        let s1 = self.compute_step(
+            "fdirect32k2",
+            &[&sh, c.weights, &self.zero, c.bias, c.slope],
+            bytemuck::bytes_of(&ip),
+            &out,
+            (c.np / 64, m / 32, 1),
+        );
+        (Tensor { buf: out, c: c.cout, h, w, c0: 0, scale: 1.0 }, vec![s0, s1])
+    }
     /// 64-pixel register-blocked direct kernel (16 accumulators); a partial last tile is allowed (m % 64 != 0).
     pub fn conv_direct64(&self, c: &ConvArgs) -> OpOutput {
         let x = c.x;

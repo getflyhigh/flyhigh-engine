@@ -150,6 +150,20 @@ pub fn run(cmd: Args) -> Result<()> {
     } else {
         gpu.gpu_time_ms_n(&s.mid_steps(&gpu, 0, &g.outs[0].1), 30)
     };
+    if let Some(path) = std::env::var_os("FH_PLAN_DUMP") {
+        let ps = s.pair_steps_views(&gpu, (0, &g.ins[0].1), (1, &g.ins[1].1));
+        let mid = &s.plan_mid;
+        std::fs::write(
+            path,
+            format!(
+                "# pair
+{}# mid
+{}",
+                plan_dump(&ps),
+                plan_dump(mid)
+            ),
+        )?;
+    }
     if std::env::var_os("FH_PROFILE").is_some() {
         let steps = if s.is_fast() {
             s.mid_steps_fast(&gpu, (0, &g.ins[0].1), (1, &g.ins[1].1), (0, &g.outs[0].1))
