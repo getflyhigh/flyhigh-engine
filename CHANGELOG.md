@@ -15,6 +15,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   on 36 threads instead of 4, and each box filter thread makes four neighbouring outputs from one pass over their
   joint window (each output still adds its taps in order). The pair stage with precise motion at 1080p on an RTX
   4090: 1.35 -> 1.15 ms of GPU time.
+- A new autotune candidate for the tensor-core direct convolution, `direct2` (`fdirect32k2`): two subgroups a
+  workgroup, each running half the K loop, their sums added in the epilogue. On the small layers of precise motion
+  it keeps twice the subgroups in flight and is about 10 % faster (155 -> 48 channels at 176 x 100: 0.106 -> 0.093
+  ms on an RTX 4090; four subgroups were slower again). The pair with precise motion at 1080p: 1.15 -> 1.11 ms, the
+  mid network 0.39 -> 0.37 ms. Its sums add in another order, so its frames differ from the one-subgroup kernel's
+  within rounding (71.7 dB on a 1080p frame).
 
 ## [0.14.0] - 2026-12-09
 
