@@ -218,6 +218,26 @@ impl Drop for Semaphore {
 /// `handle` is a semaphore the host exported from a device on the same GPU, binary or timeline as `timeline` says; a
 /// file descriptor passes to the engine when the import succeeds.
 pub unsafe fn import_semaphore(engine: &Engine, handle: isize, timeline: bool) -> Result<Semaphore> {
+    unsafe { import_semaphore_as(engine, handle, timeline, SEMAPHORE_HANDLE) }
+}
+
+/// Imports a D3D11 fence (`ID3D11Fence` made with `D3D11_FENCE_FLAG_SHARED`, its NT handle from `CreateSharedHandle`)
+/// as a timeline semaphore: `signal` sets the fence to a value once the engine's work so far is done, and D3D11 waits
+/// for it (`ID3D11DeviceContext4::Wait`) before reading an output the engine wrote.
+///
+/// # Safety
+/// `handle` is an NT handle to a shared fence of a D3D11 device on the engine's GPU.
+#[cfg(windows)]
+pub unsafe fn import_d3d11_fence(engine: &Engine, handle: isize) -> Result<Semaphore> {
+    unsafe { import_semaphore_as(engine, handle, true, vk::ExternalSemaphoreHandleTypeFlags::D3D12_FENCE) }
+}
+
+unsafe fn import_semaphore_as(
+    engine: &Engine,
+    handle: isize,
+    timeline: bool,
+    handle_type: vk::ExternalSemaphoreHandleTypeFlags,
+) -> Result<Semaphore> {
     ensure!(handle != 0 && handle != -1, "semaphore handle is not valid");
     ensure!(supported(engine), "this device cannot import Vulkan semaphores");
     let device = &engine.gpu().device;
@@ -235,15 +255,12 @@ pub unsafe fn import_semaphore(engine: &Engine, handle: isize, timeline: bool) -
         let imported = ash::khr::external_semaphore_win32::Device::new(instance, raw).import_semaphore_win32_handle(
             &vk::ImportSemaphoreWin32HandleInfoKHR::default()
                 .semaphore(semaphore)
-                .handle_type(SEMAPHORE_HANDLE)
+                .handle_type(handle_type)
                 .handle(handle as vk::HANDLE),
         );
         #[cfg(not(windows))]
         let imported = ash::khr::external_semaphore_fd::Device::new(instance, raw).import_semaphore_fd(
-            &vk::ImportSemaphoreFdInfoKHR::default()
-                .semaphore(semaphore)
-                .handle_type(SEMAPHORE_HANDLE)
-                .fd(handle as i32),
+            &vk::ImportSemaphoreFdInfoKHR::default().semaphore(semaphore).handle_type(handle_type).fd(handle as i32),
         );
         if let Err(e) = imported {
             raw.destroy_semaphore(semaphore, None);

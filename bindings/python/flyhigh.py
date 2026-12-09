@@ -35,7 +35,7 @@ class FlyHighError(RuntimeError):
 
 
 # The C ABI this module is written for (FH_ABI_MAJOR / FH_ABI_MINOR in flyhigh.h).
-ABI_MAJOR, ABI_MINOR = 1, 2
+ABI_MAJOR, ABI_MINOR = 1, 3
 
 # The C structs, field for field as in flyhigh.h.
 
@@ -168,6 +168,8 @@ def _load():
     f("fh_stream_destroy", None, c_void_p)
     f("fh_stream_add_input", c_int, c_void_p, c_void_p)
     f("fh_stream_add_output", c_int, c_void_p, c_void_p)
+    f("fh_stream_remove_input", c_int, c_void_p, c_void_p, c_uint32)
+    f("fh_stream_remove_output", c_int, c_void_p, c_void_p, c_uint32)
     f("fh_stream_next_input", c_int, c_void_p, POINTER(c_uint32), c_size_t)
     f("fh_stream_write_rgba", c_int, c_void_p, c_void_p, c_uint32, POINTER(c_uint8), c_size_t)
     f("fh_stream_write_mask", c_int, c_void_p, c_void_p, POINTER(c_uint8), c_size_t)
@@ -505,6 +507,13 @@ class Stream:
 
     def add_output(self) -> int:
         return _check(_load().fh_stream_add_output(self._h, self._e._h))
+
+    def remove_input(self, slot: int) -> None:
+        """Releases an input slot (not one of the last frames pushed); the next slot added takes its index."""
+        _check(_load().fh_stream_remove_input(self._h, self._e._h, slot))
+
+    def remove_output(self, out: int) -> None:
+        _check(_load().fh_stream_remove_output(self._h, self._e._h, out))
 
     def next_input(self, in_use: Sequence[int] = ()) -> Optional[int]:
         """The slot to write the next frame into, or None when the ring is exhausted."""

@@ -537,6 +537,15 @@ impl CameraWarp {
         self.prev = None;
     }
 
+    /// Slot `key` went away: the bind groups cached for it refer to a texture that is gone. The previous frame stays.
+    pub fn forget_key(&mut self, key: usize) {
+        for l in &mut self.levels {
+            l.bg_cells.retain(|k, _| k.0 != key);
+        }
+        self.bg_lock.retain(|k, _| k.0 != key && k.1 != key);
+        self.bg_render.retain(|k, _| k.0 != key && k.1 != key);
+    }
+
     /// The source textures were recreated: the cached bind groups refer to the old ones.
     pub fn forget_textures(&mut self) {
         for l in &mut self.levels {

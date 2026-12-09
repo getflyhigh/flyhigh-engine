@@ -323,7 +323,7 @@ Native (`examples/player`, the `interop` module):
 | Piece | Does |
 |---|---|
 | ticks | Windows: DWM vblank timing with a PLL that keeps the phase; elsewhere the window system's frame callbacks |
-| `interop::d3d11_shared_texture(engine, handle, &desc)` | a D3D11 shared texture (screen capture) into the Vulkan device without a copy, then `add_input_texture` on a session or a stream; C: `fh_session_import_d3d11` / `fh_stream_import_d3d11`. Import before the first D3D11 write (NVIDIA counts a texture written before the import twice in the process's video memory) and before the warm-up (which then runs on the imported slots instead of adding its own); a host that imports its textures opens the stream with 0 / 0 slots. DX12 import and IOSurface on macOS are open |
+| `interop::d3d11_shared_texture(engine, handle, &desc)` | a D3D11 shared texture (screen capture) into the Vulkan device without a copy, then `add_input_texture` on a session or a stream; C: `fh_session_import_d3d11` / `fh_stream_import_d3d11`. `d3d11_shared_output` + `add_output_texture` (C `fh_*_import_output_d3d11`) for an output the generator writes into, no copy (rgba8unorm with `D3D11_BIND_UNORDERED_ACCESS`), ordered by a shared `ID3D11Fence` (`vulkan_interop::import_d3d11_fence`, C `fh_d3d11_fence_import`) the engine signals with `fh_vk_signal` and D3D11 waits on. Import before the first D3D11 write (NVIDIA counts a texture written before the import twice in the process's video memory) and before the warm-up (which then runs on the imported slots instead of adding its own); a host that imports its textures opens the stream with 0 / 0 slots. DX12 import and IOSurface on macOS are open |
 | `vulkan_interop` | a host's own Vulkan device (an emulator, a game) on the same GPU: frames in and out through buffers it exports, ordered by timeline semaphores in both directions; the engine keeps its own device and queue. C: `fh_vk_*`, `fh_stream_copy_in` / `fh_stream_copy_out` |
 | presentation | the host's swapchain; the engine hands back the output texture, the host blits or composites it |
 
@@ -366,10 +366,11 @@ CLI and the kernel builders only; library hosts set options through the API.
 It gives live totals and lifetime high-water marks, both overall and for each category:
 
 - `tensors`: network and render buffers, including arena buffers counted once even when reused.
-- `initialized_buffers`: model weights, initialized network state and engine constants. Most of it is per-pixel
-  state at the frame's size, not weights: static protection keeps two (fast render) or three f16 counter planes and
-  an age plane per session, 12.6 MB at 1080p on the fast render; the small constants share one 4 MB + 64 KB slab,
-  just above wgpu's smallest allocator block, so that it gets a block of its own.
+- `initialized_buffers`: model weights and engine constants. The small ones share one 4 MB + 64 KB slab per
+  engine, just above wgpu's smallest allocator block so that it gets a block of its own (half full with one model).
+- `frame_state`: what the plans keep from pair to pair at the frame's size: static protection's counters (two f16
+  planes on the fast render, three on the exact one), its age plane and tiles, the protection mask. Per pair
+  session: 12.6 MB at 1080p on the fast render.
 - `cadence_scratch`: the separate re-timing composite buffers. The three video pair plans and their retained maps
   are counted in the plan categories, so compare realtime, video, and video with cadence at the same settings.
 - `frame_textures`: input and output slots allocated by the engine.
@@ -400,7 +401,7 @@ codes across the three surfaces.
 | device | `Engine::new(&EngineOptions)` / `with_device` | `fh_engine_create(&FhEngineOptions)` | `await FhEngine.create(opts)` |
 | model | `Model::from_dir` / `from_bytes` | `fh_model_load(dir)` / `fh_model_from_bytes(...)` | `engine.loadModel(graph, manifest, weights)` |
 | session | `Session::new(&engine, &model, &SessionOptions)` | `fh_session_create(engine, model, &FhSessionOptions)` | `engine.session(model, opts)` |
-| slots | `add_input` / `add_output`, `input_texture`, `add_input_texture` | `fh_session_add_input` ..., `fh_session_import_d3d11` | `session.addInput()` returns the index, `inputTexture(slot)` the `GPUTexture` |
+| slots | `add_input` / `add_output`, `input_texture`, `add_input_texture` / `add_output_texture`, stream `remove_input` / `remove_output` | `fh_session_add_input` ..., `fh_session_import_d3d11` / `_import_output_d3d11`, `fh_stream_remove_input` / `_output` | `session.addInput()` returns the index, `inputTexture(slot)` the `GPUTexture` |
 | core calls | `pair`, `mid`, `generate`, `write_rgba`, `write_mask`, `read_rgba` | the same names with `fh_session_`; `read_rgba` fills a caller buffer | the same names in camelCase; `readRgba()` returns a promise |
 | stream | `Stream::open(&engine, &model, &SessionOptions, &StreamOptions)`, `push`, `generate`, `reset` | `fh_stream_*` | `engine.stream(model, sessionOpts, streamOpts)` |
 | pacer | `Pacer::new(&PacerOptions)`, `display_tick`, ... | `fh_pacer_*`, `Tick` as a struct out-parameter | `new FhPacer(opts)`, `pacer.tick(now)` returns `{ present, generate, factor }` |

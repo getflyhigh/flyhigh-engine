@@ -209,8 +209,8 @@ pub unsafe extern "C" fn fh_stream_write_rgba(
             return -1;
         }
         let gpu = e.gpu();
-        if slot as usize >= s.inputs() {
-            set_err(format!("bad input slot {slot} (the stream has {})", s.inputs()));
+        if !s.has_input(slot as usize) {
+            set_err(format!("bad input slot {slot} (not added, or removed)"));
             return -1;
         }
         let (w, h) = (s.tex_options().w, s.tex_options().h);
@@ -277,7 +277,7 @@ pub unsafe extern "C" fn fh_stream_classify(
             return -1;
         }
         let gpu = e.gpu();
-        if previous as usize >= s.inputs() || slot as usize >= s.inputs() {
+        if !s.has_input(previous as usize) || !s.has_input(slot as usize) {
             set_err("bad input slot");
             return -1;
         }
@@ -456,8 +456,8 @@ pub unsafe extern "C" fn fh_stream_read_rgba(
             return -1;
         }
         let gpu = e.gpu();
-        if out as usize >= s.outputs() {
-            set_err(format!("bad output slot {out} (the stream has {})", s.outputs()));
+        if !s.has_output(out as usize) {
+            set_err(format!("bad output slot {out} (not added, or removed)"));
             return -1;
         }
         let (w, h) = (s.tex_options().w, s.tex_options().h);
@@ -729,6 +729,81 @@ pub unsafe extern "C" fn fh_stream_import_d3d11(
             let _ = (handle, width, height);
             set_err("D3D11 import is Windows only");
             -1
+        }
+    })
+}
+
+/// A D3D11 texture shared through an NT handle as an output slot of the stream (Windows): the generator writes the
+/// in-betweens into it, no copy. rgba8unorm, the stream's frame size, created with `D3D11_BIND_UNORDERED_ACCESS` and
+/// `D3D11_BIND_SHADER_RESOURCE`. Returns the slot, or -1 (on other platforms always: not supported).
+/// # Safety
+/// `s` is a live handle created on `e`; `handle` is an NT shared handle of such a texture.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_import_output_d3d11(
+    s: *mut Stream,
+    e: *const Engine,
+    handle: isize,
+    width: u32,
+    height: u32,
+) -> i32 {
+    guard(-1, || {
+        live!(mut s);
+        live!(e);
+        #[cfg(windows)]
+        {
+            use flyhigh_engine::interop::{d3d11_shared_output, SharedTexture};
+            // SAFETY: the caller vouches for the handle (this function's contract)
+            let tex = unsafe { d3d11_shared_output(e, handle, &SharedTexture::rgba8(width, height)) };
+            match tex.and_then(|t| s.add_output_texture(t)) {
+                Ok(slot) => slot as i32,
+                Err(err) => {
+                    set_err(err);
+                    -1
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (handle, width, height);
+            set_err("D3D11 import is Windows only");
+            -1
+        }
+    })
+}
+
+/// Releases input slot `slot`: the engine's own texture, or its hold on an imported one. The next input added takes
+/// the index. -1 when the stream still reads the slot (one of the last frames pushed) or it does not exist.
+/// # Safety
+/// `s` is a live handle created on `e`.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_remove_input(s: *mut Stream, e: *const Engine, slot: u32) -> i32 {
+    guard(-1, || {
+        live!(mut s);
+        live!(e);
+        match s.remove_input(e.gpu(), slot as usize) {
+            Ok(()) => 0,
+            Err(err) => {
+                set_err(err);
+                -1
+            }
+        }
+    })
+}
+
+/// `fh_stream_remove_input` for an output slot.
+/// # Safety
+/// `s` is a live handle created on `e`.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_remove_output(s: *mut Stream, e: *const Engine, out: u32) -> i32 {
+    guard(-1, || {
+        live!(mut s);
+        live!(e);
+        match s.remove_output(e.gpu(), out as usize) {
+            Ok(()) => 0,
+            Err(err) => {
+                set_err(err);
+                -1
+            }
         }
     })
 }

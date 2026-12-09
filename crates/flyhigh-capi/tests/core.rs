@@ -3,9 +3,10 @@ use flyhigh::{
     fh_engine_create, fh_engine_destroy, fh_engine_info, fh_engine_options_default, fh_model_destroy,
     fh_model_from_bytes, fh_model_info, fh_model_load, fh_session_add_input, fh_session_add_output, fh_session_create,
     fh_session_destroy, fh_session_mid, fh_session_options_default, fh_session_pair, fh_session_read_rgba,
-    fh_session_report_json, fh_session_write_rgba, fh_stream_classify, fh_stream_create, fh_stream_destroy,
-    fh_stream_generate, fh_stream_next_input, fh_stream_options_default, fh_stream_push, fh_stream_push_idle,
-    fh_stream_read_rgba, fh_stream_write_rgba, FhClassification, FhPush, FhSessionOptions, FhStreamOptions,
+    fh_session_report_json, fh_session_write_rgba, fh_stream_add_output, fh_stream_classify, fh_stream_create,
+    fh_stream_destroy, fh_stream_generate, fh_stream_next_input, fh_stream_options_default, fh_stream_push,
+    fh_stream_push_idle, fh_stream_read_rgba, fh_stream_remove_input, fh_stream_remove_output, fh_stream_write_rgba,
+    FhClassification, FhPush, FhSessionOptions, FhStreamOptions,
 };
 use flyhigh_engine::stream::{HeldFrames, Mode, SceneCut, StreamOptions};
 use flyhigh_engine::{Internal, RenderSampling, SessionOptions, StaticProtection};
@@ -167,6 +168,14 @@ fn a_c_host_generates_an_inbetween_through_the_core_and_the_stream() {
     assert_eq!(unsafe { fh_stream_push_idle(st, e, s2 as u32, 83.4, &mut push) }, 0, "{}", last_error());
     assert_eq!(push.ready, 0);
     assert_eq!(unsafe { fh_stream_generate(st, e, 0.5, 0) }, 0, "{}", last_error());
+    assert_eq!(unsafe { fh_stream_remove_input(st, e, s1 as u32) }, -1, "the stream still reads it");
+    assert!(last_error().contains("still reads"), "{}", last_error());
+    let spare = (0..4u32).find(|&i| ![s0, s1, s2].contains(&(i as i32))).unwrap();
+    assert_eq!(unsafe { fh_stream_remove_input(st, e, spare) }, 0, "{}", last_error());
+    assert_eq!(unsafe { fh_stream_write_rgba(st, e, spare, f0.as_ptr(), f0.len()) }, -1, "a removed slot is no slot");
+    assert_eq!(unsafe { fh_stream_remove_output(st, e, 0) }, 0, "{}", last_error());
+    assert_eq!(unsafe { fh_stream_read_rgba(st, e, 0, got.as_mut_ptr(), got.len()) }, -1);
+    assert_eq!(unsafe { fh_stream_add_output(st, e) }, 0, "the next output takes the removed index");
     unsafe {
         fh_stream_destroy(st);
         fh_model_destroy(m);

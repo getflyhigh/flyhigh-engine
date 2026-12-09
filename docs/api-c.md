@@ -5,7 +5,7 @@ is `include/flyhigh.h`. C++, C#, Python and other FFI hosts call the same functi
 layers are opaque handles: `FhEngine` (the device), `FhModel`, `FhSession` (two frames in, one frame at phase `t`
 out), `FhStream` (frames with timestamps in, intervals out), `FhPacer` (what to present on this tick, what to
 generate) and `FhGenerator` (the CPU convenience: source frames in, the frames to display out, in order). Frames cross
-the ABI as RGBA8 bytes (`width * height * 4`); GPU frames come in through the interop calls (`fh_session_import_d3d11`, `fh_stream_import_d3d11`; [Vulkan interop](#vulkan-interop) from the host's own Vulkan device). An engine, the models
+the ABI as RGBA8 bytes (`width * height * 4`); GPU frames come in through the interop calls (`fh_session_import_d3d11`, `fh_stream_import_d3d11`; [D3D11 interop](#d3d11-interop); [Vulkan interop](#vulkan-interop) from the host's own Vulkan device). An engine, the models
 given to it and every session, stream and generator made from them share state: use that group from one thread at a
 time (a pacer shares nothing). A failed call returns `NULL` or `-1` and `fh_last_error()` has the message. All
 options and defaults: [options.md](options.md).
@@ -105,6 +105,36 @@ screen-lock thresholds go in `FhWarpOptions` (`fh_warp_options_init(&wo, sizeof 
 `fh_stream_set_warp_options(st, engine, &wo)`, at any time; [options.md](options.md#warp-options)). With
 `protection_mask` in the session options, the pixels `fh_stream_write_mask` protects are also kept in place by the
 warp and left out of its shift search.
+
+## D3D11 interop
+
+For a host on D3D11 (a screen capture, a game) on Windows: shared textures go both ways with no copy and no Vulkan
+device on the host's side. The engine must be on the Vulkan backend of the same GPU.
+
+```c
+/* inputs: rgba8 or bgra8, D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE, the NT handle from
+   IDXGIResource1::CreateSharedHandle */
+int slot = fh_stream_import_d3d11(stream, engine, in_handle, width, height);
+/* outputs: rgba8unorm, also D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE */
+int out = fh_stream_import_output_d3d11(stream, engine, out_handle, width, height);
+/* ID3D11Device5::CreateFence(0, D3D11_FENCE_FLAG_SHARED), ID3D11Fence::CreateSharedHandle */
+FhVkSemaphore* done = fh_d3d11_fence_import(engine, fence_handle);
+
+/* host: the capture is written and complete (flush, then wait on the D3D11 side) */
+fh_stream_push(stream, engine, slot, pts, &push);
+fh_stream_generate(stream, engine, 0.5f, out);   /* written into the host's texture */
+fh_vk_signal(engine, done, v);                    /* the fence reaches v once the engine is done */
+/* host: ID3D11DeviceContext4::Wait(fence, v), then present or copy the texture */
+```
+
+- Import a texture before D3D11 first writes it, and before `fh_stream_warm_up`: NVIDIA's driver counts a texture
+  written before the import twice in the process's video memory, and the warm-up adds slots of its own when it finds
+  none. A host that imports everything opens the stream with `inputs = outputs = 0`.
+- `fh_stream_remove_input` / `fh_stream_remove_output` release a slot (an import holds the memory until then); the
+  next slot added, imported or not, takes the index. An input the stream still reads (one of the last frames pushed)
+  is refused, and the slots the host still presents are the host's to keep.
+- Rust: `interop::{d3d11_import_supported, d3d11_shared_texture, d3d11_shared_output}`,
+  `vulkan_interop::{import_d3d11_fence, signal}`, `add_input_texture` / `add_output_texture`.
 
 ## Vulkan interop
 

@@ -4,9 +4,12 @@
 //! into the Vulkan device through `VK_KHR_external_memory_win32`. The engine requests that feature whenever the adapter
 //! has it; `d3d11_import_supported` says whether this device can.
 //!
-//! Synchronisation is the host's: D3D11 writes must be complete before the engine samples the texture (flush and wait
-//! on the D3D11 side, or fence between the queues), and the engine only reads imported textures, so the image layout
-//! Vulkan settles on is kept across later D3D11 writes.
+//! Synchronisation is the host's: D3D11 writes must be complete before the engine samples an input (flush and wait
+//! on the D3D11 side), and D3D11 reads an output after the engine wrote it: the host signals a shared `ID3D11Fence`
+//! from the engine's queue (`vulkan_interop::import_d3d11_fence`, then `vulkan_interop::signal`) and waits on it in
+//! D3D11. The engine only reads imported inputs, so the image layout Vulkan settles on is kept across later D3D11
+//! writes. Import a texture before D3D11 first writes it: NVIDIA's driver counts one written before the import twice
+//! in the process's video memory.
 use crate::Engine;
 use anyhow::{Context, Result};
 
@@ -44,6 +47,39 @@ pub unsafe fn d3d11_shared_texture(engine: &Engine, handle: isize, desc: &Shared
         "shared texture format {:?}: rgba8unorm or bgra8unorm",
         desc.format
     );
+    let uses = wgpu::TextureUses::RESOURCE | wgpu::TextureUses::COPY_SRC;
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
+    unsafe { import(engine, handle, desc, uses, usage) }
+}
+
+/// Imports the D3D11 texture behind `handle` as an output the engine writes the in-betweens into, no copy: rgba8unorm,
+/// created in D3D11 with `D3D11_BIND_UNORDERED_ACCESS` (the render writes it as a storage texture) beside
+/// `D3D11_BIND_SHADER_RESOURCE`. Add it to a session or a stream with `add_output_texture`.
+///
+/// # Safety
+/// As `d3d11_shared_texture`.
+pub unsafe fn d3d11_shared_output(engine: &Engine, handle: isize, desc: &SharedTexture) -> Result<wgpu::Texture> {
+    anyhow::ensure!(
+        desc.format == wgpu::TextureFormat::Rgba8Unorm,
+        "shared output format {:?}: rgba8unorm",
+        desc.format
+    );
+    let uses = wgpu::TextureUses::RESOURCE
+        | wgpu::TextureUses::STORAGE_READ_ONLY
+        | wgpu::TextureUses::STORAGE_WRITE_ONLY
+        | wgpu::TextureUses::STORAGE_READ_WRITE
+        | wgpu::TextureUses::COPY_SRC
+        | wgpu::TextureUses::COPY_DST;
+    unsafe { import(engine, handle, desc, uses, crate::gen_tex::OUTPUT_USAGE) }
+}
+
+unsafe fn import(
+    engine: &Engine,
+    handle: isize,
+    desc: &SharedTexture,
+    uses: wgpu::TextureUses,
+    usage: wgpu::TextureUsages,
+) -> Result<wgpu::Texture> {
     anyhow::ensure!(handle != 0, "shared texture handle is null");
     anyhow::ensure!(
         d3d11_import_supported(engine),
@@ -58,7 +94,7 @@ pub unsafe fn d3d11_shared_texture(engine: &Engine, handle: isize, desc: &Shared
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: desc.format,
-        usage: wgpu::TextureUses::RESOURCE | wgpu::TextureUses::COPY_SRC,
+        usage: uses,
         memory_flags: wgpu::hal::MemoryFlags::empty(),
         view_formats: vec![],
     };
@@ -74,10 +110,10 @@ pub unsafe fn d3d11_shared_texture(engine: &Engine, handle: isize, desc: &Shared
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: desc.format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        usage,
         view_formats: &[],
     };
-    // after wgpu's first transition it is only read here, so later D3D11 writes land in a layout Vulkan keeps
+    // after wgpu's first transition an input is only read here, so later D3D11 writes land in a layout Vulkan keeps
     Ok(unsafe {
         device.create_texture_from_hal::<wgpu::hal::api::Vulkan>(hal_tex, &wgpu_desc, wgpu::TextureUses::UNINITIALIZED)
     })

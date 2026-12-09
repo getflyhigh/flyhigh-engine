@@ -355,6 +355,28 @@ impl Session {
         self.ext.add_output(&self.gpu)
     }
 
+    /// A texture the host owns (its own, or one imported with `interop::d3d11_shared_output`) as an output slot: the
+    /// frame size, rgba8unorm, `gen_tex::OUTPUT_USAGE`. `mid` writes into it, no copy. Returns its index.
+    pub fn add_output_texture(&mut self, tex: wgpu::Texture) -> Result<usize> {
+        let (w, h) = (self.opts.width, self.opts.height);
+        anyhow::ensure!(
+            tex.width() == w && tex.height() == h,
+            "output texture is {}x{}, the session writes {w}x{h}",
+            tex.width(),
+            tex.height()
+        );
+        anyhow::ensure!(
+            tex.format() == wgpu::TextureFormat::Rgba8Unorm,
+            "output texture format {:?}: rgba8unorm",
+            tex.format()
+        );
+        let need = crate::gen_tex::OUTPUT_USAGE;
+        anyhow::ensure!(tex.usage().contains(need), "output texture usage {:?}: {need:?} needed", tex.usage());
+        let v = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        self.ext.outs.push((tex, v));
+        Ok(self.ext.outs.len() - 1)
+    }
+
     pub fn inputs(&self) -> usize {
         self.ext.ins.len()
     }

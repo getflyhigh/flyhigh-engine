@@ -101,12 +101,55 @@ impl TexOptions {
     }
 }
 
+/// Usages the generator needs of an output slot: the render's storage writes, the camera warp's reads and copies,
+/// the host's copies out.
+pub const OUTPUT_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::STORAGE_BINDING
+    .union(wgpu::TextureUsages::TEXTURE_BINDING)
+    .union(wgpu::TextureUsages::COPY_SRC)
+    .union(wgpu::TextureUsages::COPY_DST);
+
+/// A slot beside its texture: the memory charge of a texture the engine made (none for the host's), and whether the
+/// host removed it. A removed slot keeps its index with a 1 x 1 stand-in, so the slots after it keep theirs.
+struct Slot {
+    _charge: Option<Charge>,
+    removed: bool,
+}
+
+fn stand_in(t: wgpu::Texture) -> (wgpu::Texture, wgpu::TextureView) {
+    let v = t.create_view(&wgpu::TextureViewDescriptor::default());
+    (t, v)
+}
+
+/// Puts `tex` into the first removed slot, else a new one; the slot.
+fn place(
+    slots: &mut Vec<(wgpu::Texture, wgpu::TextureView)>,
+    state: &mut Vec<Slot>,
+    tex: wgpu::Texture,
+    charge: Option<Charge>,
+) -> usize {
+    let entry = stand_in(tex);
+    let slot = Slot { _charge: charge, removed: false };
+    match state.iter().position(|s| s.removed) {
+        Some(i) => {
+            slots[i] = entry;
+            state[i] = slot;
+            i
+        }
+        None => {
+            slots.push(entry);
+            state.push(slot);
+            slots.len() - 1
+        }
+    }
+}
+
 pub struct GenTex {
     pub opts: TexOptions,
     pub sess: Vec<SessionExt>,
     pub ins: Vec<(wgpu::Texture, wgpu::TextureView)>,
     pub outs: Vec<(wgpu::Texture, wgpu::TextureView)>,
-    owned_slots: Vec<Charge>,
+    in_slots: Vec<Slot>,
+    out_slots: Vec<Slot>,
     order: [usize; 3],
     stats: [PairStats; 3],
     scratch: Option<CadenceScratch>,
@@ -314,7 +357,8 @@ impl GenTex {
             sess,
             ins: Vec::new(),
             outs: Vec::new(),
-            owned_slots: Vec::new(),
+            in_slots: Vec::new(),
+            out_slots: Vec::new(),
             // with two sessions order[0] is unused and the newest pair alternates between them
             order: if n_sess == 2 { [0, 0, 1] } else { [0, 1, 2] },
             stats: [PairStats::default(); 3],
@@ -332,10 +376,8 @@ impl GenTex {
     }
     pub fn add_input(&mut self, gpu: &Gpu) -> usize {
         let t = gpu.input_texture_l(self.opts.w, self.opts.h, &format!("fh_vin_{}", self.ins.len()));
-        self.owned_slots.push(gpu.memory.rgba8_slot(&t));
-        let v = t.create_view(&wgpu::TextureViewDescriptor::default());
-        self.ins.push((t, v));
-        self.ins.len() - 1
+        let charge = gpu.memory.rgba8_slot(&t);
+        place(&mut self.ins, &mut self.in_slots, t, Some(charge))
     }
     /// A texture the host owns (imported from another API, or its own) as an input slot: the frame size, rgba8 or
     /// bgra8, sampleable.
@@ -354,16 +396,56 @@ impl GenTex {
             tex.format()
         );
         anyhow::ensure!(tex.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING), "input texture is not sampleable");
-        let v = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        self.ins.push((tex, v));
-        Ok(self.ins.len() - 1)
+        Ok(place(&mut self.ins, &mut self.in_slots, tex, None))
     }
     pub fn add_output(&mut self, gpu: &Gpu) -> usize {
         let t = gpu.output_texture_l(self.opts.w, self.opts.h, &format!("fh_vout_{}", self.outs.len()));
-        self.owned_slots.push(gpu.memory.rgba8_slot(&t));
-        let v = t.create_view(&wgpu::TextureViewDescriptor::default());
-        self.outs.push((t, v));
-        self.outs.len() - 1
+        let charge = gpu.memory.rgba8_slot(&t);
+        place(&mut self.outs, &mut self.out_slots, t, Some(charge))
+    }
+    /// A texture the host owns (imported from another API, or its own) as an output slot: the frame size, rgba8unorm
+    /// (the render writes it as a storage texture), with the usages of the engine's own outputs.
+    pub fn add_output_texture(&mut self, tex: wgpu::Texture) -> Result<usize> {
+        anyhow::ensure!(
+            tex.width() == self.opts.w && tex.height() == self.opts.h,
+            "output texture is {}x{}, the generator writes {}x{}",
+            tex.width(),
+            tex.height(),
+            self.opts.w,
+            self.opts.h
+        );
+        anyhow::ensure!(
+            tex.format() == wgpu::TextureFormat::Rgba8Unorm,
+            "output texture format {:?}: rgba8unorm",
+            tex.format()
+        );
+        let need = OUTPUT_USAGE;
+        anyhow::ensure!(tex.usage().contains(need), "output texture usage {:?}: {need:?} needed", tex.usage());
+        Ok(place(&mut self.outs, &mut self.out_slots, tex, None))
+    }
+    pub fn has_input(&self, slot: usize) -> bool {
+        self.in_slots.get(slot).is_some_and(|s| !s.removed)
+    }
+    pub fn has_output(&self, out: usize) -> bool {
+        self.out_slots.get(out).is_some_and(|s| !s.removed)
+    }
+    /// Releases input slot `slot`: the engine's own texture, or its hold on the host's. The next input added takes
+    /// the index. Not a slot of the pairs the generator still reads.
+    pub fn remove_input(&mut self, gpu: &Gpu, slot: usize) -> Result<()> {
+        anyhow::ensure!(self.has_input(slot), "no input slot {slot}");
+        anyhow::ensure!(!self.slots.contains(&slot), "input slot {slot} holds a frame the generator still reads");
+        self.ins[slot] = stand_in(gpu.input_texture_l(1, 1, "fh_removed"));
+        self.in_slots[slot] = Slot { _charge: None, removed: true };
+        self.sess.iter().for_each(SessionExt::forget_slots);
+        Ok(())
+    }
+    /// `remove_input` for an output slot.
+    pub fn remove_output(&mut self, gpu: &Gpu, out: usize) -> Result<()> {
+        anyhow::ensure!(self.has_output(out), "no output slot {out}");
+        self.outs[out] = stand_in(gpu.output_texture_l(1, 1, "fh_removed"));
+        self.out_slots[out] = Slot { _charge: None, removed: true };
+        self.sess.iter().for_each(SessionExt::forget_slots);
+        Ok(())
     }
     /// Writes the protection mask (`TexOptions::protection_mask`) into every session of the generator.
     pub fn write_mask(&self, gpu: &Gpu, mask: &[u8]) -> Result<()> {
@@ -440,7 +522,7 @@ impl GenTex {
         if self.opts.mode != TexMode::Realtime {
             return self.push_slot(gpu, slot);
         }
-        anyhow::ensure!(slot < self.ins.len(), "bad input slot");
+        anyhow::ensure!(self.has_input(slot), "bad input slot {slot}");
         let prev = self.slots.last().copied();
         self.slots.push(slot);
         if self.slots.len() > 3 {
@@ -461,7 +543,7 @@ impl GenTex {
     }
 
     fn push_slot_ex(&mut self, gpu: &Gpu, slot: usize, timed: bool) -> Result<(PushInfo, Option<TimedRun>)> {
-        anyhow::ensure!(slot < self.ins.len(), "bad input slot");
+        anyhow::ensure!(self.has_input(slot), "bad input slot {slot}");
         let prev = self.slots.last().copied();
         self.slots.push(slot);
         if self.slots.len() > 3 {
@@ -566,7 +648,7 @@ impl GenTex {
     /// video mode.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn frame_cost_ms(&self, gpu: &Gpu, out: usize) -> Option<f64> {
-        if self.opts.mode != TexMode::Realtime || self.slots.len() < 2 || out >= self.outs.len() {
+        if self.opts.mode != TexMode::Realtime || self.slots.len() < 2 || !self.has_output(out) {
             return None;
         }
         let s = &self.sess[0];
@@ -631,7 +713,7 @@ impl GenTex {
     }
 
     fn generate_ex(&mut self, gpu: &Gpu, t: f32, out: usize, timed: bool) -> Result<(bool, Option<TimedRun>)> {
-        anyhow::ensure!(out < self.outs.len(), "bad output slot");
+        anyhow::ensure!(self.has_output(out), "bad output slot {out}");
         let view = &self.outs[out].1;
         match self.opts.mode {
             TexMode::Realtime => {

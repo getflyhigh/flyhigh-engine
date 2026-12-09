@@ -417,6 +417,43 @@ fn a_panned_line_with_different_contrast_stays_continuous() {
 }
 
 #[test]
+#[ignore = "requires a GPU"]
+fn removed_slots_free_their_memory_and_come_back() {
+    let Some(e) = engine() else { return };
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let mut s = Stream::new(&e.gpu, &e.blob, &e.ops, TexOptions::new(W, H), &StreamOptions::default(), None).unwrap();
+    let slot_bytes = u64::from(W) * u64::from(H) * 4;
+    let (n_in, n_out) = (s.inputs(), s.outputs());
+    assert!(n_in >= 4 && n_out >= 2);
+    for i in 0..4 {
+        write(&e, &s, i, &frame(8.0 * i as f32));
+        s.push(&e.gpu, i, 41.7 * i as f64).unwrap();
+    }
+    assert_eq!(s.generate(&e.gpu, 0.5, 1).unwrap(), Generated::Written);
+    let before = core.report().memory.frame_textures.live_bytes;
+    assert!(s.remove_input(&e.gpu, 2).is_err(), "a slot of the frames the stream still reads stays");
+    s.remove_input(&e.gpu, 0).unwrap();
+    s.remove_output(&e.gpu, 1).unwrap();
+    assert_eq!(core.report().memory.frame_textures.live_bytes, before - 2 * slot_bytes);
+    assert!(s.remove_input(&e.gpu, 0).is_err(), "removed once");
+    assert!(!s.has_input(0) && !s.has_output(1) && s.has_input(1));
+    assert_eq!((s.inputs(), s.outputs()), (n_in, n_out), "the other slots keep their indices");
+    let free: Vec<usize> = (0..n_in).filter(|&i| s.has_input(i) && !(1..4).contains(&i)).collect();
+    assert_eq!(s.next_input(|_| false), free.first().copied(), "the ring skips a removed slot");
+    assert!(s.generate(&e.gpu, 0.5, 1).is_err(), "nothing generates into a removed output");
+    assert_eq!(s.add_input(&e.gpu), 0, "a new slot takes the removed index");
+    assert_eq!(s.add_output(&e.gpu), 1);
+    assert_eq!(core.report().memory.frame_textures.live_bytes, before);
+    // slot 0 and output 1 were read and written before: their cached steps must not reach the old textures
+    write(&e, &s, 0, &frame(32.0));
+    s.push(&e.gpu, 0, 166.8).unwrap();
+    assert_eq!(s.generate(&e.gpu, 0.5, 1).unwrap(), Generated::Written);
+    let out = read_output(&e, &s, 1);
+    let (to_mid, to_old) = (mae(&out, &frame(28.0)), mae(&out, &frame(12.0)));
+    assert!(to_mid < 6.0 && to_mid < to_old, "the in-between of the new frame: {to_mid:.2} (old pair {to_old:.2})");
+}
+
+#[test]
 #[ignore]
 fn realtime_pushes_give_timestamped_intervals_and_mids() {
     let Some(e) = engine() else { return };

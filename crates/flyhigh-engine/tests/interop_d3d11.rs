@@ -1,5 +1,6 @@
 #![cfg(windows)]
-use flyhigh_engine::interop::{d3d11_import_supported, d3d11_shared_texture, SharedTexture};
+use flyhigh_engine::interop::{d3d11_import_supported, d3d11_shared_output, d3d11_shared_texture, SharedTexture};
+use flyhigh_engine::vulkan_interop::{import_d3d11_fence, signal};
 use flyhigh_engine::{Engine, EngineOptions, Model, Session, SessionOptions};
 use std::path::PathBuf;
 use windows::core::{Interface, PCWSTR};
@@ -108,27 +109,106 @@ impl D3d {
         .expect("CreateSharedHandle");
         (tex, handle.0 as isize)
     }
+
+    /// A shared texture the engine writes into, not yet written on this side.
+    fn output(&self) -> (ID3D11Texture2D, isize) {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: W,
+            Height: H,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_UNORDERED_ACCESS.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32,
+        };
+        let mut tex = None;
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut tex)) }.expect("CreateTexture2D");
+        let tex = tex.expect("texture");
+        let res: IDXGIResource1 = tex.cast().expect("IDXGIResource1");
+        let handle = unsafe {
+            res.CreateSharedHandle(None, DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0, PCWSTR::null())
+        }
+        .expect("CreateSharedHandle");
+        (tex, handle.0 as isize)
+    }
+
+    fn fence(&self) -> (ID3D11Fence, isize) {
+        let device: ID3D11Device5 = self.device.cast().expect("ID3D11Device5");
+        let mut fence: Option<ID3D11Fence> = None;
+        unsafe { device.CreateFence(0, D3D11_FENCE_FLAG_SHARED, &mut fence) }.expect("CreateFence");
+        let fence = fence.expect("fence");
+        let handle =
+            unsafe { fence.CreateSharedHandle(None, windows::Win32::Foundation::GENERIC_ALL.0, PCWSTR::null()) }
+                .expect("fence CreateSharedHandle");
+        (fence, handle.0 as isize)
+    }
+
+    /// The texture's bytes once `fence` reaches `value`, read on this device.
+    fn read_after(&self, tex: &ID3D11Texture2D, fence: &ID3D11Fence, value: u64) -> Vec<u8> {
+        let ctx: ID3D11DeviceContext4 = self.ctx.cast().expect("ID3D11DeviceContext4");
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { tex.GetDesc(&mut desc) };
+        let staging_desc = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+            ..desc
+        };
+        let mut staging = None;
+        unsafe { self.device.CreateTexture2D(&staging_desc, None, Some(&mut staging)) }.expect("staging");
+        let staging = staging.expect("staging texture");
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let mut out = vec![0u8; (W * H * 4) as usize];
+        unsafe {
+            ctx.Wait(fence, value).expect("Wait");
+            ctx.CopyResource(&staging, tex);
+            ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).expect("Map");
+            for y in 0..H as usize {
+                let row = std::slice::from_raw_parts(
+                    (mapped.pData as *const u8).add(y * mapped.RowPitch as usize),
+                    W as usize * 4,
+                );
+                out[y * W as usize * 4..(y + 1) * W as usize * 4].copy_from_slice(row);
+            }
+            ctx.Unmap(&staging, 0);
+        }
+        out
+    }
 }
 
-#[test]
-#[ignore]
-fn a_d3d11_texture_feeds_the_engine_without_a_copy() {
+/// A Vulkan engine that imports D3D11 textures and a D3D11 device on its GPU; None (the test skips) elsewhere.
+fn setup() -> Option<(Engine, D3d)> {
     let engine = match Engine::new(&EngineOptions { backend: Some(wgpu::Backends::VULKAN), ..EngineOptions::default() })
     {
         Ok(e) => e,
         Err(e) => {
             eprintln!("skipped: no Vulkan engine ({e:#})");
-            return;
+            return None;
         }
     };
     if !d3d11_import_supported(&engine) {
         eprintln!("skipped: {} has no VK_KHR_external_memory_win32", engine.info().name);
-        return;
+        return None;
     }
     let Some(d3d) = D3d::new(&engine.gpu().adapter.get_info()) else {
         eprintln!("skipped: no D3D11 device on {}", engine.info().name);
-        return;
+        return None;
     };
+    Some((engine, d3d))
+}
+
+fn model() -> Model {
+    Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models")).unwrap()
+}
+
+#[test]
+#[ignore]
+fn a_d3d11_texture_feeds_the_engine_without_a_copy() {
+    let Some((engine, d3d)) = setup() else { return };
     let (_keep_a, ha) = d3d.shared(&frame(0.0));
     let (_keep_b, hb) = d3d.shared(&frame(8.0));
     let desc = SharedTexture::rgba8(W, H);
@@ -137,8 +217,7 @@ fn a_d3d11_texture_feeds_the_engine_without_a_copy() {
     let (ta, tb) = (ta.expect("import a"), tb.expect("import b"));
     assert_eq!((ta.width(), ta.height(), ta.format()), (W, H, wgpu::TextureFormat::Rgba8Unorm));
 
-    let model =
-        Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models")).unwrap();
+    let model = model();
     let mut s = Session::new(&engine, &model, &SessionOptions::new(W, H)).unwrap();
     let a = s.add_input_texture(ta).unwrap();
     let b = s.add_input_texture(tb).unwrap();
@@ -157,4 +236,35 @@ fn a_d3d11_texture_feeds_the_engine_without_a_copy() {
     assert!(wrong.is_ok(), "an output-class texture is sampleable too");
     let small = engine.gpu().input_texture(64, 64);
     assert!(s.add_input_texture(small).is_err(), "a texture of another size is refused");
+}
+
+#[test]
+#[ignore]
+fn the_engine_writes_its_in_between_into_a_d3d11_texture() {
+    let Some((engine, d3d)) = setup() else { return };
+    let (out_tex, out_handle) = d3d.output();
+    let (fence, fence_handle) = d3d.fence();
+    let model = model();
+    let mut s = Session::new(&engine, &model, &SessionOptions::new(W, H)).unwrap();
+    let (a, b) = (s.add_input(), s.add_input());
+    s.write_rgba(a, &frame(0.0)).unwrap();
+    s.write_rgba(b, &frame(8.0)).unwrap();
+    let own = s.add_output();
+    // SAFETY: a live shared rgba8 texture of this size with unordered access, kept alive by `out_tex`
+    let tex = unsafe { d3d11_shared_output(&engine, out_handle, &SharedTexture::rgba8(W, H)) }.expect("import");
+    let imported = s.add_output_texture(tex).unwrap();
+    // SAFETY: a live shared fence of a D3D11 device on the engine's GPU, kept alive by `fence`
+    let semaphore = unsafe { import_d3d11_fence(&engine, fence_handle) }.expect("import the fence");
+    s.pair(a, b).unwrap();
+    s.mid(0.5, own).unwrap();
+    s.mid(0.5, imported).unwrap();
+    signal(&engine, &semaphore, 1).unwrap();
+    let got = d3d.read_after(&out_tex, &fence, 1);
+    let want = s.read_rgba(own).unwrap().block(engine.gpu()).unwrap();
+    let differ = got.iter().zip(&want).filter(|(x, y)| x != y).count();
+    assert_eq!(differ, 0, "D3D11 reads the engine's in-between from its own texture, after the fence");
+    assert!(mae(&got, &frame(4.0)) < 6.0, "and it is the in-between");
+    let small = engine.gpu().output_texture(64, 64);
+    assert!(s.add_output_texture(small).is_err(), "an output of another size is refused");
+    assert!(s.add_output_texture(engine.gpu().input_texture(W, H)).is_err(), "an input-class texture is no output");
 }

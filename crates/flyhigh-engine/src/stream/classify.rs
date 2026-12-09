@@ -410,6 +410,11 @@ impl Classifier {
         self.bind_groups.clear();
     }
 
+    /// Input slot `slot` went away: the bind groups cached for it refer to a texture that is gone.
+    pub fn forget_slot(&mut self, slot: usize) {
+        self.bind_groups.retain(|k, _| k.0 != slot && k.1 != slot);
+    }
+
     /// A seek or a new source: the pair before the next one is no longer the one this saw.
     pub fn forget_history(&self) {
         self.last_held.set(false);

@@ -5,6 +5,22 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Added
+
+- Outputs the host owns: a D3D11 texture shared through an NT handle becomes an output slot
+  (`interop::d3d11_shared_output` + `add_output_texture` on a session or a stream; C `fh_session_import_output_d3d11`
+  / `fh_stream_import_output_d3d11`, C ABI 1.3) and the generator writes the in-betweens straight into it, with no
+  copy and no Vulkan device on the host's side. A shared `ID3D11Fence` orders the two
+  (`vulkan_interop::import_d3d11_fence`, C `fh_d3d11_fence_import`, then `fh_vk_signal`; D3D11 waits for the
+  value). On an RTX 4060 Ti the frame D3D11 reads equals the engine's own output byte for byte.
+- `Stream::remove_input` / `remove_output` (C `fh_stream_remove_input` / `fh_stream_remove_output`, Python
+  `remove_input`, C++ `removeInput`): a slot's texture, or the engine's hold on an imported one, is released, the
+  other slots keep their indices and the next slot added takes the free one. Refused for an input the stream still
+  reads. A host's pool that grew under load shrinks again.
+- The memory report's `frame_state`: what the plans keep from pair to pair at the frame's size (static protection's
+  counters and age, its tiles, the protection mask), until now inside `initialized_buffers`. At 1080p on the fast
+  render 12.6 of the 17.3 MB were that; weights and constants are 4.7 MB, most of it one slab.
+
 ### Changed
 
 - Video mode without cadence keeps two pair contexts instead of three (the pair before the current one is read by
@@ -12,6 +28,9 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   ignored in video mode). Frames are bit for bit those of before on the exact render; the fast render gives the exact
   render's frames within 62 dB. 1080p, video, no cadence: tensors 158.5 -> 85.5 MB, initialized buffers 57.3 -> 39.6
   MB; with the fast render 42.9 and 31.2 MB.
+- `flyhigh.h` says what the default 4 + 4 stream slots cost and that a host importing its own textures can open the
+  stream with 0 / 0; the interop docs say to import before the first D3D11 write (NVIDIA counts a texture written
+  before the import twice in the process's video memory) and before the warm-up (which then uses the imported slots).
 
 ## [0.13.0] - 2026-12-09
 

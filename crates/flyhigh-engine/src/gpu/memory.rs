@@ -17,6 +17,7 @@ pub struct MemoryReport {
     pub peak_bytes: u64,
     pub tensors: MemoryUsage,
     pub initialized_buffers: MemoryUsage,
+    pub frame_state: MemoryUsage,
     pub cadence_scratch: MemoryUsage,
     pub frame_textures: MemoryUsage,
     pub auxiliary_buffers: MemoryUsage,
@@ -27,6 +28,7 @@ pub struct MemoryReport {
 pub(crate) enum Kind {
     Tensors,
     InitializedBuffers,
+    FrameState,
     CadenceScratch,
     FrameTextures,
     AuxiliaryBuffers,
@@ -51,6 +53,7 @@ impl Memory {
             peak_bytes: total.peak_bytes,
             tensors: usage(Kind::Tensors),
             initialized_buffers: usage(Kind::InitializedBuffers),
+            frame_state: usage(Kind::FrameState),
             cadence_scratch: usage(Kind::CadenceScratch),
             frame_textures: usage(Kind::FrameTextures),
             auxiliary_buffers: usage(Kind::AuxiliaryBuffers),
@@ -168,11 +171,15 @@ mod tests {
         drop(alias);
         assert_eq!(memory.report().live_bytes, 4);
         let slots = memory.charge(Kind::FrameTextures, 7);
+        let state = memory.charge(Kind::FrameState, 2);
         drop(scratch);
         drop(slots);
+        assert_eq!(memory.report().frame_state.live_bytes, 2);
+        drop(state);
         let stopped = memory.report();
         assert_eq!(stopped.live_bytes, 0);
         assert_eq!(stopped.peak_bytes, 14);
+        assert_eq!(stopped.frame_state.peak_bytes, 2);
         assert_eq!(stopped.frame_textures.peak_bytes, 7);
         assert_eq!(stopped.cadence_scratch.peak_bytes, 4);
     }

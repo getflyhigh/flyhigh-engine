@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define FH_ABI_MAJOR 1
-#define FH_ABI_MINOR 2
+#define FH_ABI_MINOR 3
 void         fh_abi_version(uint32_t* major, uint32_t* minor);
 
 typedef struct FhEngine FhEngine;
@@ -111,6 +111,10 @@ int          fh_session_warm_up(FhSession* session);                          /*
  * Import before the first D3D11 write and before fh_*_warm_up: NVIDIA's driver counts a texture written before the
  * import twice in the process's video memory, and the warm-up then runs on the imported slots instead of its own. */
 int          fh_session_import_d3d11(FhSession* session, const FhEngine* engine, intptr_t handle, uint32_t width, uint32_t height);
+/* ABI 1.3, Windows: a shared D3D11 texture as an output slot; fh_session_mid writes into it, no copy. rgba8unorm,
+ * created with D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE; the slot, or -1. D3D11 reads it after the
+ * engine wrote it: fh_vk_signal on a fence from fh_d3d11_fence_import, then ID3D11DeviceContext4::Wait. */
+int          fh_session_import_output_d3d11(FhSession* session, const FhEngine* engine, intptr_t handle, uint32_t width, uint32_t height);
 int          fh_session_report_json(const FhSession* session, char* buf, size_t cap);
 
 typedef struct FhStreamOptions {
@@ -162,6 +166,12 @@ int          fh_stream_generate(FhStream* stream, const FhEngine* engine, float 
 int          fh_stream_read_rgba(const FhStream* stream, const FhEngine* engine, uint32_t out, uint8_t* buf, size_t cap);
 int          fh_stream_warm_up(FhStream* stream, const FhEngine* engine);
 int          fh_stream_import_d3d11(FhStream* stream, const FhEngine* engine, intptr_t handle, uint32_t width, uint32_t height);   /* as fh_session_import_d3d11 */
+int          fh_stream_import_output_d3d11(FhStream* stream, const FhEngine* engine, intptr_t handle, uint32_t width, uint32_t height);   /* ABI 1.3, as fh_session_import_output_d3d11 */
+/* ABI 1.3: release a slot (the engine's texture, or its hold on an imported one: an import keeps the memory counted
+ * in the process until then); the next slot added takes its index, fh_stream_next_input skips it meanwhile.
+ * -1 for an input the stream still reads (one of the last frames pushed); the host keeps the slots it presents. */
+int          fh_stream_remove_input(FhStream* stream, const FhEngine* engine, uint32_t slot);
+int          fh_stream_remove_output(FhStream* stream, const FhEngine* engine, uint32_t out);
 int          fh_stream_reset(FhStream* stream);                               /* seek, decoder gap */
 /* camera warp (ARCHITECTURE.md): mouse counts at t, on the clock of push's pts (then arrival times in host ms); the
  * first call starts it. warp: the frame about to be presented at now (input slot, or output slot when output is 1)
@@ -333,6 +343,9 @@ uint32_t       fh_vk_row_pitch(uint32_t width);
 FhVkBuffer*    fh_vk_buffer_import(const FhEngine* engine, const FhVkMemory* memory, uint64_t size);
 void           fh_vk_buffer_destroy(FhVkBuffer* buffer);
 FhVkSemaphore* fh_vk_semaphore_import(const FhEngine* engine, intptr_t handle, uint32_t timeline);
+/* ABI 1.3, Windows: a shared ID3D11Fence (D3D11_FENCE_FLAG_SHARED, its NT handle) as a timeline semaphore, for
+ * fh_vk_signal: no Vulkan device on the host's side. */
+FhVkSemaphore* fh_d3d11_fence_import(const FhEngine* engine, intptr_t handle);
 void           fh_vk_semaphore_destroy(FhVkSemaphore* semaphore);                  /* waits for the engine's queue */
 int            fh_vk_signal(const FhEngine* engine, const FhVkSemaphore* semaphore, uint64_t value);   /* nothing copied */
 int            fh_stream_copy_in(FhStream* stream, const FhEngine* engine, uint32_t slot, const FhVkBuffer* buffer, uint32_t bytes_per_row, const FhVkSemaphore* wait, uint64_t value);

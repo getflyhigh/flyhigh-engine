@@ -695,3 +695,41 @@ pub unsafe extern "C" fn fh_session_import_d3d11(
         }
     })
 }
+
+/// A D3D11 texture shared through an NT handle as an output slot of the session (Windows): `fh_session_mid` writes
+/// into it, no copy. rgba8unorm, the session's size, created with `D3D11_BIND_UNORDERED_ACCESS` and
+/// `D3D11_BIND_SHADER_RESOURCE`. Returns the slot, or -1 (on other platforms always: not supported).
+/// # Safety
+/// `s` is a live handle created on `e`; `handle` is an NT shared handle of such a texture.
+#[no_mangle]
+pub unsafe extern "C" fn fh_session_import_output_d3d11(
+    s: *mut Session,
+    e: *const Engine,
+    handle: isize,
+    width: u32,
+    height: u32,
+) -> i32 {
+    guard(-1, || {
+        live!(mut s);
+        live!(e);
+        #[cfg(windows)]
+        {
+            use flyhigh_engine::interop::{d3d11_shared_output, SharedTexture};
+            // SAFETY: the caller vouches for the handle (this function's contract)
+            let tex = unsafe { d3d11_shared_output(e, handle, &SharedTexture::rgba8(width, height)) };
+            match tex.and_then(|t| s.add_output_texture(t)) {
+                Ok(slot) => slot as i32,
+                Err(err) => {
+                    set_err(err);
+                    -1
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (handle, width, height);
+            set_err("D3D11 import is Windows only");
+            -1
+        }
+    })
+}

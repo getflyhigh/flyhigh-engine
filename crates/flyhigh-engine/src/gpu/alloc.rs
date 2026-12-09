@@ -71,13 +71,21 @@ impl Gpu {
     /// A constant buffer of `n` zero elements. A new buffer is zero by the WebGPU rules, so nothing is filled,
     /// converted or uploaded; the size is the one `buf` gives, so plans list the same bindings.
     pub fn zeroed(&self, n: usize) -> Rc<Buffer> {
+        self.zeroed_as(n, Kind::InitializedBuffers)
+    }
+    /// `zeroed` for state the plans keep from pair to pair at the frame's size (static protection, its tiles, the
+    /// protection mask): reported apart from the weights and constants.
+    pub(crate) fn frame_state(&self, n: usize) -> Rc<Buffer> {
+        self.zeroed_as(n, Kind::FrameState)
+    }
+    fn zeroed_as(&self, n: usize, kind: Kind) -> Rc<Buffer> {
         let raw = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fh_const"),
             size: (((n * self.esize()) as u64 + 3) & !3).max(4),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Rc::new(self.memory.buffer(Kind::InitializedBuffers, raw))
+        Rc::new(self.memory.buffer(kind, raw))
     }
     /// A range of a shared slab for a small buffer that lives as long as the plans. One buffer each would leave the
     /// allocator blocks they shared with the build's short-lived tensors nearly empty but still reserved; a slab is

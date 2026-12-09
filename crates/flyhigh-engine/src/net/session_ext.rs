@@ -315,6 +315,13 @@ impl SessionExt {
         self.outs.push((t, v));
         self.outs.len() - 1
     }
+    /// A slot went away and its index may come back with another texture: the steps cached by slot are rebuilt.
+    pub fn forget_slots(&self) {
+        self.in_steps.borrow_mut().clear();
+        self.out_steps.borrow_mut().clear();
+        self.fast_steps.borrow_mut().clear();
+        self.age_steps.borrow_mut().clear();
+    }
     fn tex_in_cached(&self, gpu: &Gpu, slot: usize, view: &wgpu::TextureView, is_b: bool) -> Step {
         let mut c = self.in_steps.borrow_mut();
         clone_step(

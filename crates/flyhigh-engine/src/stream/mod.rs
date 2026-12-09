@@ -303,10 +303,56 @@ impl Stream {
         self.gen.add_input_texture(tex)
     }
 
+    /// A texture the host owns (imported with `interop::d3d11_shared_output`, or its own) as an output slot:
+    /// the frame size, rgba8unorm, `gen_tex::OUTPUT_USAGE`. The generator writes into it, no copy.
+    pub fn add_output_texture(&mut self, tex: wgpu::Texture) -> Result<usize> {
+        self.gen.add_output_texture(tex)
+    }
+
+    /// Releases input slot `slot`: the engine's own texture, or its hold on an imported one (an import keeps the
+    /// memory counted in the process until it is released). The next input added takes the index. Refused while
+    /// the stream still reads the slot (one of the last frames pushed); the host keeps the slots it still presents.
+    pub fn remove_input(&mut self, gpu: &Gpu, slot: usize) -> Result<()> {
+        anyhow::ensure!(
+            !self.pushed.iter().any(|(s, _)| *s == slot),
+            "input slot {slot} holds a frame the stream still reads"
+        );
+        self.gen.remove_input(gpu, slot)?;
+        self.in_pts.remove(&slot);
+        if let Some(c) = &mut self.classifier {
+            c.forget_slot(slot);
+        }
+        if let Some(w) = &mut self.warp {
+            w.forget_key(in_key(slot));
+        }
+        Ok(())
+    }
+
+    /// `remove_input` for an output slot; the host keeps the outputs it still presents.
+    pub fn remove_output(&mut self, gpu: &Gpu, out: usize) -> Result<()> {
+        self.gen.remove_output(gpu, out)?;
+        if let Some(w) = &mut self.warp {
+            w.forget_key(out_key(out));
+        }
+        Ok(())
+    }
+
+    /// Whether `slot` is an input slot (added and not removed).
+    pub fn has_input(&self, slot: usize) -> bool {
+        self.gen.has_input(slot)
+    }
+
+    /// Whether `out` is an output slot (added and not removed).
+    pub fn has_output(&self, out: usize) -> bool {
+        self.gen.has_output(out)
+    }
+
+    /// Input slots, the removed ones included: slot indices run below it.
     pub fn inputs(&self) -> usize {
         self.gen.ins.len()
     }
 
+    /// Output slots, the removed ones included.
     pub fn outputs(&self) -> usize {
         self.gen.outs.len()
     }
@@ -357,7 +403,7 @@ impl Stream {
         let n = self.gen.ins.len();
         for i in 0..n {
             let s = (self.next_in + i) % n;
-            if !self.pushed.iter().any(|(p, _)| *p == s) && !in_use(s) {
+            if self.gen.has_input(s) && !self.pushed.iter().any(|(p, _)| *p == s) && !in_use(s) {
                 self.next_in = (s + 1) % n;
                 return Some(s);
             }
@@ -535,17 +581,19 @@ impl Stream {
     /// host calls this and awaits the queue before playback.
     pub fn warm_up(&mut self, gpu: &Gpu) -> Result<()> {
         let need = self.warmup();
-        while self.gen.ins.len() < need {
+        let live = |g: &GenTex| (0..g.ins.len()).filter(|&s| g.has_input(s)).collect::<Vec<_>>();
+        while live(&self.gen).len() < need {
             self.gen.add_input(gpu);
         }
-        if self.gen.outs.is_empty() {
-            self.gen.add_output(gpu);
-        }
-        for i in 0..need {
+        let out = match (0..self.gen.outs.len()).find(|&o| self.gen.has_output(o)) {
+            Some(o) => o,
+            None => self.gen.add_output(gpu),
+        };
+        for &i in &live(&self.gen)[..need] {
             self.gen.push_slot(gpu, i)?;
         }
         self.gen.take_stats();
-        self.gen.generate(gpu, 0.5, 0)?;
+        self.gen.generate(gpu, 0.5, out)?;
         self.reset();
         Ok(())
     }

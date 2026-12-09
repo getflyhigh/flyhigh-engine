@@ -200,6 +200,9 @@ public:
     FhStream* get() const { return h_.get(); }
     uint32_t addInput() { return static_cast<uint32_t>(detail::check(fh_stream_add_input(h_.get(), e_), "fh_stream_add_input")); }
     uint32_t addOutput() { return static_cast<uint32_t>(detail::check(fh_stream_add_output(h_.get(), e_), "fh_stream_add_output")); }
+    /// Releases a slot (an input not among the last frames pushed); the next slot added takes its index.
+    void removeInput(uint32_t slot) { detail::check(fh_stream_remove_input(h_.get(), e_, slot), "fh_stream_remove_input"); }
+    void removeOutput(uint32_t out) { detail::check(fh_stream_remove_output(h_.get(), e_, out), "fh_stream_remove_output"); }
     /// The slot to write the next frame into, or -1 when the ring is exhausted.
     int nextInput(const std::vector<uint32_t>& inUse = {}) {
         return fh_stream_next_input(h_.get(), inUse.data(), inUse.size());
@@ -276,9 +279,14 @@ public:
         : h_(fh_vk_semaphore_import(e.get(), handle, timeline ? 1u : 0u)) {
         if (!h_) throw detail::last("fh_vk_semaphore_import");
     }
+    /// A shared ID3D11Fence as a timeline semaphore (fh_d3d11_fence_import, Windows).
+    static VkSemaphore d3d11Fence(const Engine& e, intptr_t handle) { return VkSemaphore(fh_d3d11_fence_import(e.get(), handle)); }
     FhVkSemaphore* get() const { return h_.get(); }
 
 private:
+    explicit VkSemaphore(FhVkSemaphore* h) : h_(h) {
+        if (!h_) throw detail::last("fh_d3d11_fence_import");
+    }
     Handle<FhVkSemaphore, fh_vk_semaphore_destroy> h_;
 };
 

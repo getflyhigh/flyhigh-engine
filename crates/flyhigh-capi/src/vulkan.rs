@@ -136,9 +136,41 @@ pub unsafe extern "C" fn fh_vk_semaphore_import(e: *const Engine, handle: isize,
     })
 }
 
+/// Imports a D3D11 fence shared through an NT handle (`D3D11_FENCE_FLAG_SHARED`, `ID3D11Fence::CreateSharedHandle`)
+/// as a timeline semaphore (Windows): `fh_vk_signal` sets it once the engine's work so far is done, and D3D11 waits
+/// for that value before reading an output the engine wrote. NULL on error (elsewhere always).
+/// # Safety
+/// `e` is a live handle; `handle` is an NT handle to a shared fence of a D3D11 device on the engine's GPU.
+#[no_mangle]
+pub unsafe extern "C" fn fh_d3d11_fence_import(e: *const Engine, handle: isize) -> *mut FhVkSemaphore {
+    guard(std::ptr::null_mut(), || {
+        if e.is_null() {
+            set_err("null argument");
+            return std::ptr::null_mut();
+        }
+        #[cfg(windows)]
+        {
+            // SAFETY: the caller vouches for the handle (this function's contract)
+            match unsafe { vi::import_d3d11_fence(&*e, handle) } {
+                Ok(inner) => Box::into_raw(Box::new(FhVkSemaphore { inner })),
+                Err(err) => {
+                    set_err(format!("{err:#}"));
+                    std::ptr::null_mut()
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = handle;
+            set_err("D3D11 fences are Windows only");
+            std::ptr::null_mut()
+        }
+    })
+}
+
 /// Waits for the engine's queue to finish with the semaphore, then destroys it.
 /// # Safety
-/// `s` is null or a handle from `fh_vk_semaphore_import` that is not used afterwards.
+/// `s` is null or a handle from `fh_vk_semaphore_import` or `fh_d3d11_fence_import` that is not used afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn fh_vk_semaphore_destroy(s: *mut FhVkSemaphore) {
     guard((), || {
@@ -192,6 +224,13 @@ fn status(r: anyhow::Result<()>) -> i32 {
     }
 }
 
+fn check_live(slot: u32, live: bool, what: &str) -> bool {
+    if !live {
+        set_err(format!("bad {what} slot {slot} (not added, or removed)"));
+    }
+    live
+}
+
 fn check_slot(slot: u32, count: usize, what: &str) -> bool {
     if slot as usize >= count {
         set_err(format!("bad {what} slot {slot} (there are {count})"));
@@ -218,7 +257,7 @@ pub unsafe extern "C" fn fh_stream_copy_in(
         live!(s);
         live!(e);
         live!(b);
-        if !check_slot(slot, s.inputs(), "input") {
+        if !check_live(slot, s.has_input(slot as usize), "input") {
             return -1;
         }
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
@@ -253,7 +292,7 @@ pub unsafe extern "C" fn fh_stream_copy_out(
         live!(s);
         live!(e);
         live!(b);
-        if !check_slot(out, s.outputs(), "output") {
+        if !check_live(out, s.has_output(out as usize), "output") {
             return -1;
         }
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
