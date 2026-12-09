@@ -50,7 +50,7 @@ class SessionOptions(Structure):
                 ("internal_h", c_uint32), ("k", c_uint32), ("repair", c_uint32), ("render", c_uint32),
                 ("keep_static", c_uint32), ("static_frames", c_uint32), ("static_tolerance", c_uint32),
                 ("fast_render", c_uint32), ("linear_t", c_uint32), ("keep_maps", c_uint32), ("protection_mask", c_uint32),
-                ("tune", c_char_p)]
+                ("tune", c_char_p), ("nearest_source", c_uint32), ("precise_motion", c_uint32)]
 
 
 class StreamOptions(Structure):
@@ -337,7 +337,8 @@ class Model:
 
 def _session_options(width: int, height: int, internal=None, k: int = 1, repair: int = 1, render: str = "model",
                      static_protection=None, fast_render: bool = False, linear_t: bool = False, keep_maps: bool = False,
-                     protection_mask: bool = False, tune: Optional[str] = None) -> SessionOptions:
+                     protection_mask: bool = False, nearest_source: Optional[bool] = None,
+                     precise_motion: Optional[bool] = None, tune: Optional[str] = None) -> SessionOptions:
     o = _options(_load().fh_session_options_init, SessionOptions, width, height)
     if internal == "frame":
         o.internal_w, o.internal_h = width, height
@@ -357,6 +358,10 @@ def _session_options(width: int, height: int, internal=None, k: int = 1, repair:
     o.linear_t = int(linear_t)
     o.keep_maps = int(keep_maps)
     o.protection_mask = int(protection_mask)
+    if nearest_source is not None:
+        o.nearest_source = int(nearest_source)
+    if precise_motion is not None:
+        o.precise_motion = int(precise_motion)
     o._tune = tune.encode() if tune else None
     o.tune = o._tune
     return o
@@ -365,7 +370,8 @@ def _session_options(width: int, height: int, internal=None, k: int = 1, repair:
 class Session:
     """The plans of a model for one frame size: Session(engine, model, width, height, internal="auto"|"frame"|(w, h),
     k=1, repair=1, render="model"|"bilinear"|"bicubic", static_protection=None|True|False|{"frames", "tolerance"},
-    fast_render=False, linear_t=False, keep_maps=False, protection_mask=False, tune=None)."""
+    fast_render=False, linear_t=False, keep_maps=False, protection_mask=False, nearest_source=None, precise_motion=None,
+    tune=None); None keeps the library's default (FH_NEAR / FH_PRECISE in the environment)."""
 
     def __init__(self, engine: Engine, model: Model, width: int, height: int, **options):
         self._o = _session_options(width, height, **options)

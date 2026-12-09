@@ -115,13 +115,13 @@ pub struct SessionOptions {
     /// copies. Off by default: on ordinary motion it costs quality. Realtime and video mode alike; redrawn effects and
     /// cuts taken as motion step instead of crossfading. The fast render (`fast_render`) has no such regions: the
     /// option does nothing there. The environment variable `FH_NEAR=1` sets the default to on.
-    #[option(default = "off", values = "on, off", c = "none (FH_NEAR=1 in the environment)")]
+    #[option(default = "off", values = "on, off", c = "nearest_source (0, 1)")]
     pub nearest_source: bool,
     /// Frames above 1280 px on the long side: the motion is found on a 400-line picture and refined on an 800-line
     /// one (`internal` `Auto` picks that size), instead of one pass at 480 lines. More precise motion for more GPU time
     /// per generated frame. No effect on smaller frames or with `fast_render`. The environment variable
     /// `FH_PRECISE=1` sets the default to on.
-    #[option(default = "off", values = "on, off", c = "none (FH_PRECISE=1 in the environment)")]
+    #[option(default = "off", values = "on, off", c = "precise_motion (0, 1)")]
     pub precise_motion: bool,
     /// Kernel choices from an earlier autotune on this device at this size (the text of a `TuneTable`); without one
     /// the engine tunes at the first build, or uses the fixed routing when the autotune is off.
@@ -258,6 +258,10 @@ pub struct SessionReport {
     pub linear_t: bool,
     pub static_protection: Option<StaticProtection>,
     pub protection_mask: bool,
+    /// `nearest_source` in effect: asked for, and the exact render
+    pub nearest_source: bool,
+    /// `precise_motion` in effect: asked for, a frame above 1280 px and the exact render
+    pub precise_motion: bool,
     pub inputs: usize,
     pub outputs: usize,
     pub pair_steps: usize,
@@ -599,6 +603,8 @@ impl Session {
             linear_t: self.ext.is_fast() && self.opts.linear_t,
             static_protection: self.opts.static_protection,
             protection_mask: self.opts.protection_mask,
+            nearest_source: self.opts.nearest_source && !self.ext.is_fast(),
+            precise_motion: self.opts.precise(),
             inputs: self.ext.ins.len(),
             outputs: self.ext.outs.len(),
             pair_steps: self.ext.plan_pair.len(),

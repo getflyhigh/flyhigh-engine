@@ -64,7 +64,8 @@ impl FhEngineOptions {
 /// `render` 0 = the model's sampler, 1 bilinear, 2 bicubic; `keep_static` 1 = static protection with `static_frames`
 /// (default 8) and `static_tolerance` (default 4); `fast_render` 1 = render from the source textures; `linear_t` 1 =
 /// with fast_render, the t-dependent network once per pair; `keep_maps` 1 = keep the repair maps (the Stream's
-/// cadence); `tune` NULL or the autotune table text.
+/// cadence); `tune` NULL or the autotune table text; `nearest_source` 1 = the nearer source frame where the warps
+/// disagree over a region, `precise_motion` 1 = two-level motion above 1280 px (both exact render only).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FhSessionOptions {
@@ -84,6 +85,8 @@ pub struct FhSessionOptions {
     pub keep_maps: u32,
     pub protection_mask: u32,
     pub tune: *const c_char,
+    pub nearest_source: u32,
+    pub precise_motion: u32,
 }
 
 impl FhSessionOptions {
@@ -115,6 +118,8 @@ impl FhSessionOptions {
             keep_maps: o.keep_maps as u32,
             protection_mask: o.protection_mask as u32,
             tune: std::ptr::null(),
+            nearest_source: o.nearest_source as u32,
+            precise_motion: o.precise_motion as u32,
         }
     }
 
@@ -146,6 +151,8 @@ impl FhSessionOptions {
         o.linear_t = self.linear_t != 0;
         o.keep_maps = self.keep_maps != 0;
         o.protection_mask = self.protection_mask != 0;
+        o.nearest_source = self.nearest_source != 0;
+        o.precise_motion = self.precise_motion != 0;
         if !self.tune.is_null() {
             let text = unsafe { CStr::from_ptr(self.tune) }.to_string_lossy();
             o.tune = flyhigh_engine::tune_table_from(&text);

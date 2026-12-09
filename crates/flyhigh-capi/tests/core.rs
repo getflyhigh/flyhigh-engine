@@ -37,6 +37,12 @@ fn session_options_round_trip_through_the_c_struct() {
             keep_maps: true,
             ..SessionOptions::new(1920, 1080)
         },
+        SessionOptions {
+            protection_mask: true,
+            nearest_source: true,
+            precise_motion: true,
+            ..SessionOptions::new(2560, 1440)
+        },
     ] {
         assert_eq!(unsafe { FhSessionOptions::from_rust(&o).to_rust() }.unwrap(), o);
     }

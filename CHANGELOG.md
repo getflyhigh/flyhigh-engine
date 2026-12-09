@@ -10,6 +10,10 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The C ABI has a version: `FH_ABI_MAJOR` / `FH_ABI_MINOR` in `flyhigh.h` and `fh_abi_version()` in the library, so a
   host can tell at start that the library it loaded is the one it was built for. This release is C ABI 1.0.
 - `fh_*_options_init(&o, sizeof o, ...)` fill an options struct of the size the host was built with.
+- `nearest_source` and `precise_motion` in `FhSessionOptions` and the Python `Session`: C hosts could only reach them
+  through `FH_NEAR` / `FH_PRECISE` in the environment, which stay as the defaults. Both act on the exact render only;
+  the session report has `nearest_source` and `precise_motion` set when they are in effect, so a host that also turns
+  on `fast_render` can see they are not.
 
 ### Changed
 
