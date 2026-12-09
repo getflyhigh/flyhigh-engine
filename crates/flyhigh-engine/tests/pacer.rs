@@ -1252,3 +1252,73 @@ fn a_display_rate_source_drains_its_backlog_where_a_skip_does_not_show() {
         "low_latency shows a frame the tick after it came: {wait:.2} ticks, {skips} skips"
     );
 }
+
+#[test]
+fn low_latency_reserves_no_arrival_jitter_a_late_in_between_can_wait_out() {
+    use flyhigh_engine::pacer::trace::{replay_with, Compute};
+    // A game at 64 fps captured on a 240 Hz display, Auto up to x2: the capture's timestamps sit on the display's
+    // grid, so frames come 0 to 4 ms late against an even clock. GPU time charged as the host measured it.
+    let trace = recorded("game-capture-64fps-x2-low-latency");
+    let opts = trace.options.clone().expect("the host recorded its options");
+    assert!(opts.low_latency && !opts.lookahead && opts.max_factor == 2);
+    let r = replay_with(&trace, &opts, Some(Compute { pair_ms: 0.21, mid_ms: 1.34 })).unwrap();
+    let c = &r.report.counters;
+    eprintln!(
+        "source frame to screen {:.1} ms (p95 {:.1}), in-between {:.1} ms after its later frame (p95 {:.1}); \
+         {} of {} requests shown, {} late fallbacks, {} waits",
+        r.latency.mean_ms,
+        r.latency.p95_ms,
+        r.mid_latency.mean_ms,
+        r.mid_latency.p95_ms,
+        c.presented_mids,
+        c.requests,
+        c.late_fallbacks,
+        c.late_waits
+    );
+    // 16.0 and 8.3 ms with a reserve for the whole jitter
+    assert!(r.latency.mean_ms < 14.0, "source frames {:.1} ms after they came", r.latency.mean_ms);
+    assert!(r.mid_latency.mean_ms < 7.0, "in-betweens {:.1} ms after their later frame", r.mid_latency.mean_ms);
+    assert_eq!((c.drops, c.late_fallbacks), (0, 0));
+    assert!(c.presented_mids + 2 >= c.requests, "every in-between asked for is shown");
+}
+
+#[test]
+fn an_in_between_late_from_the_gpu_is_waited_for_while_the_next_frame_is_not_due() {
+    // 60 fps to 240 Hz at x2; each in-between is ready only just after the tick it is due on
+    let opts = PacerOptions { mode: RateMode::Factor(2), ..PacerOptions::default() };
+    let mut p = Pacer::new(&opts).unwrap();
+    let tick = 1000.0 / 240.0;
+    let mut t = 0.0;
+    for _ in 0..240 {
+        t += tick;
+        p.display_tick(t);
+    }
+    let (mut owed, mut outputs) = (Vec::<(f64, u64)>::new(), 0u32);
+    let (mut mids, mut fallbacks) = (0, 0);
+    for n in 0..240u32 {
+        let pts_ms = n as f64 * 4.0 * tick;
+        let f = SourceFrame { id: n % 16, pts_ms, kind: IntervalKind::Motion, motion: Some(10.0), skipped: 0 };
+        owed.extend(p.source_frame(t + 0.5, f).iter().map(|r| (r.due_ms, r.id)));
+        for _ in 0..4 {
+            t += tick;
+            let out = p.display_tick(t);
+            if let Some(shown) = out.present.filter(|_| n >= 60) {
+                mids += shown.mid as u32;
+                fallbacks += shown.fallback as u32;
+            }
+            owed.extend(out.generate.iter().map(|r| (r.due_ms, r.id)));
+            owed.retain(|&(due, id)| {
+                if due > t {
+                    return true;
+                }
+                outputs += 1;
+                p.generated(t + 0.1, id, Frame::Output(outputs));
+                false
+            });
+        }
+    }
+    let waits = p.report().counters.late_waits;
+    eprintln!("after the start: {mids} in-betweens shown, {fallbacks} anchors shown instead; {waits} ticks waited");
+    assert!(waits >= 170, "every in-between comes after its slot");
+    assert!(mids >= 170 && fallbacks == 0, "and is shown a tick late rather than dropped");
+}

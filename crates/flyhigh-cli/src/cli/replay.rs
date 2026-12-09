@@ -52,7 +52,7 @@ pub fn run(a: Args) -> Result<()> {
     }
     let c = &r.report.counters;
     println!(
-        "factor {}..{}, penalty max {}, late max {:.1} ms; drops {} (stall-exempt {}, settle-exempt {}), late fallbacks {}, delay {:.0} ms",
+        "factor {}..{}, penalty max {}, late max {:.1} ms; drops {} (stall-exempt {}, settle-exempt {}), late fallbacks {}, late waits {}, delay {:.0} ms",
         r.factor_min,
         r.factor_max,
         r.penalty_max,
@@ -61,11 +61,17 @@ pub fn run(a: Args) -> Result<()> {
         c.drops_stall_exempt,
         c.drops_settle_exempt,
         c.late_fallbacks,
+        c.late_waits,
         r.report.delay_ms
     );
     println!(
         "source frames on screen after arrival: mean {:.1} ms, p95 {:.1}, max {:.1} ({} frames)",
         r.latency.mean_ms, r.latency.p95_ms, r.latency.max_ms, r.latency.frames
+    );
+    let m = &r.mid_latency;
+    println!(
+        "generated frames on screen after their later source frame: mean {:.1} ms, p95 {:.1}, max {:.1} ({} frames)",
+        m.mean_ms, m.p95_ms, m.max_ms, m.frames
     );
     Ok(())
 }

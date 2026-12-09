@@ -134,6 +134,9 @@ pub struct Replay {
     pub penalty_max: u32,
     pub max_late_ms: f64,
     pub latency: Latency,
+    /// How long after the arrival of the later of its two source frames each generated frame reached the screen.
+    #[serde(default)]
+    pub mid_latency: Latency,
 }
 
 /// GPU time a replay charges before a requested frame counts as generated (`replay_with`): one pair per source frame,
@@ -167,6 +170,11 @@ pub fn replay_with(
     compute: Option<Compute>,
 ) -> Result<Replay, super::OptionsError> {
     let mut pacer = Pacer::new(opts)?;
+    let mut arrived: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
+    // the source frame each request and each generated output stand before
+    let of_output: std::cell::RefCell<std::collections::HashMap<u32, u32>> = Default::default();
+    let of_request: std::cell::RefCell<std::collections::HashMap<u64, u32>> = Default::default();
+    let mut mid_latencies: Vec<f64> = Vec::new();
     let mut arrivals: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
     let mut latencies: Vec<f64> = Vec::new();
     let mut gpu_free = f64::NEG_INFINITY;
@@ -186,6 +194,7 @@ pub fn replay_with(
                         gpu_free: &mut f64| {
         for r in reqs {
             sec.requests += 1;
+            of_request.borrow_mut().insert(r.id, r.current);
             match compute {
                 Some(c) => {
                     *gpu_free = gpu_free.max(now) + c.mid_ms;
@@ -193,6 +202,7 @@ pub fn replay_with(
                 }
                 None => {
                     outputs = outputs.wrapping_add(1);
+                    of_output.borrow_mut().insert(outputs, r.current);
                     pacer.generated(now, r.id, Frame::Output(outputs));
                 }
             }
@@ -204,6 +214,9 @@ pub fn replay_with(
         while done.front().is_some_and(|(at, _)| *at <= now) {
             let (at, id) = done.pop_front().unwrap();
             next_output = next_output.wrapping_add(1);
+            if let Some(cur) = of_request.borrow().get(&id) {
+                of_output.borrow_mut().insert(u32::MAX - next_output, *cur);
+            }
             pacer.generated(at, id, Frame::Output(u32::MAX - next_output));
         }
         let s = ((now - t0) / 1000.0).floor().max(0.0) as usize;
@@ -227,6 +240,13 @@ pub fn replay_with(
                             }
                         }
                     }
+                    if let (Frame::Output(o), true) = (p.frame, p.mid) {
+                        if let Some(a) = of_output.borrow().get(&o).and_then(|cur| arrived.get(cur)) {
+                            if a - t0 >= 2000.0 {
+                                mid_latencies.push(t - a);
+                            }
+                        }
+                    }
                 }
                 sec.drops += tick.dropped as u64;
                 sec.factor = tick.factor;
@@ -238,6 +258,7 @@ pub fn replay_with(
             }
             TraceEvent::Source { t, id, pts, kind, motion, skipped } => {
                 arrivals.insert(id, t);
+                arrived.insert(id, t);
                 if let Some(c) = compute {
                     gpu_free = gpu_free.max(t) + c.pair_ms;
                 }
@@ -256,15 +277,26 @@ pub fn replay_with(
     if factor_min == u32::MAX {
         factor_min = 0;
     }
-    latencies.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let latency = match latencies.len() {
-        0 => Latency::default(),
-        n => Latency {
-            mean_ms: latencies.iter().sum::<f64>() / n as f64,
-            p95_ms: latencies[(n * 95 / 100).min(n - 1)],
-            max_ms: latencies[n - 1],
-            frames: n as u64,
-        },
+    let stats = |mut v: Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        match v.len() {
+            0 => Latency::default(),
+            n => Latency {
+                mean_ms: v.iter().sum::<f64>() / n as f64,
+                p95_ms: v[(n * 95 / 100).min(n - 1)],
+                max_ms: v[n - 1],
+                frames: n as u64,
+            },
+        }
     };
-    Ok(Replay { report: pacer.report(), seconds, factor_min, factor_max, penalty_max, max_late_ms: max_late, latency })
+    Ok(Replay {
+        report: pacer.report(),
+        seconds,
+        factor_min,
+        factor_max,
+        penalty_max,
+        max_late_ms: max_late,
+        latency: stats(latencies),
+        mid_latency: stats(mid_latencies),
+    })
 }

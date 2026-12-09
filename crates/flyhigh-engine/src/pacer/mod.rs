@@ -143,8 +143,8 @@ pub struct PacerOptions {
     pub delay_floor_ms: f64,
     /// For games and anything driven by a mouse: the presentation delay is the least that still lets the in-betweens
     /// be generated ((1 - 1/N) of a source interval at factor N, plus the measured pair and frame cost and the arrival
-    /// jitter) instead of the video window (`delay_floor_ms`). Auto and a fixed factor only; the exact modes keep
-    /// their own delay.
+    /// jitter beyond what a late in-between can wait) instead of the video window (`delay_floor_ms`). Auto and a fixed
+    /// factor only; the exact modes keep their own delay.
     #[option(values = "on, off", c = "low_latency (0, 1)")]
     pub low_latency: bool,
     /// The most presentation delay the controller may grow to (the exact modes may grow to 2500).
@@ -365,6 +365,9 @@ pub struct Counters {
     pub discarded: u64,
     /// Generated frames that were not there in time (the anchor was shown).
     pub late_fallbacks: u64,
+    /// Ticks a due generated frame still on its way was waited for instead of showing its anchor.
+    #[serde(default)]
+    pub late_waits: u64,
     /// Presents held back by the host's present spacing limit.
     pub held_by_host_limit: u64,
     pub backlog_skips: u64,
@@ -493,6 +496,9 @@ pub struct Pacer {
     seen: f64,
     last_tick: Option<f64>,
     last_present_wall: f64,
+    /// This tick waits for a generated frame (`worth_waiting`); the present after a wait is off the tick lock.
+    waiting: bool,
+    last_present_waited: bool,
     backlog_since: Option<f64>,
     last_pts: Option<f64>,
     prev: Option<Prev>,
@@ -545,6 +551,8 @@ impl Pacer {
             seen: f64::NEG_INFINITY,
             last_tick: None,
             last_present_wall: f64::NEG_INFINITY,
+            waiting: false,
+            last_present_waited: false,
             backlog_since: None,
             last_pts: None,
             prev: None,
@@ -599,6 +607,8 @@ impl Pacer {
         self.prev = None;
         self.prev2 = None;
         self.last_present_wall = f64::NEG_INFINITY;
+        self.waiting = false;
+        self.last_present_waited = false;
         self.backlog_since = None;
     }
 
@@ -805,7 +815,8 @@ impl Pacer {
     /// A frame due n whole ticks after the last waits n ticks after it was shown, so jitter at a tick boundary cannot
     /// hold a picture a tick too long; later than the jitter's reach, it goes out at once.
     fn tick_lock(&self, now: f64, due: Option<usize>) -> Option<usize> {
-        if due != Some(0) || !self.display.ready() {
+        // counted from a frame shown late, the lock would hold the next one late too
+        if due != Some(0) || !self.display.ready() || self.last_present_waited {
             return due;
         }
         let head = &self.queue.entries()[0];
@@ -818,6 +829,20 @@ impl Pacer {
         let elapsed = ((now - self.last_present_wall) / tick).round();
         let reach = tick + tick.clamp(4.0, 8.0);
         due.filter(|_| elapsed >= n || now - head.due > reach)
+    }
+
+    /// A generated frame due now but still on its way is worth a tick of waiting while the entry after it is not due by
+    /// then: shown a tick late it keeps the motion, its anchor shown now drops it (at x2 the anchor is the next source
+    /// frame, early).
+    fn worth_waiting(&self, now: f64, index: usize) -> bool {
+        let entries = self.queue.entries();
+        let e = &entries[index];
+        if e.frame.is_some() || !e.mid || !self.display.ready() {
+            return false;
+        }
+        let spacing = self.source.wall_ms() / self.factor.max(1) as f64;
+        let next = entries.get(index + 1).map_or(e.due + spacing, |n| n.due);
+        next - now > self.display.floor_ms()
     }
 
     fn backlog_skip(&mut self, now: f64, selection: &Selection) -> bool {
@@ -869,6 +894,11 @@ impl Pacer {
             due = None;
             self.counters.held_by_host_limit += 1;
         }
+        if due.is_some_and(|i| !backlog_skip && self.worth_waiting(now, i)) {
+            due = None;
+            self.waiting = true;
+            self.counters.late_waits += 1;
+        }
         self.control.decay(now, self.opts.pressure_tau_ms);
 
         let mut present = None;
@@ -915,6 +945,7 @@ impl Pacer {
             };
             let mid = entry.mid && !fallback;
             self.last_present_wall = now;
+            self.last_present_waited = std::mem::take(&mut self.waiting);
             self.counters.presents += 1;
             if mid {
                 self.counters.presented_mids += 1;
@@ -1363,7 +1394,15 @@ impl Pacer {
             } else {
                 0.0
             };
-            (work + self.present_cost.value() + self.source.arrival_late_ms()).min(max)
+            // a late in-between is waited for until a tick before the next entry (`worth_waiting`), and a late
+            // source frame goes out on the next tick: the arrival jitter needs a reserve only beyond that window
+            let window = if self.display.ready() {
+                (self.source.wall_ms() / n.max(1) as f64 - self.display.floor_ms()).max(0.0)
+            } else {
+                0.0
+            };
+            let jitter = (self.source.arrival_late_ms() - window).max(0.0);
+            (work + self.present_cost.value() + jitter).min(max)
         } else {
             presentation_delay_ms(
                 exact,

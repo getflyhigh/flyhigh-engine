@@ -5,6 +5,26 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Added
+
+- Trace replays report how long each generated frame takes to reach the screen after the later of its two source
+  frames arrived (`Replay::mid_latency`, printed by `flyhigh-dev replay`).
+- The Pacer's report counts `late_waits`: ticks a generated frame still on its way was waited for.
+
+### Changed
+
+- With `low_latency`, the presentation delay no longer keeps a reserve for the whole arrival jitter, only for what a
+  late in-between cannot wait out (below). A host's recording of a 64 fps game captured on a 240 Hz display at x2,
+  whose capture timestamps sit on the display's grid and so come 0 to 4 ms late against an even clock, replayed with
+  its measured GPU time: a source frame reaches the screen 13.4 ms after it arrives instead of 16.0, an in-between
+  6.0 ms after its later source frame instead of 8.3, every in-between still shown. Two recorded desktop captures
+  (windows dragged after rests, x2) keep their in-betweens within 1 % and show source frames 0.2 to 0.3 ms sooner.
+- A generated frame not ready at its slot is waited for while the entry after it is more than a tick away, instead
+  of showing its anchor at once (at x2 that anchor is the next source frame, early, and the in-between is lost): shown
+  a tick late, it keeps the motion. The tick lock does not count from a frame shown that way. With every in-between
+  ready only just after its tick, 60 fps at x2 on 240 Hz shows all of them where it showed none.
+- `Counters` and `Replay` have the fields above (a Rust API change).
+
 ## [0.11.0] - 2026-12-09
 
 ### Added

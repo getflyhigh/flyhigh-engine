@@ -240,18 +240,22 @@ Inside, in the order a tick runs:
    whole interval). Factor-mode mids are spread over the clock's own step. With `low_latency` (games) the target is what
    the first in-between needs and no more: it is due 1/N of an interval after its source frame and needs the next one,
    so (1 - 1/N) x interval + pair + frame + present cost + the arrival jitter (a decaying envelope of how late frames
-   come against the schedule clock), with no floor and no burst pad (at the display's rate the lateness it would pad is
-   the queue's own backlog, which a longer delay does not shorten); at the steady factor 1 nothing is generated and the
-   target is the present cost and the arrival jitter alone. It rises and falls 0.25 ms per frame, so the jitter it
+   come against the schedule clock) less the window a late in-between can still wait (1/N of an interval less a
+   tick, see the queue), with no floor and no burst pad (at the display's rate the lateness it would pad is the
+   queue's own backlog, which a longer delay does not shorten); at the steady factor 1 nothing is generated and the
+   target is the present cost and the jitter beyond an interval less a tick. It rises and falls 0.25 ms per frame, so the jitter it
    follows does not squeeze the timeline, and the schedule clock is never later than the frame's arrival: a frame is
    not held back for smoothing.
 5. **Presentation queue** (`queue.rs`). Bounded (24), ordered by due time; one presentation per tick; the oldest entry
    inside the lateness contract (3 output intervals) is presented when the display can service the target, else the
    newest due. Entries before it are dropped and counted; entries due before the last presented one are stale. A
-   requested mid that is not there in time shows its anchor instead (`fallback`). The tick lock: a frame due a whole
+   requested mid that is not there in time is waited for while the entry after it is more than a tick away
+   (`late_waits`): shown a tick late it keeps the motion, where its anchor would drop it (at x2 the anchor is the next
+   source frame, early). Later than that it shows its anchor (`fallback`). The tick lock: a frame due a whole
    number n of ticks (2 to 8) after the one before it is not presented sooner than n ticks after that one was, so
    due-time jitter crossing a tick boundary no longer leaves one picture up three ticks and the next one; past a tick
-   plus 4 to 8 ms late it goes out at once, the slip two drifting clocks force. Off the grid at the display's own rate
+   plus 4 to 8 ms late it goes out at once, the slip two drifting clocks force; after a waited mid it is off, or the
+   frame after would be held late as well. Off the grid at the display's own rate
    no tick is spare, so a backlog (a stall, the start) never drains by itself: once more than one frame has been due
    on every tick for 500 ms, the oldest is skipped where that shows no difference, a repeat of the frame before or the
    last frame before a cut; with `low_latency`, after 2 s without such a frame, any source frame.

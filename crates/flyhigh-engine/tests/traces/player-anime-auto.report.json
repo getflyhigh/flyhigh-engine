@@ -44,6 +44,7 @@
     "evicted": 0,
     "discarded": 0,
     "late_fallbacks": 0,
+    "late_waits": 0,
     "held_by_host_limit": 0,
     "backlog_skips": 0,
     "cuts": 11,
