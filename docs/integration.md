@@ -48,12 +48,15 @@ The Pacer does this for you: feed it the display ticks, the source frames with t
 measured GPU costs; present what it says and generate what it asks for ([ARCHITECTURE.md](../ARCHITECTURE.md)).
 
 - A request is worth generating until `pacer.deadline_ms(id)` (C `fh_pacer_request_deadline`), not until its
-  `due_ms`: an in-between reported generated after its slot is still shown, up to a tick before the entry after it.
+  `due_ms`: an in-between reported generated after its slot is still shown, until the entry after it is due.
   A host that drops late requests to save GPU time drops them past the deadline, or it loses in-betweens the Pacer
   would have shown (with `low_latency` most of them come after their slot). A re-time (`retime`, video) is the
   exception: it is worth it only until the source frame it replaces is shown, which can be before its `due_ms`.
 - A host that ticks the Pacer on another thread than the one that pushes frames to the Stream may get a request for
   the new pair between `source_frame` and the push of that frame: hold it until the push, do not drop it.
+- Call `pacer.pair_ready(now)` right after the push and generate what it returns: the requests of the new pair that
+  are due soon come out then instead of with the next display tick. With `low_latency` the in-betweens reach the
+  screen 1 to 2 ms sooner (a tick at 240 Hz is 4.2 ms, and the generation has to wait for it otherwise).
 
 A host that paces itself follows the same rules:
 

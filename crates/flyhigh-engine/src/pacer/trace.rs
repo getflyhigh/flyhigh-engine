@@ -49,6 +49,9 @@ pub enum TraceEvent {
         t: f64,
         options: Box<PacerOptions>,
     },
+    PairReady {
+        t: f64,
+    },
 }
 
 impl TraceEvent {
@@ -60,6 +63,7 @@ impl TraceEvent {
             | TraceEvent::Stall { t, .. }
             | TraceEvent::ModeChange { t }
             | TraceEvent::Reset { t }
+            | TraceEvent::PairReady { t }
             | TraceEvent::Options { t, .. } => *t,
         }
     }
@@ -169,6 +173,17 @@ pub fn replay_with(
     opts: &PacerOptions,
     compute: Option<Compute>,
 ) -> Result<Replay, super::OptionsError> {
+    replay_host(trace, opts, compute, false)
+}
+
+/// `replay_with`, and with `pair_ready` as a host that calls `Pacer::pair_ready` after every source frame, for a trace
+/// recorded without it.
+pub fn replay_host(
+    trace: &Trace,
+    opts: &PacerOptions,
+    compute: Option<Compute>,
+    pair_ready: bool,
+) -> Result<Replay, super::OptionsError> {
     let mut pacer = Pacer::new(opts)?;
     let mut arrived: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
     // the source frame each request and each generated output stand before
@@ -264,6 +279,14 @@ pub fn replay_with(
                 }
                 let flush = pacer.source_frame(t, super::SourceFrame { id, pts_ms: pts, kind, motion, skipped });
                 generate(&mut pacer, t, flush, &mut seconds[s], &mut done, &mut gpu_free);
+                if pair_ready {
+                    let soon = pacer.pair_ready(t);
+                    generate(&mut pacer, t, soon, &mut seconds[s], &mut done, &mut gpu_free);
+                }
+            }
+            TraceEvent::PairReady { t } => {
+                let soon = pacer.pair_ready(t);
+                generate(&mut pacer, t, soon, &mut seconds[s], &mut done, &mut gpu_free);
             }
             TraceEvent::Cost { t, stage, ms } => {
                 pacer.cost_sample(t, stage, ms);

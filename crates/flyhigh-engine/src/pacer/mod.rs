@@ -667,6 +667,15 @@ impl Pacer {
         }
     }
 
+    /// After `source_frame` and the push of that frame's pair: the requests from the new pair that are due soon, at
+    /// once instead of with the next display tick, so their generation starts with the pair. Generate them like a
+    /// tick's. A host that does not call it gets them with the next tick.
+    pub fn pair_ready(&mut self, now: f64) -> Vec<Request> {
+        self.log(TraceEvent::PairReady { t: now });
+        self.seen = self.seen.max(now);
+        self.drive_job(now)
+    }
+
     /// After `source_frame`: whether anything will be generated from the pair that frame closed. False on a cut, a
     /// held frame, a factor of 1 and a pair the GPU has no time for: the host then hands the frame to the Stream
     /// with `push_idle`, which leaves the pair stage out. With `lookahead` (video mode) every pair is read: true.
@@ -833,15 +842,15 @@ impl Pacer {
         due.filter(|_| elapsed >= n || now - head.due > 0.5 * tick)
     }
 
-    /// A generated frame due now but still on its way is worth a tick of waiting while the entry after it is not due by
-    /// then: shown a tick late it keeps the motion, its anchor shown now drops it (at x2 the anchor is the next source
-    /// frame, early).
+    /// A generated frame due now but still on its way is worth waiting for while the entry after it is not due yet:
+    /// shown late it keeps the motion, its anchor shown now drops it (at x2 the anchor is the next source frame,
+    /// early). Ready only on the tick the next entry is due, it still goes first and that entry a tick later.
     fn worth_waiting(&self, now: f64, index: usize) -> bool {
         let e = &self.queue.entries()[index];
         e.frame.is_none() && e.mid && self.display.ready() && now < self.wait_limit(index)
     }
 
-    /// Until when the generated frame at queue `index` is still shown: a tick before the entry after it, its own slot
+    /// Until when the generated frame at queue `index` is still shown: the slot of the entry after it, its own slot
     /// while the display is not measured.
     fn wait_limit(&self, index: usize) -> f64 {
         let entries = self.queue.entries();
@@ -851,11 +860,11 @@ impl Pacer {
         }
         let spacing = self.source.wall_ms() / self.factor.max(1) as f64;
         let next = entries.get(index + 1).map_or(e.due + spacing, |n| n.due);
-        (next - self.display.floor_ms()).max(e.due)
+        next.max(e.due)
     }
 
     /// Until when generating `request` is still worth it (the host's milliseconds): an in-between reported
-    /// `generated` by then is shown, at most a tick before the entry after it, later than its `due_ms`; after that the
+    /// `generated` by then is shown, at the latest when the entry after it is due, later than its `due_ms`; after that the
     /// anchor is shown instead. A re-time is worth it until the source frame it replaces is shown, which can be before
     /// its `due_ms`. None once the Pacer no longer waits for it (its anchor was shown, it was dropped or skipped). A
     /// host that saves GPU time drops a request past this, not past its `due_ms`.

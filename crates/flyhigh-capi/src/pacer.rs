@@ -332,7 +332,20 @@ pub unsafe extern "C" fn fh_pacer_source_frame(p: *mut FhPacer, now: f64, f: *co
     })
 }
 
-/// Copies the requests of the last `fh_pacer_tick` / `fh_pacer_source_frame` into `buf` (at most `cap`); returns
+/// After `fh_pacer_source_frame` and the push of that frame (`Pacer::pair_ready`): how many requests from the new
+/// pair are due soon, fetched with `fh_pacer_requests`; -1 on error.
+/// # Safety
+/// `p` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn fh_pacer_pair_ready(p: *mut FhPacer, now: f64) -> i32 {
+    guard(-1, || {
+        live!(mut p);
+        p.last = p.pacer.pair_ready(now);
+        p.last.len() as i32
+    })
+}
+
+/// Copies the requests of the last `fh_pacer_tick` / `fh_pacer_source_frame` / `fh_pacer_pair_ready` into `buf` (at most `cap`); returns
 /// how many there are in all.
 /// # Safety
 /// `p` is a live handle; `buf` points to `cap` writable `FhRequest`s (may be null when `cap` is 0).
@@ -390,7 +403,7 @@ pub unsafe extern "C" fn fh_pacer_skipped(p: *mut FhPacer, request: u64) -> i32 
 }
 
 /// Until when generating `request` is still worth it, in the host's milliseconds (`Pacer::deadline_ms`): for an
-/// in-between later than its `due_ms` by up to the entry after it less a tick, for a re-time the slot of the source
+/// in-between later than its `due_ms`, until the entry after it is due, for a re-time the slot of the source
 /// frame it replaces. -1 once the pacer no longer waits for it, or on error.
 /// # Safety
 /// `p` is a live handle.

@@ -28,6 +28,13 @@ fn options_round_trip_through_the_c_struct() {
     assert!(bad.to_rust().is_err());
 }
 
+fn pair_ready(rust: &mut Pacer, out: &mut u32, t: f64) {
+    for r in rust.pair_ready(t) {
+        *out += 1;
+        rust.generated(t, r.id, Frame::Output(*out));
+    }
+}
+
 fn recorded() -> Trace {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../flyhigh-engine/tests/traces/chrome-anime-auto.json");
     Trace::from_json(&std::fs::read_to_string(path).expect("the recorded trace")).expect("trace v1")
@@ -105,6 +112,13 @@ fn a_recorded_trace_through_the_c_api_matches_the_rust_pacer() {
                 let n = unsafe { fh_pacer_source_frame(c, t, &f) };
                 assert_eq!(unsafe { fh_pacer_wants_pair(c) } == 1, rust.wants_pair());
                 generate_c(t, n);
+                // a host that calls pair_ready after every push
+                pair_ready(&mut rust, &mut rust_out, t);
+                generate_c(t, unsafe { flyhigh::fh_pacer_pair_ready(c, t) });
+            }
+            TraceEvent::PairReady { t } => {
+                pair_ready(&mut rust, &mut rust_out, t);
+                generate_c(t, unsafe { flyhigh::fh_pacer_pair_ready(c, t) });
             }
             TraceEvent::Cost { t, stage, ms } => {
                 rust.cost_sample(t, stage, ms);

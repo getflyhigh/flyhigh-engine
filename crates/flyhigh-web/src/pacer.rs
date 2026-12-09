@@ -96,6 +96,13 @@ impl FhPacer {
         to_js(&self.pacer.source_frame(now, f))
     }
 
+    /// After `sourceFrame` and the push of that frame: the requests from the new pair that are due soon, at once
+    /// instead of with the next `tick`.
+    #[wasm_bindgen(js_name = pairReady)]
+    pub fn pair_ready(&mut self, now: f64) -> Result<JsValue, JsValue> {
+        to_js(&self.pacer.pair_ready(now))
+    }
+
     /// After `sourceFrame`: whether anything will be generated from the pair that frame closed. False: hand the
     /// frame to the Stream with `pushIdle` (the adapters' `CostSampler.push` does).
     #[wasm_bindgen(js_name = wantsPair)]
@@ -114,7 +121,7 @@ impl FhPacer {
     }
 
     /// Until when generating `request` is still worth it (the clock of `tick`): for an in-between later than its
-    /// `due_ms` by up to the entry after it less a tick, for a re-time the slot of the source frame it replaces.
+    /// `due_ms`, until the entry after it is due, for a re-time the slot of the source frame it replaces.
     /// Undefined once the pacer no longer waits for it.
     pub fn deadline(&self, request: f64) -> Option<f64> {
         self.pacer.deadline_ms(request as u64)

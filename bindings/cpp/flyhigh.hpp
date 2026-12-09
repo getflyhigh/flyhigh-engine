@@ -307,6 +307,11 @@ public:
         int n = detail::check(fh_pacer_source_frame(h_.get(), now, &f), "fh_pacer_source_frame");
         fetch(static_cast<uint32_t>(n), requests);
     }
+    /// After `sourceFrame` and the push of that frame: the requests from the new pair that are due soon.
+    void pairReady(double now, std::vector<FhRequest>& requests) {
+        int n = detail::check(fh_pacer_pair_ready(h_.get(), now), "fh_pacer_pair_ready");
+        fetch(static_cast<uint32_t>(n), requests);
+    }
     void generated(double now, uint64_t request, uint32_t output) {
         detail::check(fh_pacer_generated(h_.get(), now, request, output), "fh_pacer_generated");
     }

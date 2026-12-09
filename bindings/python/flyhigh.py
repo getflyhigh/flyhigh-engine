@@ -35,7 +35,7 @@ class FlyHighError(RuntimeError):
 
 
 # The C ABI this module is written for (FH_ABI_MAJOR / FH_ABI_MINOR in flyhigh.h).
-ABI_MAJOR, ABI_MINOR = 1, 1
+ABI_MAJOR, ABI_MINOR = 1, 2
 
 # The C structs, field for field as in flyhigh.h.
 
@@ -195,6 +195,7 @@ def _load():
     f("fh_pacer_skipped", c_int, c_void_p, c_uint64)
     f("fh_pacer_wants_pair", c_int, c_void_p)
     f("fh_pacer_request_deadline", c_double, c_void_p, c_uint64)
+    f("fh_pacer_pair_ready", c_int, c_void_p, c_double)
     f("fh_pacer_cost_sample", c_int, c_void_p, c_double, c_uint32, c_double)
     f("fh_pacer_host_stall", c_int, c_void_p, c_double, c_double)
     f("fh_pacer_mode_change", c_int, c_void_p, c_double)
@@ -675,6 +676,11 @@ class Pacer:
         n = _check(_load().fh_pacer_source_frame(self._h, now_ms, byref(f)))
         return self._requests(n) if n else []
 
+    def pair_ready(self, now_ms: float) -> list:
+        """After source_frame and the push of that frame: the requests from the new pair that are due soon."""
+        n = _check(_load().fh_pacer_pair_ready(self._h, now_ms))
+        return self._requests(n) if n else []
+
     def generated(self, now_ms: float, request: int, output: int) -> None:
         _check(_load().fh_pacer_generated(self._h, now_ms, request, output))
 
@@ -683,7 +689,7 @@ class Pacer:
 
     def deadline(self, request: int) -> Optional[float]:
         """Until when generating the request is still worth it (host ms): for an in-between later than its due_ms
-        by up to the entry after it less a tick, for a re-time the slot of the source frame it replaces. None once the
+        until the entry after it is due, for a re-time the slot of the source frame it replaces. None once the
         pacer no longer waits for it."""
         d = _load().fh_pacer_request_deadline(self._h, request)
         return None if d < 0 else d

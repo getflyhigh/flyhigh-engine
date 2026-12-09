@@ -188,7 +188,9 @@ history on a seek, `fh_pacer_report_json` writes the report (what was decided, m
 longer waits for it): drop late requests past that, not past `due_ms`. For an in-between it is later than `due_ms`;
 for a re-time (`retime` 1, video) it is the slot of the source frame it replaces, which can be earlier. A tick on
 another thread between `fh_pacer_source_frame` and the push of that frame may ask for the new pair already: hold
-such a request until the push.
+such a request until the push. After the push, `fh_pacer_pair_ready(pacer, now)` (C ABI 1.2) returns how many
+requests of the new pair are due soon (fetch them with `fh_pacer_requests` and generate them like a tick's), at once
+instead of with the next tick.
 `fh_pacer_set_options` changes options live. The C surface decides exactly what the Rust one does:
 `crates/flyhigh-capi/tests/pacer_parity.rs` replays a recorded host trace through both and compares the reports.
 

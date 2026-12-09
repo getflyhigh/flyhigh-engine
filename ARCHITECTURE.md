@@ -151,8 +151,10 @@ look like.
 - **Order with the Pacer.** Classify the new frame against the previous one, then `pacer.source_frame` with the kind,
   generate the requests it returns, then `push`: the pair must not change before the previous interval's mids are out.
   A tick on another thread between `source_frame` and that push may already ask for the new pair: such a request
-  waits for the push. A request is worth generating until `deadline_ms`: an in-between later than its `due_ms`
-  (the queue below), a re-time until the source frame it replaces is shown.
+  waits for the push. After the push, `pair_ready` hands out the requests of the new pair that are due soon at once
+  rather than with the next tick, so their generation starts with the pair. A request is worth generating until
+  `deadline_ms`: an in-between later than its `due_ms` (the queue below), a re-time until the source frame it
+  replaces is shown.
   When `pacer.wants_pair()` is false after `source_frame` (a cut, a held frame, a factor of 1, no GPU time for the
   pair), `push_idle` takes the frame without the pair stage: only the static protection's counters run, `generate`
   writes nothing until the next push, and later frames come out as they would have. In video mode it is `push`.
@@ -252,12 +254,14 @@ Inside, in the order a tick runs:
 5. **Presentation queue** (`queue.rs`). Bounded (24), ordered by due time; one presentation per tick; the oldest entry
    inside the lateness contract (3 output intervals) is presented when the display can service the target, else the
    newest due. Entries before it are dropped and counted; entries due before the last presented one are stale. A
-   requested mid that is not there in time is waited for while the entry after it is more than a tick away
-   (`late_waits`): shown a tick late it keeps the motion, where its anchor would drop it (at x2 the anchor is the next
-   source frame, early). Later than that it shows its anchor (`fallback`). The tick lock: a frame due a whole
-   number n of ticks (2 to 8) after the one before it is not presented sooner than n ticks after that one was, so
-   due-time jitter crossing a tick boundary no longer leaves one picture up three ticks and the next one; past a tick
-   plus 4 to 8 ms late it goes out at once, the slip two drifting clocks force; after a waited mid it is off, or the
+   requested mid that is not there in time is waited for while the entry after it is not due yet
+   (`late_waits`): shown late it keeps the motion, where its anchor would drop it (at x2 the anchor is the next
+   source frame, early); ready only on the tick that entry is due, it still goes first. Later than that it shows its
+   anchor (`fallback`). The tick lock: a frame due a whole number n of ticks (2 to 8) after the one before it is not
+   presented sooner than n ticks after that one was, so due-time jitter crossing a tick boundary no longer leaves one
+   picture up three ticks and the next one. Not for entries due more than a tenth of a tick faster than n ticks (64
+   fps at x2 on 240 Hz), which each held to n ticks would fall further behind, and a frame over half a tick late goes
+   out at once, past the quarter-tick jitter the lock allows; after a waited mid it is off, or the
    frame after would be held late as well. Off the grid at the display's own rate
    no tick is spare, so a backlog (a stall, the start) never drains by itself: once more than one frame has been due
    on every tick for 500 ms, the oldest is skipped where that shows no difference, a repeat of the frame before or the

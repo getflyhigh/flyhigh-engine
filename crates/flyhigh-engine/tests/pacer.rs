@@ -901,6 +901,10 @@ fn shown_sources(trace: &Trace, opts: &PacerOptions) -> (Vec<u32>, f64, flyhigh_
             TraceEvent::ModeChange { t } => p.mode_change(t),
             TraceEvent::Reset { t } => p.reset(t),
             TraceEvent::Options { t, ref options } => p.set_options(t, options).unwrap(),
+            TraceEvent::PairReady { t } => {
+                let soon = p.pair_ready(t);
+                generate(&mut p, t, soon);
+            }
         }
     }
     (shown, longest, p.report())
@@ -1112,6 +1116,12 @@ fn source_waits(trace: &Trace, opts: &PacerOptions) -> Vec<(f64, f64)> {
             TraceEvent::ModeChange { t } => p.mode_change(t),
             TraceEvent::Reset { t } => p.reset(t),
             TraceEvent::Options { t, ref options } => p.set_options(t, options).unwrap(),
+            TraceEvent::PairReady { t } => {
+                for r in p.pair_ready(t) {
+                    outputs += 1;
+                    p.generated(t, r.id, Frame::Output(outputs));
+                }
+            }
         }
     }
     waits.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1345,7 +1355,8 @@ fn the_tick_lock_does_not_let_an_even_stream_fall_behind() {
             while 3.0 + next as f64 * interval <= now {
                 let at = 3.0 + next as f64 * interval;
                 let pts_ms = next as f64 * interval;
-                let f = SourceFrame { id: next % 64, pts_ms, kind: IntervalKind::Motion, motion: Some(8.0), skipped: 0 };
+                let f =
+                    SourceFrame { id: next % 64, pts_ms, kind: IntervalKind::Motion, motion: Some(8.0), skipped: 0 };
                 arrivals.insert(next % 64, at);
                 for r in p.source_frame(at, f) {
                     outputs += 1;
@@ -1370,4 +1381,25 @@ fn the_tick_lock_does_not_let_an_even_stream_fall_behind() {
         assert!(waits.len() > 250, "{fps} fps: {} source frames shown", waits.len());
         assert!(mean < 15.0, "{fps} fps: a source frame waits {mean:.1} ms for the screen");
     }
+}
+
+#[test]
+fn pair_ready_starts_the_in_betweens_with_their_pair() {
+    use flyhigh_engine::pacer::trace::{replay_host, Compute};
+    // a 64 fps game at x2 on 240 Hz, its frames evened out by the host; the work charged as a mid-range GPU does it
+    let trace = recorded("game-capture-even-64fps-x2-low-latency");
+    let opts = trace.options.clone().expect("the host recorded its options");
+    assert!(opts.low_latency && !opts.lookahead);
+    let compute = Some(Compute { pair_ms: 0.3, mid_ms: 2.6 });
+    let at_tick = replay_host(&trace, &opts, compute, false).unwrap();
+    let at_pair = replay_host(&trace, &opts, compute, true).unwrap();
+    let (c, m) = (&at_pair.report.counters, &at_pair.mid_latency);
+    eprintln!(
+        "in-betweens {:.1} ms after their later frame with pair_ready, {:.1} at the next tick; {} of {} shown",
+        m.mean_ms, at_tick.mid_latency.mean_ms, c.presented_mids, c.requests
+    );
+    assert!(m.mean_ms < at_tick.mid_latency.mean_ms - 0.7, "generation starts with the pair");
+    assert_eq!(c.late_fallbacks, 0, "and every in-between is still shown");
+    assert!(c.presented_mids + 2 >= c.requests);
+    assert!(at_pair.latency.mean_ms <= at_tick.latency.mean_ms + 0.2, "the source frames are no later");
 }

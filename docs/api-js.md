@@ -132,7 +132,8 @@ function onTick(now) {                                     // requestAnimationFr
 
 `deadline(id)` says until when a request is still worth generating (for an in-between later than its `due_ms`,
 for a re-time the slot of the source frame it replaces; undefined once the pacer no longer waits for it): a page
-that drops late requests drops them past that.
+that drops late requests drops them past that. `pairReady(now)` after `stream.push` returns the requests of the new
+pair that are due soon, at once instead of with the next `tick`: generate them like a tick's.
 `costSample(now, 'pair' | 'mid' | 'present', ms)` feeds measured GPU times (returns whether the sample was taken: not
 inside the settle window), `modeChange(now)` opens the settle window after a fullscreen change, `reset(now)` forgets the
 history on a seek, `report()` returns what was decided, measured and dropped, and why; `setOptions(now, options)`
