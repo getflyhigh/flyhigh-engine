@@ -506,9 +506,11 @@ far and how late is measured.
   flat or changing picture has no clear minimum and gives no shift. 0.07 ms per source frame at 1080p (RTX 4060 Ti),
   read back 16 bytes a frame or so later; nothing waits on it.
 - **What is locked to the screen.** A weapon in hand, the HUD and a cockpit do not turn with the camera. Per 8 x 8
-  block, after each pair that turned by 4 px or more, a block that standing still explains better than the turn is
-  screen-locked (`warp_lock`); the search leaves those blocks out (otherwise they pull small turns towards zero) and
-  the render keeps their pixels.
+  block, on each pair that turned by 4 px or more, a block counts as screen-locked when standing still explains it
+  better than the turn and it barely changed in place (`warp_lock`); it is locked after `lock_confirm` such pairs in a
+  row, and a pair without a measured turn on which it changed unlocks it. A near wall seen while strafing, or an
+  edge along the motion, passes the first test on single pairs and would freeze pieces of the world. The search
+  leaves locked blocks out (otherwise they pull small turns towards zero) and the render keeps their pixels.
 - **Calibration** (`warp::InputCalibrator`, pure logic). The shift between two frames is explained by the mouse
   counts of the same interval moved back by the picture's lag. Over the last two seconds the calibrator searches the
   lag (0 to 200 ms in 2 ms steps) whose counts explain the shifts best and fits pixels per count through the origin,

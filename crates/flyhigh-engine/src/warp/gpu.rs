@@ -49,11 +49,25 @@ pub struct WarpOptions {
     /// the mean channel difference) and by this share of the moved difference.
     pub lock_margin: f32,
     pub lock_rel: f32,
+    /// ... and when it barely changed in place: its unmoved difference stays under this (0..1) and under this share
+    /// of the moved difference. A block that changes this much on a pair without camera motion is unlocked.
+    pub lock_still: f32,
+    pub lock_still_rel: f32,
+    /// Moving pairs in a row that must lock a block before the render keeps it.
+    pub lock_confirm: u32,
 }
 
 impl Default for WarpOptions {
     fn default() -> Self {
-        WarpOptions { hfov_deg: 106.0, calib: CalibOptions::default(), lock_margin: 6.0 / 255.0, lock_rel: 0.3 }
+        WarpOptions {
+            hfov_deg: 106.0,
+            calib: CalibOptions::default(),
+            lock_margin: 6.0 / 255.0,
+            lock_rel: 0.3,
+            lock_still: 4.0 / 255.0,
+            lock_still_rel: 0.25,
+            lock_confirm: 2,
+        }
     }
 }
 
@@ -131,6 +145,10 @@ struct LockP {
     margin: f32,
     rel: f32,
     f: f32,
+    still: f32,
+    still_rel: f32,
+    confirm: f32,
+    _a: f32,
     _b: f32,
 }
 #[repr(C)]
@@ -172,6 +190,7 @@ pub struct CameraWarp {
     sad: Buffer,
     zero: Buffer,
     mask: Buffer,
+    confirmed: Buffer,
     grown: Buffer,
     p_lock: Buffer,
     p_grow: Buffer,
@@ -288,7 +307,20 @@ impl CameraWarp {
                 (Rc::new(b), Rc::new(Cell::new(false)))
             })
             .collect();
-        let lock_p = LockP { w, h, gw: mgw, gh: mgh, margin: opts.lock_margin, rel: opts.lock_rel, f, _b: 0.0 };
+        let lock_p = LockP {
+            w,
+            h,
+            gw: mgw,
+            gh: mgh,
+            margin: opts.lock_margin,
+            rel: opts.lock_rel,
+            f,
+            still: opts.lock_still,
+            still_rel: opts.lock_still_rel,
+            confirm: opts.lock_confirm as f32,
+            _a: 0.0,
+            _b: 0.0,
+        };
         let render_p = RenderP { w, h, gw: mgw, gh: mgh, sx: 0.0, sy: 0.0, f: 0.0, _a: 0.0 };
         let mask_bytes = (mgw * mgh * 4) as u64;
         CameraWarp {
@@ -304,6 +336,7 @@ impl CameraWarp {
             zero: storage(gpu, "fh_warp_zero", 16, none),
             // zeroed at creation: nothing is screen-locked until a pair with motion says so
             mask: storage(gpu, "fh_warp_mask", mask_bytes, wgpu::BufferUsages::COPY_SRC),
+            confirmed: storage(gpu, "fh_warp_confirmed", mask_bytes, none),
             grown: storage(gpu, "fh_warp_grown", mask_bytes, none),
             p_lock: uniform(gpu, "fh_warp_lock_p", &lock_p),
             p_grow: uniform(gpu, "fh_warp_grow_p", &GridP { gw: mgw, gh: mgh, _a: 0, _b: 0 }),
@@ -383,8 +416,7 @@ impl CameraWarp {
     }
 
     /// A source frame arrived at host time `t` (ms): its shift against the previous source frame is measured, and
-    /// the screen-locked mask updated when that pair moved. `src.0` is a stable id of the texture (bind groups are
-    /// cached per id).
+    /// the screen-locked mask updated. `src.0` is a stable id of the texture (bind groups are cached per id).
     pub fn frame(&mut self, gpu: &Gpu, src: (usize, &wgpu::TextureView), t: f64) {
         self.collect(gpu);
         self.cur ^= 1;
@@ -478,6 +510,7 @@ impl CameraWarp {
                 self.mask.binding(),
                 self.p_lock.binding(),
                 result.binding(),
+                self.confirmed.binding(),
             ];
             bind(gpu, &p_lock, "fh_warp_lock", &r)
         });

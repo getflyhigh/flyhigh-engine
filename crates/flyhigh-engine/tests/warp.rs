@@ -130,6 +130,8 @@ const W: u32 = 640;
 const H: u32 = 360;
 /// The weapon: a screen-locked block that stays put while the world pans.
 const LOCK: (u32, u32, u32, u32) = (440, 230, 600, 360);
+/// A near wall seen while strafing against the turn: its picture moves at a quarter of the turn.
+const NEAR: (u32, u32, u32, u32) = (40, 40, 240, 200);
 
 fn engine() -> Option<flyhigh_engine::api::Engine> {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models");
@@ -251,6 +253,48 @@ fn measure(e: &flyhigh_engine::api::Engine, a: (f64, f64), b: (f64, f64)) -> (Op
     (w.last_shift(), w)
 }
 
+fn frame_near(turn: (f64, f64)) -> Vec<u8> {
+    let mut v = frame(turn);
+    for y in NEAR.1..NEAR.3 {
+        for x in NEAR.0..NEAR.2 {
+            let c = world(x as f64 - 0.25 * turn.0 + 900.0, y as f64 - 0.25 * turn.1 + 700.0);
+            let o = ((y * W + x) * 4) as usize;
+            for ch in 0..3 {
+                v[o + ch] = c[ch].clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    v
+}
+
+/// The warp after the frames at these turns, one per source frame.
+fn turned(e: &flyhigh_engine::api::Engine, turns: &[(f64, f64)], picture: fn((f64, f64)) -> Vec<u8>) -> CameraWarp {
+    let mut w = CameraWarp::new(&e.gpu, W, H, WarpOptions::default());
+    let mut keep = Vec::new();
+    for (i, t) in turns.iter().enumerate() {
+        let (tex, view) = texture(e, &picture(*t));
+        w.frame(&e.gpu, (i, &view), 16.7 * i as f64);
+        keep.push((tex, view));
+    }
+    e.gpu.wait();
+    w.collect(&e.gpu);
+    w
+}
+
+/// The share of the 8 x 8 blocks inside `r` that the mask locks.
+fn locked_in(mask: &[f32], r: (u32, u32, u32, u32)) -> f64 {
+    let gw = W.div_ceil(8);
+    let (mut locked, mut n) = (0.0, 0.0);
+    for (i, v) in mask.iter().enumerate() {
+        let (bx, by) = ((i as u32 % gw) * 8, (i as u32 / gw) * 8);
+        if bx >= r.0 && bx + 8 <= r.2 && by >= r.1 && by + 8 <= r.3 {
+            locked += f64::from(*v);
+            n += 1.0;
+        }
+    }
+    locked / n
+}
+
 #[test]
 #[ignore]
 fn the_shift_of_a_panned_frame_is_measured_past_the_screen_locked_weapon() {
@@ -309,7 +353,9 @@ fn a_flat_picture_has_no_shift() {
 #[ignore]
 fn the_weapon_is_masked_and_the_world_is_not() {
     let Some(e) = engine() else { return };
-    let (_, w) = measure(&e, (0.0, 0.0), (23.4, 0.0));
+    let once = turned(&e, &[(0.0, 0.0), (23.4, 0.0)], frame).read_mask(&e.gpu);
+    assert_eq!(locked_in(&once, LOCK), 0.0, "one moving pair does not lock a block yet");
+    let w = turned(&e, &[(0.0, 0.0), (23.4, 0.0), (46.8, 0.0)], frame);
     let m = w.read_mask(&e.gpu);
     let gw = W.div_ceil(8);
     let (mut lock_in, mut n_in, mut lock_out, mut n_out) = (0.0, 0.0, 0.0, 0.0);
@@ -331,13 +377,57 @@ fn the_weapon_is_masked_and_the_world_is_not() {
 
 #[test]
 #[ignore]
+fn a_near_wall_moving_slower_than_the_turn_is_not_locked() {
+    let Some(e) = engine() else { return };
+    let turns = [(0.0, 0.0), (23.4, 0.0), (46.8, 0.0), (70.2, 0.0)];
+    let m = turned(&e, &turns, frame_near).read_mask(&e.gpu);
+    let (weapon, near) = (locked_in(&m, LOCK), locked_in(&m, NEAR));
+    eprintln!("locked: {:.1} % of the weapon's blocks, {:.1} % of the near wall's", 100.0 * weapon, 100.0 * near);
+    assert!(weapon > 0.9, "the weapon is locked to the screen");
+    assert!(near < 0.05, "a near wall that moves less than the turn is still the world");
+}
+
+/// A panel that stays on the screen through the first turns and then starts to scroll.
+const PANEL: (u32, u32, u32, u32) = (300, 20, 420, 100);
+
+fn frame_panel(turn: (f64, f64)) -> Vec<u8> {
+    let mut v = frame(turn);
+    let scroll = 4.0 * (turn.0 - 46.8).max(0.0);
+    for y in PANEL.1..PANEL.3 {
+        for x in PANEL.0..PANEL.2 {
+            let c = world(x as f64 + scroll + 300.0, y as f64 + 500.0);
+            let o = ((y * W + x) * 4) as usize;
+            for ch in 0..3 {
+                v[o + ch] = c[ch].clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    v
+}
+
+#[test]
+#[ignore]
+fn a_lock_fades_once_the_block_changes_without_a_measured_turn() {
+    let Some(e) = engine() else { return };
+    let flick = [(0.0, 0.0), (23.4, 0.0), (46.8, 0.0)];
+    let locked = turned(&e, &flick, frame_panel).read_mask(&e.gpu);
+    assert!(locked_in(&locked, PANEL) > 0.9, "the panel stood still through the flick");
+    // then turns under the 4 px a lock needs, while the panel scrolls
+    let slow = [(0.0, 0.0), (23.4, 0.0), (46.8, 0.0), (49.0, 0.0), (51.0, 0.0)];
+    let m = turned(&e, &slow, frame_panel).read_mask(&e.gpu);
+    assert!(locked_in(&m, PANEL) < 0.05, "a locked block that changes without a measured turn is unlocked");
+    assert!(locked_in(&m, LOCK) > 0.9, "the weapon stays locked through the slow pairs");
+}
+
+#[test]
+#[ignore]
 fn the_render_turns_the_world_by_the_shift_and_keeps_the_weapon() {
     let Some(e) = engine() else { return };
     let pan = (23.4, 0.0);
-    let (_, mut w) = measure(&e, (0.0, 0.0), pan);
+    let mut w = turned(&e, &[(-23.4, 0.0), (0.0, 0.0), pan], frame);
     // the newest frame turned 30 px further right: near the centre it is the world panned by pan + 30
     let (_tb, vb) = texture(&e, &frame(pan));
-    let out = read(&e, w.render_shift(&e.gpu, (1, &vb), (30.0, 0.0)));
+    let out = read(&e, w.render_shift(&e.gpu, (10, &vb), (30.0, 0.0)));
     let want = frame((pan.0 + 30.0, pan.1));
     let src = frame(pan);
     let region = |x0: u32, y0: u32, x1: u32, y1: u32, a: &[u8], b: &[u8]| {

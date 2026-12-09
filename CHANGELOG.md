@@ -5,6 +5,21 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Camera warp locked pieces of the world to the screen, so a turn looked as if seen through ribbed glass. A block was
+  locked when standing still explained it better than the turn, which a near wall seen while strafing or an edge along
+  the motion also satisfies on single pairs; on a host's 1920x1080 captures of a shooter 12-19 % of the blocks were
+  locked, nearly all of them world, and the mask of the last flick stayed through slow aiming. A block is now locked
+  only when it also barely changed in place (under 4/255 and a quarter of the turned difference), after two such pairs
+  in a row, and a pair without a measured turn on which it changed unlocks it. On the same captures the first rule
+  alone takes the locked share from 18.5 and 12.0 % to 7.0 and 3.5 %, with the HUD, the minimap and the hands still
+  locked.
+
+### Changed
+
+- `WarpOptions` has three more fields for this: `lock_still`, `lock_still_rel` and `lock_confirm` (a Rust API change).
+
 ## [0.10.3] - 2026-12-09
 
 ### Fixed
