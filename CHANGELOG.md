@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-09
+
 ### Fixed
 
 - The fast render ran the still test without the three-pair gate the exact render has had since 0.5.0, so on a
