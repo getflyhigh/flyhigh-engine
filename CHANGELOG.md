@@ -5,6 +5,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Precise motion at an internal size of 856 x 480 (the default rung of 1080p and above, when a host sets it with
+  `precise_motion`) failed to build: a pooled level of 27 x 45 made a tensor of an odd count of f16 elements, and a
+  storage binding must be a whole number of 4-byte words. Tensor buffers are rounded up to one.
+
 ## [0.14.0] - 2026-12-09
 
 ### Added
