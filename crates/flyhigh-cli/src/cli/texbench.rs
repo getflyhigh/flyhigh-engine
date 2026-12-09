@@ -9,7 +9,8 @@ pub struct Args {
     pub w: u32,
     /// frame height
     pub h: u32,
-    /// internal network size as WxH (default: the 480-line rung above 960 px)
+    /// internal network size as WxH (default: the 480-line rung above 960 px; with --precise, the size a session
+    /// with precise motion picks)
     #[arg(long, value_parser = parse_size)]
     pub internal: Option<(u32, u32)>,
     /// fast render: sample the sources straight into the output
@@ -47,6 +48,9 @@ pub fn run(cmd: Args) -> Result<()> {
     o.keep_static = cmd.keep_static;
     o.linear_t = cmd.linear;
     o.precise = cmd.precise;
+    if cmd.precise && cmd.internal.is_none() {
+        (o.iw, o.ih) = flyhigh_engine::options::precise_internal(w, h);
+    }
     if let Some(r) = cmd.repair {
         o.repair = r;
     }
