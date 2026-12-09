@@ -86,7 +86,7 @@ typedef struct FhSessionOptions {
     uint32_t protection_mask;   /* 1 = the host paints pixels never interpolated (fh_session_write_mask), with or without keep_static */
     const char* tune;           /* NULL or the autotune table text for this device and size */
     uint32_t nearest_source;    /* 1 = where the two warps disagree over a region, the nearer source frame alone (exact render only) */
-    uint32_t precise_motion;    /* 1 = above 1280 px, motion on 400 lines refined on 800 (exact render only; more GPU time) */
+    uint32_t precise_motion;    /* 1 = above 1280 px, motion on 400 lines refined on 800 (more GPU time per pair) */
 } FhSessionOptions;
 
 int          fh_session_options_init(FhSessionOptions* out, size_t size, uint32_t width, uint32_t height);

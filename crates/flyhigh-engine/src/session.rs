@@ -118,9 +118,9 @@ pub struct SessionOptions {
     #[option(default = "off", values = "on, off", c = "nearest_source (0, 1)")]
     pub nearest_source: bool,
     /// Frames above 1280 px on the long side: the motion is found on a 400-line picture and refined on an 800-line
-    /// one (`internal` `Auto` picks that size), instead of one pass at 480 lines. More precise motion for more GPU time
-    /// per generated frame. No effect on smaller frames or with `fast_render`. The environment variable
-    /// `FH_PRECISE=1` sets the default to on.
+    /// one (`internal` `Auto` picks that size), instead of one pass at 480 lines. More precise motion for more GPU time:
+    /// with `fast_render` (and `linear_t`) only the pair stage costs more, each generated frame costs the same. No effect
+    /// on smaller frames. The environment variable `FH_PRECISE=1` sets the default to on.
     #[option(default = "off", values = "on, off", c = "precise_motion (0, 1)")]
     pub precise_motion: bool,
     /// Kernel choices from an earlier autotune on this device at this size (the text of a `TuneTable`); without one
@@ -149,9 +149,9 @@ impl SessionOptions {
         }
     }
 
-    /// precise motion is in effect for these options (`precise_motion` on a frame above 1280 px, exact render)
+    /// precise motion is in effect for these options (`precise_motion` on a frame above 1280 px)
     pub fn precise(&self) -> bool {
-        self.precise_motion && !self.fast_render && crate::options::precise_applies(self.width, self.height)
+        self.precise_motion && crate::options::precise_applies(self.width, self.height)
     }
 
     pub fn internal_size(&self) -> (u32, u32) {
@@ -260,7 +260,7 @@ pub struct SessionReport {
     pub protection_mask: bool,
     /// `nearest_source` in effect: asked for, and the exact render
     pub nearest_source: bool,
-    /// `precise_motion` in effect: asked for, a frame above 1280 px and the exact render
+    /// `precise_motion` in effect: asked for and a frame above 1280 px
     pub precise_motion: bool,
     pub inputs: usize,
     pub outputs: usize,

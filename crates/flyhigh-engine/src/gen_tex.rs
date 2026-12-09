@@ -228,15 +228,8 @@ impl GenTex {
         opts: TexOptions,
         tune: Option<&crate::TuneTable>,
     ) -> Result<GenTex> {
-        // fast render has no cascade: precise motion set by the environment default falls back to the plain rung
         let mut opts = opts;
         opts.precise &= crate::options::precise_applies(opts.w, opts.h);
-        if opts.precise && opts.fast_render {
-            opts.precise = false;
-            if (opts.iw, opts.ih) == crate::options::precise_internal(opts.w, opts.h) {
-                (opts.iw, opts.ih) = crate::default_internal(opts.w, opts.h);
-            }
-        }
         anyhow::ensure!((1..=3).contains(&opts.k), "k must be 1..3");
         anyhow::ensure!(opts.repair <= 2, "repair must be 0..2");
         anyhow::ensure!(opts.w >= 64 && opts.h >= 64, "frame size too small (min 64 x 64)");

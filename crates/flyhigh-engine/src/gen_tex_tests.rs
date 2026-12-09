@@ -53,11 +53,13 @@ fn cel(draw: u32, pan: u32, cut: bool) -> Vec<u8> {
 }
 
 fn write(gpu: &Gpu, gen: &GenTex, slot: usize, rgba: &[u8]) {
+    let t = &gen.ins[slot].0;
+    let (w, h) = (t.width(), t.height());
     gpu.queue.write_texture(
-        gen.ins[slot].0.as_image_copy(),
+        t.as_image_copy(),
         rgba,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(W * 4), rows_per_image: Some(H) },
-        wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
     );
 }
 
@@ -66,9 +68,10 @@ fn fingerprint(gpu: &Gpu, t: &wgpu::Texture) -> u64 {
 }
 
 fn pixels(gpu: &Gpu, t: &wgpu::Texture) -> Vec<u8> {
+    let (w, h) = (t.width(), t.height());
     let stage = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: u64::from(W * H * 4),
+        size: u64::from(w * h * 4),
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -77,12 +80,49 @@ fn pixels(gpu: &Gpu, t: &wgpu::Texture) -> Vec<u8> {
         t.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
             buffer: &stage,
-            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(W * 4), rows_per_image: Some(H) },
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
         },
-        wgpu::Extent3d { width: W, height: H, depth_or_array_layers: 1 },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
     );
     gpu.queue.submit(Some(enc.finish()));
     Readback::new(stage, Box::new(|d: &[u8]| d.to_vec()), None).block(gpu).unwrap()
+}
+
+/// A textured picture panned `pan` px to the left: fine detail over a slow gradient.
+fn pan_picture(w: u32, h: u32, pan: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let u = (x + pan) as f32;
+            let fine = ((u * 0.9).sin() * (y as f32 * 0.7).cos() * 40.0) as i32;
+            let base = 128.0 + 60.0 * (u * 0.05).sin() + 30.0 * (y as f32 * 0.04).cos();
+            let g = (base as i32 + fine).clamp(0, 255) as u8;
+            v.extend_from_slice(&[g, g.saturating_add(20), 255 - g, 255]);
+        }
+    }
+    v
+}
+
+/// The worst PSNR between the in-betweens of two generators fed the same pan, and the last pair of frames.
+fn worst_agreement(gpu: &Gpu, a: &mut GenTex, b: &mut GenTex, w: u32, h: u32) -> (f64, Vec<u8>, Vec<u8>) {
+    let mut worst = f64::INFINITY;
+    let mut last = (Vec::new(), Vec::new());
+    for i in 0..8u32 {
+        let (slot, rgba) = ((i % 3) as usize, pan_picture(w, h, i * 7));
+        write(gpu, a, slot, &rgba);
+        write(gpu, b, slot, &rgba);
+        a.push_slot(gpu, slot).unwrap();
+        b.push_slot(gpu, slot).unwrap();
+        if i < 2 {
+            continue;
+        }
+        assert!(a.generate(gpu, 0.5, 0).unwrap() && b.generate(gpu, 0.5, 0).unwrap());
+        let (pa, pb) = (pixels(gpu, &a.outs[0].0), pixels(gpu, &b.outs[0].0));
+        let mse = pa.iter().zip(&pb).map(|(p, q)| f64::from(p.abs_diff(*q)).powi(2)).sum::<f64>() / pa.len() as f64;
+        worst = worst.min(10.0 * (255.0f64.powi(2) / mse.max(1e-9)).log10());
+        last = (pa, pb);
+    }
+    (worst, last.0, last.1)
 }
 
 #[test]
@@ -426,19 +466,6 @@ fn fast_and_exact_paths_count_the_same_ages() {
 fn fast_render_matches_the_exact_render_on_a_pan() {
     let e = engine();
     let gpu = &e.gpu;
-    let picture = |pan: u32| -> Vec<u8> {
-        let mut v = Vec::with_capacity((W * H * 4) as usize);
-        for y in 0..H {
-            for x in 0..W {
-                let u = (x + pan) as f32;
-                let fine = ((u * 0.9).sin() * (y as f32 * 0.7).cos() * 40.0) as i32;
-                let base = 128.0 + 60.0 * (u * 0.05).sin() + 30.0 * (y as f32 * 0.04).cos();
-                let g = (base as i32 + fine).clamp(0, 255) as u8;
-                v.extend_from_slice(&[g, g.saturating_add(20), 255 - g, 255]);
-            }
-        }
-        v
-    };
     let build = |fast: bool| {
         let mut o = TexOptions::new(W, H);
         o.fast_render = fast;
@@ -453,20 +480,34 @@ fn fast_render_matches_the_exact_render_on_a_pan() {
         g
     };
     let (mut fast, mut exact) = (build(true), build(false));
-    let mut worst = f64::INFINITY;
-    for i in 0..8u32 {
-        let (slot, rgba) = ((i % 3) as usize, picture(i * 7));
-        write(gpu, &fast, slot, &rgba);
-        write(gpu, &exact, slot, &rgba);
-        fast.push_slot(gpu, slot).unwrap();
-        exact.push_slot(gpu, slot).unwrap();
-        if i < 2 {
-            continue;
-        }
-        assert!(fast.generate(gpu, 0.5, 0).unwrap() && exact.generate(gpu, 0.5, 0).unwrap());
-        let (a, b) = (pixels(gpu, &fast.outs[0].0), pixels(gpu, &exact.outs[0].0));
-        let mse = a.iter().zip(&b).map(|(p, q)| f64::from(p.abs_diff(*q)).powi(2)).sum::<f64>() / a.len() as f64;
-        worst = worst.min(10.0 * (255.0f64.powi(2) / mse.max(1e-9)).log10());
-    }
+    let (worst, _, _) = worst_agreement(gpu, &mut fast, &mut exact, W, H);
     assert!(worst > 45.0, "the fast render departs from the exact render on a pan: {worst:.1} dB");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn fast_render_with_precise_motion_matches_the_exact_render() {
+    // above 1280 px for the cascade, the internal size below the frame for the fast render
+    let (w, h) = (1408, 320);
+    let e = engine();
+    let gpu = &e.gpu;
+    let build = |fast: bool, precise: bool| {
+        let mut o = TexOptions::new(w, h);
+        o.fast_render = fast;
+        o.linear_t = fast;
+        o.precise = precise;
+        (o.iw, o.ih) = (704, 160);
+        let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+        for _ in 0..3 {
+            g.add_input(gpu);
+        }
+        g.add_output(gpu);
+        g
+    };
+    let (mut fast, mut exact) = (build(true, true), build(false, true));
+    let (worst, precise_frame, _) = worst_agreement(gpu, &mut fast, &mut exact, w, h);
+    assert!(worst > 45.0, "the fast render departs from the exact render with precise motion: {worst:.1} dB");
+    let (mut plain, mut plain_exact) = (build(true, false), build(false, false));
+    let (_, plain_frame, _) = worst_agreement(gpu, &mut plain, &mut plain_exact, w, h);
+    assert_ne!(precise_frame, plain_frame, "precise motion is in effect on the fast render");
 }

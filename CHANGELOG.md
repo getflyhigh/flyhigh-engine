@@ -5,6 +5,15 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- `precise_motion` works with `fast_render`, which turned it off for no reason of its own. The fast render gives the
+  same frames as the exact render with precise motion (within 0.01 dB), and with `linear_t` only the pair stage costs
+  more: 1080p on an RTX 4090, pair 0.71 -> 1.49 ms, generated frame 0.056 ms either way. At x2, against the default
+  fast render: UVG 33.42 -> 33.84 dB, LPIPS 0.165 -> 0.159; CS2 at 60 fps 31.59 -> 32.06 dB, LPIPS 0.127 -> 0.116;
+  the same UVG clips through AV1 at 6 Mbit/s 32.52 -> 32.79 dB. Hosts on the fast render that turn `precise_motion` on
+  get it without another change.
+
 ### Fixed
 
 - The documentation of the request deadline (`deadline_ms`, `fh_pacer_request_deadline`) said it is always later

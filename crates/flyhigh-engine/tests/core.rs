@@ -18,8 +18,8 @@ fn session_options_validate() {
     assert!(precise.precise());
     assert_eq!(precise.internal_size(), (1408, 800), "precise motion refines on the 800-line rung");
     let precise_fast = SessionOptions { fast_render: true, ..precise.clone() };
-    assert!(!precise_fast.precise());
-    assert_eq!(precise_fast.internal_size(), (856, 480));
+    assert!(precise_fast.precise(), "the fast render takes precise motion as well");
+    assert_eq!(precise_fast.internal_size(), (1408, 800));
     assert!(!SessionOptions { precise_motion: true, ..SessionOptions::new(960, 540) }.precise());
     let small = SessionOptions::new(32, 32);
     assert_eq!(small.validate().unwrap_err().field, "width");
