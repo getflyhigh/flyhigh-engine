@@ -5,6 +5,14 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- The fast render ran the still test without the three-pair gate the exact render has had since 0.5.0, so on a
+  textured pan it pulled pixels toward the average of the two frames. At x2 on 1080p UVG clips it lost 1.67 dB against
+  the exact render on Jockey and 0.19 dB over all 14 clips (33.23 against 33.42 dB); anime lost 0.62 dB. The fast render
+  now has no still test and gives the exact render's frames on every set measured (RTX 4090, Vulkan, 2026-12-09). Hosts
+  that turn `fast_render` on get the fix without a change.
+
 ### Changed
 
 - A new look for the README and the docs: the FlyHigh mark, a before-and-after clip rendered by the engine itself,

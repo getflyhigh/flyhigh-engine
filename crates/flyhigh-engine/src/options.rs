@@ -289,8 +289,8 @@ pub fn decisive_default() -> bool {
 pub fn near_default() -> bool {
     std::env::var("FH_NEAR").is_ok_and(|v| v.trim() == "1")
 }
-/// The still test for hosts (Session, Stream realtime); FH_STILL=0 turns it off for comparisons. The model's reference
-/// render (`NetOpts::new`, the parity fixtures) has none.
+/// The still test for hosts on the exact render (Session, Stream realtime); FH_STILL=0 turns it off for comparisons. The
+/// fast render and the model's reference render (`NetOpts::new`, the parity fixtures) have none.
 pub fn still_default() -> bool {
     std::env::var("FH_STILL").map_or(true, |v| v.trim() != "0")
 }

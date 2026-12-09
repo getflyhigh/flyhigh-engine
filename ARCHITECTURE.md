@@ -550,7 +550,8 @@ its 8 x 8 px flow grid:
 Both are measured with the local contrast an in-between keeps against the real frame, not PSNR or LPIPS, which reward
 the blend that reads as fog. Video mode keeps the plain render, except for the nearest-source regions, an option in
 either mode (`nearest_source`, off by default): on anime they turn redrawn effects (lightning, smears) and cuts the
-classifier took as motion into clean steps instead of a crossfade. `FH_STILL=0` turns the still test off for comparisons.
+classifier took as motion into clean steps instead of a crossfade. The fast render has no still test; `FH_STILL=0` turns
+it off on the exact render for comparisons.
 
 ## Cadence (video mode)
 

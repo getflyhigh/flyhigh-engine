@@ -257,7 +257,8 @@ impl GenTex {
             protection_mask: opts.protection_mask,
             // TODO: realtime only; video keeps the soft blend until it is validated there
             decisive: crate::options::decisive_default() && opts.mode == TexMode::Realtime,
-            still: crate::options::still_default() && opts.mode == TexMode::Realtime,
+            // render_tex has no three-pair gate, and the ungated still test smears textured pans
+            still: crate::options::still_default() && opts.mode == TexMode::Realtime && !opts.fast_render,
             near: opts.near,
             cascade: crate::options::cascade_for(opts.precise).0,
             cascade_iters: crate::options::cascade_for(opts.precise).1,

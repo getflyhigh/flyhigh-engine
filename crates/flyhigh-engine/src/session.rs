@@ -208,7 +208,7 @@ impl SessionOptions {
             fast_render: self.fast_render,
             protection_mask: self.protection_mask,
             decisive: crate::options::decisive_default(),
-            still: crate::options::still_default(),
+            still: crate::options::still_default() && !self.fast_render,
             near: self.nearest_source,
             cascade: crate::options::cascade_for(self.precise()).0,
             cascade_iters: crate::options::cascade_for(self.precise()).1,
