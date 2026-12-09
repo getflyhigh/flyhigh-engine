@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-09
+
 ### Added
 
 - The C ABI has a version: `FH_ABI_MAJOR` / `FH_ABI_MINOR` in `flyhigh.h` and `fh_abi_version()` in the library, so a
