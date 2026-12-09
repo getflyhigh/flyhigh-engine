@@ -28,11 +28,14 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   ignored in video mode). On moving pictures the exact render's frames are bit for bit those of before (a 12-frame
   pan, 30 in-betweens); the fast render gives the exact render's frames within 62 dB. 1080p video, no cadence,
   internal 624 x 352, autotune on (a host's settings): 242.7 -> 103.3 MB of engine buffers with the fast render
-  (tensors 186.6 -> 81.3, weights and constants 5.2, frame state 16.8), 138.8 MB without it.
+  (tensors 186.6 -> 81.3, weights and constants 5.2, frame state 16.8), 138.8 MB without it. With cadence the
+  three sessions share static protection's counters and the mask too (see Fixed): 56.1 -> 31.0 MB of weights,
+  constants and frame state, tensors unchanged at 138.7 MB, the same frames on a pan.
 - The autotuner times its candidates outside the plan's arena and workspace. A trial's buffer was handed on to a
   plan tensor and stayed live at its larger size, and a cold build allocated otherwise than a tuned one, so video
   sessions failed to share their workspace on the first attempt and were built again. 1080p, internal 624 x 352:
-  peak tensors at the build 101.9 -> 49.4 MB in realtime, 267.3 -> 81.3 MB in video; frames are unchanged.
+  peak tensors at the build 101.9 -> 49.4 MB in realtime, 267.3 -> 81.3 MB in video (265.6 -> 138.7 with cadence);
+  frames are unchanged.
 - At small internal sizes the autotuner splits convolutions over up to 8 workgroup layers (split-K) for occupancy,
   2 to 4 times faster than one layer there; their f32 partial sums are most of the difference between tensors with
   autotune and without (realtime fast, internal 624 x 352: 32.9 against 13.0 MB). ARCHITECTURE.md says so.
