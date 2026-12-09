@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-09
+
 ### Added
 
 - Outputs the host owns: a D3D11 texture shared through an NT handle becomes an output slot
