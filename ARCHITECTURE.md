@@ -365,14 +365,18 @@ CLI and the kernel builders only; library hosts set options through the API.
 `engine.report().memory` reports requested GPU bytes across all live sessions and streams sharing the engine.
 It gives live totals and lifetime high-water marks, both overall and for each category:
 
-- `tensors`: network and render buffers, including arena buffers counted once even when reused.
+- `tensors`: network and render buffers, including arena buffers counted once even when reused. With autotune
+  they include the split-K partial sums (f32) the tuner picks at small internal sizes, where one workgroup layer
+  leaves the GPU idle: at 1080p, internal 624 x 352, 32.9 MB against 13.0 with the fixed kernels, which run those
+  convolutions 2 to 4 times slower.
 - `initialized_buffers`: model weights and engine constants. The small ones share one 4 MB + 64 KB slab per
   engine, just above wgpu's smallest allocator block so that it gets a block of its own (half full with one model).
 - `frame_state`: what the plans keep from pair to pair at the frame's size: static protection's counters (two f16
   planes on the fast render, three on the exact one), its age plane and tiles, the protection mask. Per pair
   session: 12.6 MB at 1080p on the fast render.
-- `cadence_scratch`: the separate re-timing composite buffers. The three video pair plans and their retained maps
-  are counted in the plan categories, so compare realtime, video, and video with cadence at the same settings.
+- `cadence_scratch`: the separate re-timing composite buffers. The video pair plans (three with cadence, two
+  without) and their retained maps are counted in the plan categories, so compare realtime, video, and video with
+  cadence at the same settings.
 - `frame_textures`: input and output slots allocated by the engine.
 - `auxiliary_buffers`, `auxiliary_textures`: plan uniforms, classifier, camera warp, and tracked readbacks.
 

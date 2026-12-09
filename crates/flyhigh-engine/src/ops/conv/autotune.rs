@@ -115,6 +115,10 @@ impl<'a> BuildCtx<'a> {
                 let mut best = (f64::INFINITY, if g.coop { CAND_TC } else { CAND_TILED });
                 let mut line = String::new();
                 let (hout, wout) = ((x.h + 2 - 3) / stride + 1, (x.w + 2 - 3) / stride + 1);
+                // the trials allocate outside the plan's arena and workspace: a trial's buffer handed on to a plan
+                // tensor stays live at its larger size, and a cold build would no longer allocate as a tuned one does
+                let arena = g.arena.borrow_mut().take();
+                let workspace = g.workspace.borrow_mut().take();
                 for cand in cand_list(g.coop, cout, hout, wout, direct_ok) {
                     let (_, steps) = self.conv_cand(op, cand, res);
                     #[cfg(not(target_arch = "wasm32"))]
@@ -129,6 +133,8 @@ impl<'a> BuildCtx<'a> {
                         best = (ms, cand);
                     }
                 }
+                *g.arena.borrow_mut() = arena;
+                *g.workspace.borrow_mut() = workspace;
                 if std::env::var_os("FH_TUNE_VERBOSE").is_some() {
                     println!(
                         "  tune {:>3}->{:<3} @{}x{} s{}:{} -> {}",
