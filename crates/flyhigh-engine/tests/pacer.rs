@@ -1324,3 +1324,50 @@ fn an_in_between_late_from_the_gpu_is_waited_for_while_the_next_frame_is_not_due
     assert!(waits >= 170, "every in-between comes after its slot");
     assert!(mids >= 170 && fallbacks == 0, "and is shown a tick late rather than dropped");
 }
+
+#[test]
+fn the_tick_lock_does_not_let_an_even_stream_fall_behind() {
+    // a game held to its frame limit, shown on 240 Hz at x2: the entries come a little faster than every second tick
+    for fps in [62.0, 64.0] {
+        let opts = PacerOptions {
+            mode: RateMode::Factor(2),
+            low_latency: true,
+            mid_cost_seed_ms: 0.3,
+            pair_cost_seed_ms: 0.5,
+            ..PacerOptions::default()
+        };
+        let mut p = Pacer::new(&opts).unwrap();
+        let (tick, interval) = (1000.0 / 240.0, 1000.0 / fps);
+        let (mut next, mut outputs) = (0u32, 0u32);
+        let (mut arrivals, mut waits) = (std::collections::HashMap::new(), Vec::new());
+        for i in 0..(8000.0 / tick) as i64 {
+            let now = i as f64 * tick;
+            while 3.0 + next as f64 * interval <= now {
+                let at = 3.0 + next as f64 * interval;
+                let pts_ms = next as f64 * interval;
+                let f = SourceFrame { id: next % 64, pts_ms, kind: IntervalKind::Motion, motion: Some(8.0), skipped: 0 };
+                arrivals.insert(next % 64, at);
+                for r in p.source_frame(at, f) {
+                    outputs += 1;
+                    p.generated(at, r.id, Frame::Output(outputs));
+                }
+                next += 1;
+            }
+            let t = p.display_tick(now);
+            for r in t.generate {
+                outputs += 1;
+                p.generated(now, r.id, Frame::Output(outputs));
+            }
+            if let (Some(shown), true) = (t.present, now > 3000.0) {
+                if let (Frame::Source(id), false) = (shown.frame, shown.mid) {
+                    waits.push(now - arrivals[&id]);
+                }
+            }
+        }
+        let mean = waits.iter().sum::<f64>() / waits.len() as f64;
+        let worst = waits.iter().cloned().fold(0.0, f64::max);
+        eprintln!("{fps} fps x2 on 240 Hz: a source frame waits {mean:.1} ms for the screen (worst {worst:.1})");
+        assert!(waits.len() > 250, "{fps} fps: {} source frames shown", waits.len());
+        assert!(mean < 15.0, "{fps} fps: a source frame waits {mean:.1} ms for the screen");
+    }
+}

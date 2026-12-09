@@ -813,7 +813,9 @@ impl Pacer {
     }
 
     /// A frame due n whole ticks after the last waits n ticks after it was shown, so jitter at a tick boundary cannot
-    /// hold a picture a tick too long; later than the jitter's reach, it goes out at once.
+    /// hold a picture a tick too long. Not for entries due faster than that, and not for a frame over half a tick
+    /// late, more than the quarter-tick jitter the lock allows on either side: held to n ticks, each would fall
+    /// further behind.
     fn tick_lock(&self, now: f64, due: Option<usize>) -> Option<usize> {
         // counted from a frame shown late, the lock would hold the next one late too
         if due != Some(0) || !self.display.ready() || self.last_present_waited {
@@ -823,12 +825,12 @@ impl Pacer {
         let tick = self.display.floor_ms();
         let spacing = head.due - self.queue.last_presented_due();
         let n = (spacing / tick).round();
-        if !(spacing.is_finite() && (2.0..=8.0).contains(&n) && (spacing - n * tick).abs() <= 0.25 * tick) {
+        let off = spacing - n * tick;
+        if !(spacing.is_finite() && (2.0..=8.0).contains(&n) && (-0.1 * tick..=0.25 * tick).contains(&off)) {
             return due;
         }
         let elapsed = ((now - self.last_present_wall) / tick).round();
-        let reach = tick + tick.clamp(4.0, 8.0);
-        due.filter(|_| elapsed >= n || now - head.due > reach)
+        due.filter(|_| elapsed >= n || now - head.due > 0.5 * tick)
     }
 
     /// A generated frame due now but still on its way is worth a tick of waiting while the entry after it is not due by

@@ -16,6 +16,13 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- The tick lock let an even stream fall behind. It holds a frame due n whole ticks after the last one until n ticks
+  have passed, for jitter at a tick boundary; entries due a little faster than that (64 fps at x2 on 240 Hz: 7.81 ms
+  against 8.33) were each held up to half a millisecond more, until the lag passed one tick plus 4 to 8 ms and one
+  went out early. Now the lock leaves alone entries due more than a tenth of a tick faster than n ticks, and lets
+  out any frame over half a tick late. A host's recording of an evened-out 64 fps game at x2: source frames reach the
+  screen 12.4 ms after they arrive instead of 20.6, in-betweens 6.4 ms after their later frame instead of 12.8;
+  62 fps at x2 on 240 Hz in a synthetic run 13.0 ms instead of 19.3.
 - The documentation of the request deadline (`deadline_ms`, `fh_pacer_request_deadline`) said it is always later
   than the request's `due_ms`. That holds for in-betweens; a re-time (video with lookahead) is worth it only until the
   source frame it replaces is shown, which can be earlier, and the deadline says so. The engine is unchanged.

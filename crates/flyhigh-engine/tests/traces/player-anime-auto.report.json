@@ -21,7 +21,7 @@
   "stall_load": 10.945312324501055,
   "settle_active": false,
   "delay_ms": 60.0,
-  "late_avg_ms": 5.721499783105705,
+  "late_avg_ms": 4.323029420306437,
   "late_tail_ms": 4.873840985222924,
   "motion_avg": 38.796075440976345,
   "pair_cost_ms": 1.368064,
