@@ -1,19 +1,21 @@
 //! The Core over C: `fh_engine_*` (the device), `fh_model_*`, `fh_session_*` (two frames in, one frame out, CPU RGBA8
 //! frames; GPU textures through the import calls). Threads and errors: the crate documentation.
-use crate::{guard, set_err, write_json};
+use crate::{guard, options_init, options_read, options_size_wh, set_err, write_json};
 use flyhigh_engine::{
     Engine, EngineOptions, Internal, Model, RenderSampling, Session, SessionOptions, StaticProtection,
 };
 use std::ffi::{c_char, CStr};
 
-/// Options for `fh_engine_create`; start from `fh_engine_options_default()`. `backend` 0 = automatic, 1 Vulkan,
+/// Options for `fh_engine_create`; start from `fh_engine_options_init(&o, sizeof o)`. `backend` 0 = automatic, 1 Vulkan,
 /// 2 DX12, 3 Metal, 4 OpenGL; `tensor_cores` 1 = cooperative-matrix kernels on NVIDIA over Vulkan; `autotune` 1 = time
 /// the conv kernels per shape when a session is built; `adapter` NULL = the high-performance GPU, else a selector as
 /// `EngineOptions::adapter` ("#1", "10de:2803", "4060", "low-power"); `precision` 0 automatic, 1 f16, 2 f32;
 /// `tune_cache` NULL or a directory where the autotune results persist; `compact_memory` 1 = small allocator blocks;
 /// `dxc_path` NULL or where `dxcompiler.dll` lives (Windows DX12; NULL = beside the library, then the DLL search path).
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct FhEngineOptions {
+    pub size: u32,
     pub backend: u32,
     pub tensor_cores: u32,
     pub autotune: u32,
@@ -57,14 +59,16 @@ impl FhEngineOptions {
     }
 }
 
-/// Options for `fh_session_create`; start from `fh_session_options_default(w, h)`. `internal_w/h` 0, 0 = automatic
-/// (the 480-line rung above 960 px, else the frame), the frame size = the frame; `k` 1..3; `repair` 0..2; `render`
-/// 0 = the model's sampler, 1 bilinear, 2 bicubic; `keep_static` 1 = static protection with `static_frames`
+/// Options for `fh_session_create`; start from `fh_session_options_init(&o, sizeof o, w, h)`. `internal_w/h` 0, 0 =
+/// automatic (the 480-line rung above 960 px, else the frame), the frame size = the frame; `k` 1..3; `repair` 0..2;
+/// `render` 0 = the model's sampler, 1 bilinear, 2 bicubic; `keep_static` 1 = static protection with `static_frames`
 /// (default 8) and `static_tolerance` (default 4); `fast_render` 1 = render from the source textures; `linear_t` 1 =
 /// with fast_render, the t-dependent network once per pair; `keep_maps` 1 = keep the repair maps (the Stream's
 /// cadence); `tune` NULL or the autotune table text.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct FhSessionOptions {
+    pub size: u32,
     pub width: u32,
     pub height: u32,
     pub internal_w: u32,
@@ -91,6 +95,7 @@ impl FhSessionOptions {
         };
         let sp = o.static_protection.unwrap_or_default();
         FhSessionOptions {
+            size: std::mem::size_of::<FhSessionOptions>() as u32,
             width: o.width,
             height: o.height,
             internal_w: iw,
@@ -150,9 +155,38 @@ impl FhSessionOptions {
     }
 }
 
+/// The defaults into the first `size` bytes of `out`; 0, or -1 when `size` is not one this library knows.
+/// # Safety
+/// `out` is null or points to `size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fh_engine_options_init(out: *mut FhEngineOptions, size: usize) -> i32 {
+    guard(-1, || unsafe { options_init(out, size, fh_engine_options_default()) })
+}
+
+/// As `fh_session_options_init`, for frames of `width` x `height`.
+/// # Safety
+/// `out` is null or points to `size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fh_session_options_init(
+    out: *mut FhSessionOptions,
+    size: usize,
+    width: u32,
+    height: u32,
+) -> i32 {
+    guard(-1, || unsafe { options_init(out, size, fh_session_options_default(width, height)) })
+}
+
+/// The host's session options up to its `size`, the rest the defaults for its frame size.
+/// # Safety
+/// `o` points to an options struct of at least the size in its first field.
+pub(crate) unsafe fn session_options_read(o: *const FhSessionOptions) -> Result<FhSessionOptions, String> {
+    unsafe { options_size_wh(o as *const u32).and_then(|(w, h)| options_read(o, fh_session_options_default(w, h))) }
+}
+
 #[no_mangle]
 pub extern "C" fn fh_engine_options_default() -> FhEngineOptions {
     FhEngineOptions {
+        size: std::mem::size_of::<FhEngineOptions>() as u32,
         backend: 0,
         tensor_cores: 1,
         autotune: 1,
@@ -175,7 +209,11 @@ pub extern "C" fn fh_session_options_default(width: u32, height: u32) -> FhSessi
 #[no_mangle]
 pub unsafe extern "C" fn fh_engine_create(o: *const FhEngineOptions) -> *mut Engine {
     guard(std::ptr::null_mut(), || {
-        let opts = if o.is_null() { Ok(EngineOptions::default()) } else { unsafe { (*o).to_rust() } };
+        let opts = if o.is_null() {
+            Ok(EngineOptions::default())
+        } else {
+            unsafe { options_read(o, fh_engine_options_default()).and_then(|o| o.to_rust()) }
+        };
         let opts = match opts {
             Ok(o) => o,
             Err(e) => {
@@ -349,7 +387,7 @@ pub unsafe extern "C" fn fh_session_create(
             set_err("null argument");
             return std::ptr::null_mut();
         }
-        let opts = match unsafe { (*o).to_rust() } {
+        let opts = match unsafe { session_options_read(o).and_then(|o| o.to_rust()) } {
             Ok(o) => o,
             Err(err) => {
                 set_err(err);

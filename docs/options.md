@@ -5,8 +5,8 @@ edit the doc comments there, not this file; CI fails when it is stale.
 
 Every option has a default: a host that passes nothing gets the configuration below. Change an option only for the
 reason in its row. The same options exist in every API: Rust takes the structs named in each section, C the
-`Fh*Options` structs (start from `fh_*_options_default()`; the field in the last column), JavaScript the options objects
-of the classes ([api-js.md](api-js.md)).
+`Fh*Options` structs (start from `fh_*_options_init(&o, sizeof o, ...)`; the field in the last column), JavaScript
+the options objects of the classes ([api-js.md](api-js.md)).
 
 ## Engine options
 

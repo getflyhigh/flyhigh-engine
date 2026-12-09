@@ -7,18 +7,43 @@ out), `FhStream` (frames with timestamps in, intervals out), `FhPacer` (what to 
 generate) and `FhGenerator` (the CPU convenience: source frames in, the frames to display out, in order). Frames cross
 the ABI as RGBA8 bytes (`width * height * 4`); GPU frames come in through the interop calls (`fh_session_import_d3d11`, `fh_stream_import_d3d11`; [Vulkan interop](#vulkan-interop) from the host's own Vulkan device). An engine, the models
 given to it and every session, stream and generator made from them share state: use that group from one thread at a
-time (a pacer shares nothing). A failed call returns `NULL` or `-1` and `fh_last_error()` has the message. Options always start from the
-`fh_*_options_default()` struct. All options and defaults: [options.md](options.md).
+time (a pacer shares nothing). A failed call returns `NULL` or `-1` and `fh_last_error()` has the message. All
+options and defaults: [options.md](options.md).
+
+## Versions and option structs
+
+`FH_ABI_MAJOR` / `FH_ABI_MINOR` in the header are the C ABI it describes; `fh_abi_version(&major, &minor)` is the one
+of the library that was loaded. A host built for (M, m) runs on a library (M, m') with m' >= m: the minor grows when
+functions or option fields are added, the major when a struct's layout or a function's meaning changes. Check it once
+at start, before the first options struct crosses the ABI.
+
+Every `Fh*Options` struct begins with `uint32_t size`. Fill a struct with `fh_*_options_init(&o, sizeof o, ...)`,
+change the fields you need and pass it: the library reads `size` bytes and keeps its own defaults for the fields a
+host built against an older header does not have. A `size` bigger than the library's struct (a host newer than the
+library) is refused with the sizes in `fh_last_error()`. The `fh_*_options_default()` functions that return a struct
+by value still work for this release and go in the next.
+
+```c
+uint32_t major, minor;
+fh_abi_version(&major, &minor);
+if (major != FH_ABI_MAJOR || minor < FH_ABI_MINOR) /* the library is too old or of another ABI */;
+
+FhSessionOptions so;
+fh_session_options_init(&so, sizeof so, 1920, 1080);   // 0, or -1 for a size the library does not know
+so.fast_render = 1;
+```
 
 ## Core
 
 ```c
 #include "flyhigh.h"
 
-FhEngineOptions eo = fh_engine_options_default();
+FhEngineOptions eo;
+fh_engine_options_init(&eo, sizeof eo);
 FhEngine* engine = fh_engine_create(&eo);                       // the device, once; NULL = defaults
 FhModel* model = fh_model_load("models");                       // graph.json, flyhighfg.json, flyhighfg.bin
-FhSessionOptions so = fh_session_options_default(1920, 1080);   // internal auto, k 1, repair 1, the model's sampler
+FhSessionOptions so;
+fh_session_options_init(&so, sizeof so, 1920, 1080);            // internal auto, k 1, repair 1, the model's sampler
 FhSession* s = fh_session_create(engine, model, &so);           // the plans for one size
 
 int a = fh_session_add_input(s), b = fh_session_add_input(s), out = fh_session_add_output(s);
@@ -54,7 +79,8 @@ fh_session_read_rgba(s, out, rgba, 1920 * 1080 * 4);           // waits for the 
 ## Stream
 
 ```c
-FhStreamOptions sto = fh_stream_options_default();              // realtime, scene cuts at 0.06, 4 + 4 slots
+FhStreamOptions sto;
+fh_stream_options_init(&sto, sizeof sto);                       // realtime, scene cuts at 0.06, 4 + 4 slots
 FhStream* st = fh_stream_create(engine, model, &so, &sto);
 // per source frame, with its timestamp (media or capture time, milliseconds):
 int slot = fh_stream_next_input(st, still_shown, n_still_shown);
@@ -124,7 +150,8 @@ The engine's scheduler for a host with its own display loop ([ARCHITECTURE.md](.
 every call takes `now` in the host's monotonic milliseconds.
 
 ```c
-FhPacerOptions o = fh_pacer_options_default();          // mode 0 auto; 1 factor, 2 display rate, 3 target_fps
+FhPacerOptions o;
+fh_pacer_options_init(&o, sizeof o);                     // mode 0 auto; 1 factor, 2 display rate, 3 target_fps
 o.min_present_interval_ms = 0;                           // the host's present spacing limit, if it has one
 FhPacer* pacer = fh_pacer_create(&o);
 
@@ -159,7 +186,8 @@ history on a seek, `fh_pacer_report_json` writes the report (what was decided, m
 ## Generator: the CPU convenience
 
 ```c
-FhOptions go = fh_options_default(1920, 1080);
+FhOptions go;
+fh_options_init(&go, sizeof go, 1920, 1080);
 FhGenerator* g = fh_generator_create(engine, model, &go);
 for (each source frame) {
     int n = fh_generator_push(g, rgba, 1920 * 1080 * 4, 2);    // factor 2 = one in-between per source frame

@@ -5,6 +5,25 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Added
+
+- The C ABI has a version: `FH_ABI_MAJOR` / `FH_ABI_MINOR` in `flyhigh.h` and `fh_abi_version()` in the library, so a
+  host can tell at start that the library it loaded is the one it was built for. This release is C ABI 1.0.
+- `fh_*_options_init(&o, sizeof o, ...)` fill an options struct of the size the host was built with.
+
+### Changed
+
+- Every `Fh*Options` struct begins with `uint32_t size`. The library reads that many bytes and keeps its defaults for
+  the rest, so option fields added in later releases no longer break a host built against an older header; a struct
+  bigger than the library's is refused. Hosts rebuild once against the new header and fill structs with
+  `fh_*_options_init`. The C++ and Python bindings do this and check the ABI version when they load.
+- `WarpOptions` has three more fields for the camera warp fix below: `lock_still`, `lock_still_rel` and `lock_confirm`
+  (a Rust API change).
+
+### Deprecated
+
+- `fh_*_options_default()`, which return a struct by value: use `fh_*_options_init`. They go in the next release.
+
 ### Fixed
 
 - Camera warp locked pieces of the world to the screen, so a turn looked as if seen through ribbed glass. A block was
@@ -15,10 +34,6 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   in a row, and a pair without a measured turn on which it changed unlocks it. On the same captures the first rule
   alone takes the locked share from 18.5 and 12.0 % to 7.0 and 3.5 %, with the HUD, the minimap and the hands still
   locked.
-
-### Changed
-
-- `WarpOptions` has three more fields for this: `lock_still`, `lock_still_rel` and `lock_confirm` (a Rust API change).
 
 ## [0.10.3] - 2026-12-09
 

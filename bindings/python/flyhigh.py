@@ -34,24 +34,29 @@ class FlyHighError(RuntimeError):
     """A failed engine call, with the message of fh_last_error()."""
 
 
+# The C ABI this module is written for (FH_ABI_MAJOR / FH_ABI_MINOR in flyhigh.h).
+ABI_MAJOR, ABI_MINOR = 1, 0
+
 # The C structs, field for field as in flyhigh.h.
 
 class EngineOptions(Structure):
-    _fields_ = [("backend", c_uint32), ("tensor_cores", c_uint32), ("autotune", c_uint32), ("adapter", c_char_p),
-                ("precision", c_uint32), ("tune_cache", c_char_p), ("compact_memory", c_uint32),
+    _fields_ = [("size", c_uint32), ("backend", c_uint32), ("tensor_cores", c_uint32), ("autotune", c_uint32),
+                ("adapter", c_char_p), ("precision", c_uint32), ("tune_cache", c_char_p), ("compact_memory", c_uint32),
                 ("dxc_path", c_char_p)]
 
 
 class SessionOptions(Structure):
-    _fields_ = [("width", c_uint32), ("height", c_uint32), ("internal_w", c_uint32), ("internal_h", c_uint32),
-                ("k", c_uint32), ("repair", c_uint32), ("render", c_uint32), ("keep_static", c_uint32),
-                ("static_frames", c_uint32), ("static_tolerance", c_uint32), ("fast_render", c_uint32),
-                ("linear_t", c_uint32), ("keep_maps", c_uint32), ("protection_mask", c_uint32), ("tune", c_char_p)]
+    _fields_ = [("size", c_uint32), ("width", c_uint32), ("height", c_uint32), ("internal_w", c_uint32),
+                ("internal_h", c_uint32), ("k", c_uint32), ("repair", c_uint32), ("render", c_uint32),
+                ("keep_static", c_uint32), ("static_frames", c_uint32), ("static_tolerance", c_uint32),
+                ("fast_render", c_uint32), ("linear_t", c_uint32), ("keep_maps", c_uint32), ("protection_mask", c_uint32),
+                ("tune", c_char_p)]
 
 
 class StreamOptions(Structure):
-    _fields_ = [("mode", c_uint32), ("cadence", c_uint32), ("scene_cut", c_double), ("held_frames", c_uint32),
-                ("held_mean", c_double), ("held_max", c_double), ("inputs", c_uint32), ("outputs", c_uint32)]
+    _fields_ = [("size", c_uint32), ("mode", c_uint32), ("cadence", c_uint32), ("scene_cut", c_double),
+                ("held_frames", c_uint32), ("held_mean", c_double), ("held_max", c_double), ("inputs", c_uint32),
+                ("outputs", c_uint32)]
 
 
 class _Classification(Structure):
@@ -64,7 +69,8 @@ class _Push(Structure):
 
 
 class PacerOptions(Structure):
-    _fields_ = [("mode", c_uint32), ("factor", c_uint32), ("target_fps", c_double), ("max_factor", c_uint32),
+    _fields_ = [("size", c_uint32), ("mode", c_uint32), ("factor", c_uint32), ("target_fps", c_double),
+                ("max_factor", c_uint32),
                 ("fps_limit", c_double), ("lookahead", c_uint32), ("limit_to_display", c_uint32),
                 ("fill_display", c_uint32), ("display_headroom", c_double), ("compute_budget", c_double),
                 ("delay_floor_ms", c_double), ("delay_max_ms", c_double), ("lateness_intervals", c_double),
@@ -110,6 +116,13 @@ def _load():
     if _lib is not None:
         return _lib
     lib = ctypes.CDLL(library_path())
+    if not hasattr(lib, "fh_abi_version"):
+        raise FlyHighError(f"{library_path()} is older than C ABI {ABI_MAJOR}.{ABI_MINOR} (no fh_abi_version)")
+    major, minor = c_uint32(), c_uint32()
+    lib.fh_abi_version(byref(major), byref(minor))
+    if major.value != ABI_MAJOR or minor.value < ABI_MINOR:
+        raise FlyHighError(f"{library_path()} has C ABI {major.value}.{minor.value}, this module needs "
+                           f"{ABI_MAJOR}.{ABI_MINOR} or a later minor")
     sig = lib.__getattr__
 
     def f(name, restype, *argtypes):
@@ -119,7 +132,7 @@ def _load():
         return fn
 
     f("fh_last_error", c_char_p)
-    f("fh_engine_options_default", EngineOptions)
+    f("fh_engine_options_init", c_int, POINTER(EngineOptions), c_size_t)
     f("fh_engine_create", c_void_p, POINTER(EngineOptions))
     f("fh_engine_destroy", None, c_void_p)
     f("fh_engine_info", c_int, c_void_p, c_char_p, c_size_t)
@@ -128,7 +141,7 @@ def _load():
     f("fh_model_from_bytes", c_void_p, POINTER(c_uint8), c_size_t, POINTER(c_uint8), c_size_t, POINTER(c_uint8), c_size_t)
     f("fh_model_destroy", None, c_void_p)
     f("fh_model_info", c_int, c_void_p, c_char_p, c_size_t)
-    f("fh_session_options_default", SessionOptions, c_uint32, c_uint32)
+    f("fh_session_options_init", c_int, POINTER(SessionOptions), c_size_t, c_uint32, c_uint32)
     f("fh_session_create", c_void_p, c_void_p, c_void_p, POINTER(SessionOptions))
     f("fh_session_destroy", None, c_void_p)
     f("fh_session_add_input", c_int, c_void_p)
@@ -143,7 +156,7 @@ def _load():
     f("fh_session_mid_timed", c_int, c_void_p, c_float, c_uint32, POINTER(c_double))
     f("fh_session_warm_up", c_int, c_void_p)
     f("fh_session_report_json", c_int, c_void_p, c_char_p, c_size_t)
-    f("fh_stream_options_default", StreamOptions)
+    f("fh_stream_options_init", c_int, POINTER(StreamOptions), c_size_t)
     f("fh_stream_create", c_void_p, c_void_p, c_void_p, POINTER(SessionOptions), POINTER(StreamOptions))
     f("fh_stream_destroy", None, c_void_p)
     f("fh_stream_add_input", c_int, c_void_p, c_void_p)
@@ -164,7 +177,7 @@ def _load():
     f("fh_stream_set_mouse_captured", c_int, c_void_p, c_uint32)
     f("fh_stream_warp", c_int, c_void_p, c_void_p, c_uint32, c_uint32, c_uint32, c_double)
     f("fh_stream_report_json", c_int, c_void_p, c_char_p, c_size_t)
-    f("fh_pacer_options_default", PacerOptions)
+    f("fh_pacer_options_init", c_int, POINTER(PacerOptions), c_size_t)
     f("fh_pacer_create", c_void_p, POINTER(PacerOptions))
     f("fh_pacer_destroy", None, c_void_p)
     f("fh_pacer_set_options", c_int, c_void_p, c_double, POINTER(PacerOptions))
@@ -194,6 +207,12 @@ def _check(rc: int) -> int:
     if rc < 0:
         raise _error()
     return rc
+
+
+def _options(init, cls, *args):
+    o = cls()
+    _check(init(byref(o), ctypes.sizeof(cls), *args))
+    return o
 
 
 def _json(fn, handle, *args) -> dict:
@@ -239,7 +258,7 @@ class Engine:
                  adapter: Optional[str] = None, tune_cache: Optional[str] = None, compact_memory: bool = True,
                  dxc_path: Optional[str] = None):
         lib = _load()
-        o = lib.fh_engine_options_default()
+        o = _options(lib.fh_engine_options_init, EngineOptions)
         o.backend = _BACKENDS[backend]
         o.precision = _PRECISION[precision]
         o.tensor_cores = int(tensor_cores)
@@ -319,7 +338,7 @@ class Model:
 def _session_options(width: int, height: int, internal=None, k: int = 1, repair: int = 1, render: str = "model",
                      static_protection=None, fast_render: bool = False, linear_t: bool = False, keep_maps: bool = False,
                      protection_mask: bool = False, tune: Optional[str] = None) -> SessionOptions:
-    o = _load().fh_session_options_default(width, height)
+    o = _options(_load().fh_session_options_init, SessionOptions, width, height)
     if internal == "frame":
         o.internal_w, o.internal_h = width, height
     elif internal not in (None, "auto"):
@@ -450,7 +469,7 @@ class Stream:
                  outputs: int = 4, **session_options):
         lib = _load()
         self._so = _session_options(width, height, **session_options)
-        o = lib.fh_stream_options_default()
+        o = _options(lib.fh_stream_options_init, StreamOptions)
         o.mode = _MODE[mode]
         o.cadence = int(cadence)
         if scene_cut is not None:
@@ -591,7 +610,7 @@ class Pacer:
 
     def __init__(self, mode="auto", **options):
         lib = _load()
-        o = lib.fh_pacer_options_default()
+        o = _options(lib.fh_pacer_options_init, PacerOptions)
         self._apply_mode(o, mode)
         for k, v in options.items():
             if not hasattr(o, k):
@@ -656,7 +675,7 @@ class Pacer:
         _check(_load().fh_pacer_reset(self._h, now_ms))
 
     def set_options(self, now_ms: float, mode="auto", **options) -> None:
-        o = _load().fh_pacer_options_default()
+        o = _options(_load().fh_pacer_options_init, PacerOptions)
         self._apply_mode(o, mode)
         for k, v in options.items():
             setattr(o, k, int(v) if isinstance(getattr(o, k), int) else float(v))

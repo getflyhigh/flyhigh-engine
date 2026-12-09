@@ -97,10 +97,12 @@ is `crates/flyhigh-capi/include/flyhigh.h`. C++ and Python call the same functio
 ```c
 #include "flyhigh.h"
 
-FhEngineOptions eo = fh_engine_options_default();
+FhEngineOptions eo;
+fh_engine_options_init(&eo, sizeof eo);
 FhEngine* engine = fh_engine_create(&eo);                        // the device, once
 FhModel* model = fh_model_load("models");                        // graph.json, flyhighfg.json, flyhighfg.bin
-FhSessionOptions so = fh_session_options_default(1920, 1080);
+FhSessionOptions so;
+fh_session_options_init(&so, sizeof so, 1920, 1080);
 FhSession* s = fh_session_create(engine, model, &so);
 
 int a = fh_session_add_input(s), b = fh_session_add_input(s), out = fh_session_add_output(s);

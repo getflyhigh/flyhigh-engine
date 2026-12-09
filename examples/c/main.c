@@ -40,7 +40,15 @@ int main(int argc, char** argv) {
     const char* models = argc > 1 ? argv[1] : "models";
     char json[4096];
 
-    FhEngineOptions eo = fh_engine_options_default();
+    uint32_t major, minor;
+    fh_abi_version(&major, &minor);
+    if (major != FH_ABI_MAJOR || minor < FH_ABI_MINOR) {
+        fprintf(stderr, "library C ABI %u.%u, built for %d.%d\n", major, minor, FH_ABI_MAJOR, FH_ABI_MINOR);
+        return 1;
+    }
+
+    FhEngineOptions eo;
+    if (fh_engine_options_init(&eo, sizeof eo) < 0) return fail("fh_engine_options_init");
     FhEngine* engine = fh_engine_create(&eo);
     if (!engine) return fail("fh_engine_create");
     if (fh_engine_info(engine, json, sizeof json) > 0) printf("engine: %s\n", json);
@@ -49,7 +57,8 @@ int main(int argc, char** argv) {
     if (!model) return fail("fh_model_load");
     if (fh_model_info(model, json, sizeof json) > 0) printf("model: %s\n", json);
 
-    FhSessionOptions so = fh_session_options_default(W, H);
+    FhSessionOptions so;
+    if (fh_session_options_init(&so, sizeof so, W, H) < 0) return fail("fh_session_options_init");
     FhSession* s = fh_session_create(engine, model, &so);
     if (!s) return fail("fh_session_create");
 

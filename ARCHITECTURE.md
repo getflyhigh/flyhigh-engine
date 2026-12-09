@@ -391,7 +391,7 @@ codes across the three surfaces.
 | stream | `Stream::open(&engine, &model, &SessionOptions, &StreamOptions)`, `push`, `generate`, `reset` | `fh_stream_*` | `engine.stream(model, sessionOpts, streamOpts)` |
 | pacer | `Pacer::new(&PacerOptions)`, `display_tick`, ... | `fh_pacer_*`, `Tick` as a struct out-parameter | `new FhPacer(opts)`, `pacer.tick(now)` returns `{ present, generate, factor }` |
 | report | `report()` on each object | `fh_*_report_json(buf, cap)` | `.report()` returns the object |
-| options | structs with `Default` | `#[repr(C)]` structs with `fh_*_options_default()` | plain objects, every field optional, camelCase or snake_case, unknown keys rejected with the valid list |
+| options | structs with `Default` | `#[repr(C)]` structs led by their `size`, filled by `fh_*_options_init` (C ABI versioned: `fh_abi_version`) | plain objects, every field optional, camelCase or snake_case, unknown keys rejected with the valid list |
 | errors | `Result` | status codes + `fh_last_error` | exceptions |
 
 The Pacer's parity is tested on the recorded traces: the C test gets the Rust report byte for byte, the browser the

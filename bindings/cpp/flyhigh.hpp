@@ -49,6 +49,19 @@ inline std::string json(F fn, const char* what) {
         throw Error(std::string(what) + ": " + msg);
     }
 }
+// Every options struct comes from here, so a library of another ABI is refused before any struct crosses it.
+template <typename T, typename F, typename... A>
+inline T options(F init, const char* what, A... a) {
+    uint32_t major = 0, minor = 0;
+    fh_abi_version(&major, &minor);
+    if (major != FH_ABI_MAJOR || minor < FH_ABI_MINOR)
+        throw Error("the loaded flyhigh library has C ABI " + std::to_string(major) + "." + std::to_string(minor) +
+                    ", this header needs " + std::to_string(FH_ABI_MAJOR) + "." + std::to_string(FH_ABI_MINOR) +
+                    " or a later minor");
+    T o{};
+    check(init(&o, sizeof o, a...), what);
+    return o;
+}
 }  // namespace detail
 
 template <typename T, void (*Destroy)(T*)>
@@ -82,7 +95,9 @@ private:
 /// The device; one per GPU.
 class Engine {
 public:
-    static FhEngineOptions options() { return fh_engine_options_default(); }
+    static FhEngineOptions options() {
+        return detail::options<FhEngineOptions>(fh_engine_options_init, "fh_engine_options_init");
+    }
     Engine() : Engine(options()) {}
     explicit Engine(const FhEngineOptions& o) : h_(fh_engine_create(&o)) {
         if (!h_) throw detail::last("fh_engine_create");
@@ -126,7 +141,9 @@ private:
 /// The plans for one frame size: two frames in, one frame at phase t out.
 class Session {
 public:
-    static FhSessionOptions options(uint32_t width, uint32_t height) { return fh_session_options_default(width, height); }
+    static FhSessionOptions options(uint32_t width, uint32_t height) {
+        return detail::options<FhSessionOptions>(fh_session_options_init, "fh_session_options_init", width, height);
+    }
     Session(const Engine& e, const Model& m, const FhSessionOptions& o)
         : h_(fh_session_create(e.get(), m.get(), &o)), w_(o.width), hgt_(o.height) {
         if (!h_) throw detail::last("fh_session_create");
@@ -173,7 +190,9 @@ private:
 /// Frames with timestamps in, intervals out (ARCHITECTURE.md).
 class Stream {
 public:
-    static FhStreamOptions options() { return fh_stream_options_default(); }
+    static FhStreamOptions options() {
+        return detail::options<FhStreamOptions>(fh_stream_options_init, "fh_stream_options_init");
+    }
     Stream(const Engine& e, const Model& m, const FhSessionOptions& so, const FhStreamOptions& o)
         : e_(e.get()), h_(fh_stream_create(e.get(), m.get(), &so, &o)), w_(so.width), hgt_(so.height) {
         if (!h_) throw detail::last("fh_stream_create");
@@ -267,7 +286,9 @@ private:
 /// monotonic clock.
 class Pacer {
 public:
-    static FhPacerOptions options() { return fh_pacer_options_default(); }
+    static FhPacerOptions options() {
+        return detail::options<FhPacerOptions>(fh_pacer_options_init, "fh_pacer_options_init");
+    }
     Pacer() : Pacer(options()) {}
     explicit Pacer(const FhPacerOptions& o) : h_(fh_pacer_create(&o)) {
         if (!h_) throw detail::last("fh_pacer_create");

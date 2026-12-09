@@ -12,7 +12,11 @@
  * Threads: an engine, the models given to it and every session, stream and generator made from them share state;
  * use that group from one thread at a time. A pacer shares nothing.
  * Errors: a call returns NULL or -1 and fh_last_error() holds the message.
- * Options: always start from the fh_*_options_default() struct and change what you need.
+ * Options: start from fh_*_options_init(&o, sizeof o, ...) and change what you need. Every options struct begins with
+ * `size`, the bytes of the host's build of it: a library newer than the host keeps its defaults for the fields the
+ * host does not know.
+ * ABI: FH_ABI_MAJOR / FH_ABI_MINOR are what this header describes, fh_abi_version() what the loaded library has. A host
+ * built for (M, m) runs on any library (M, m') with m' >= m.
  */
 #ifndef FLYHIGH_RUNTIME_H
 #define FLYHIGH_RUNTIME_H
@@ -21,6 +25,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#define FH_ABI_MAJOR 1
+#define FH_ABI_MINOR 0
+void         fh_abi_version(uint32_t* major, uint32_t* minor);
 
 typedef struct FhEngine FhEngine;
 typedef struct FhModel FhModel;
@@ -33,6 +41,7 @@ typedef struct FhGenerator FhGenerator;
 const char*  fh_last_error(void);
 
 typedef struct FhEngineOptions {
+    uint32_t size;              /* sizeof the struct as the host built it: fh_engine_options_init sets it */
     uint32_t backend;           /* 0 automatic (default), 1 Vulkan, 2 DX12, 3 Metal, 4 OpenGL */
     uint32_t tensor_cores;      /* 1 = cooperative-matrix kernels on NVIDIA over Vulkan (default), 0 = portable only */
     uint32_t autotune;          /* 1 = time conv kernels per shape when a session is built (default), 0 = fixed */
@@ -44,7 +53,8 @@ typedef struct FhEngineOptions {
                                    beside this library, then the DLL search path; without it FXC: slow compiles, no f16 */
 } FhEngineOptions;
 
-FhEngineOptions fh_engine_options_default(void);
+int          fh_engine_options_init(FhEngineOptions* out, size_t size);      /* 0, or -1 for a size it does not know */
+FhEngineOptions fh_engine_options_default(void);                              /* deprecated: fh_engine_options_init */
 FhEngine*    fh_engine_create(const FhEngineOptions* options);               /* NULL options = the defaults */
 void         fh_engine_destroy(FhEngine* engine);                             /* after its sessions and streams */
 /* JSON {"name","class":"tc-f16"|"portable-f16"|"portable-f32","tensor_cores","timestamps","bgra_storage",
@@ -61,6 +71,7 @@ void         fh_model_destroy(FhModel* model);
 int          fh_model_info(const FhModel* model, char* buf, size_t cap);
 
 typedef struct FhSessionOptions {
+    uint32_t size;              /* sizeof the struct as the host built it: fh_session_options_init sets it */
     uint32_t width, height;     /* frame size (>= 64 x 64) */
     uint32_t internal_w, internal_h;   /* network resolution; 0,0 = automatic (480-line rung above 960 px, else the frame) */
     uint32_t k;                 /* fine-flow iterations 1..3 (default 1) */
@@ -76,7 +87,8 @@ typedef struct FhSessionOptions {
     const char* tune;           /* NULL or the autotune table text for this device and size */
 } FhSessionOptions;
 
-FhSessionOptions fh_session_options_default(uint32_t width, uint32_t height);
+int          fh_session_options_init(FhSessionOptions* out, size_t size, uint32_t width, uint32_t height);
+FhSessionOptions fh_session_options_default(uint32_t width, uint32_t height);   /* deprecated: fh_session_options_init */
 FhSession*   fh_session_create(const FhEngine* engine, const FhModel* model, const FhSessionOptions* options);
 void         fh_session_destroy(FhSession* session);
 int          fh_session_add_input(FhSession* session);                        /* the new slot's index, or -1 */
@@ -98,6 +110,7 @@ int          fh_session_import_d3d11(FhSession* session, const FhEngine* engine,
 int          fh_session_report_json(const FhSession* session, char* buf, size_t cap);
 
 typedef struct FhStreamOptions {
+    uint32_t size;              /* sizeof the struct as the host built it: fh_stream_options_init sets it */
     uint32_t mode;              /* 0 realtime (default), 1 video (one frame of lookahead) */
     uint32_t cadence;           /* video: 1 = re-time elements animated on 2s (anime) */
     double   scene_cut;         /* mean-difference threshold (0..1) above which a pair is tested for a cut; 0 = never (default 0.06) */
@@ -120,7 +133,8 @@ typedef struct FhPush {
     double   start_pts, end_pts;
 } FhPush;
 
-FhStreamOptions fh_stream_options_default(void);
+int          fh_stream_options_init(FhStreamOptions* out, size_t size);
+FhStreamOptions fh_stream_options_default(void);                              /* deprecated: fh_stream_options_init */
 FhStream*    fh_stream_create(const FhEngine* engine, const FhModel* model, const FhSessionOptions* session, const FhStreamOptions* options);
 void         fh_stream_destroy(FhStream* stream);
 int          fh_stream_add_input(FhStream* stream, const FhEngine* engine);
@@ -159,6 +173,7 @@ int          fh_stream_report_json(const FhStream* stream, char* buf, size_t cap
  * requests it returns, then push the frame: with fh_stream_push when fh_pacer_wants_pair says the new pair will be
  * generated from, with fh_stream_push_idle when not. Frames are the host's own ids (slot indices). */
 typedef struct FhPacerOptions {
+    uint32_t size;              /* sizeof the struct as the host built it: fh_pacer_options_init sets it */
     uint32_t mode;              /* 0 auto (default), 1 a fixed factor, 2 the display's rate, 3 target_fps */
     uint32_t factor;            /* mode 1: presentations per source frame, 1..8 */
     double   target_fps;        /* mode 3 */
@@ -216,7 +231,8 @@ typedef struct FhTick {
     uint32_t requests;          /* frames to generate now: fh_pacer_requests */
 } FhTick;
 
-FhPacerOptions fh_pacer_options_default(void);
+int          fh_pacer_options_init(FhPacerOptions* out, size_t size);
+FhPacerOptions fh_pacer_options_default(void);                                /* deprecated: fh_pacer_options_init */
 FhPacer*     fh_pacer_create(const FhPacerOptions* options);                 /* NULL options = the defaults */
 void         fh_pacer_destroy(FhPacer* pacer);
 int          fh_pacer_set_options(FhPacer* pacer, double now, const FhPacerOptions* options);   /* live; 0 / -1 */
@@ -240,6 +256,7 @@ int          fh_pacer_record(FhPacer* pacer, const char* host);                /
 int          fh_pacer_trace_json(const FhPacer* pacer, char* buf, size_t cap);    /* the recording; bytes written or -1 */
 
 typedef struct FhOptions {
+    uint32_t size;              /* sizeof the struct as the host built it: fh_options_init sets it */
     uint32_t width, height;     /* frame size (>= 64 x 64) */
     uint32_t k;                 /* fine-flow iterations 1..3 (default 1; 0 = default) */
     uint32_t internal_w, internal_h;   /* network resolution; 0,0 = automatic (480-line rung above 960 px, else the frame) */
@@ -254,7 +271,8 @@ typedef struct FhOptions {
     uint32_t linear_t;          /* 1 = with fast_render: the t-dependent network once per pair, phases scaled linearly */
 } FhOptions;
 
-FhOptions    fh_options_default(uint32_t width, uint32_t height);
+int          fh_options_init(FhOptions* out, size_t size, uint32_t width, uint32_t height);
+FhOptions    fh_options_default(uint32_t width, uint32_t height);            /* deprecated: fh_options_init */
 FhGenerator* fh_generator_create(const FhEngine* engine, const FhModel* model, const FhOptions* options);
 void         fh_generator_destroy(FhGenerator* generator);
 /* pushes until the first push that queues frames: 1 (realtime: the source frame itself) or 3 (video: lookahead) */

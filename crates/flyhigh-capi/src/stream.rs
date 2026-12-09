@@ -1,16 +1,18 @@
 //! The Stream over C: frames with timestamps in, intervals out. Threads and errors: the crate documentation.
-use crate::core::FhSessionOptions;
-use crate::{guard, set_err, write_json};
+use crate::core::{session_options_read, FhSessionOptions};
+use crate::{guard, options_init, options_read, set_err, write_json};
 use flyhigh_engine::stream::{Generated, HeldFrames, IntervalKind, Mode, SceneCut, Shown, Stream, StreamOptions};
 use flyhigh_engine::{Engine, Model};
 use std::ffi::c_char;
 
-/// Options for `fh_stream_create`; start from `fh_stream_options_default()`. `mode` 0 realtime, 1 video (one frame
-/// of lookahead); `cadence` 1 = re-time elements animated on 2s (video); `scene_cut` the mean-difference threshold
+/// Options for `fh_stream_create`; start from `fh_stream_options_init(&o, sizeof o)`. `mode` 0 realtime, 1 video (one
+/// frame of lookahead); `cadence` 1 = re-time elements animated on 2s (video); `scene_cut` the mean-difference threshold
 /// (0..1) above which a pair is tested for a cut, 0 = never (default 0.06); `held_frames` 1 = detect repeated frames
 /// with `held_mean` / `held_max` (0 = the defaults 0.0033 / 0.06); `inputs` / `outputs` slots created up front.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct FhStreamOptions {
+    pub size: u32,
     pub mode: u32,
     pub cadence: u32,
     pub scene_cut: f64,
@@ -25,6 +27,7 @@ impl FhStreamOptions {
     pub fn from_rust(o: &StreamOptions) -> FhStreamOptions {
         let h = o.held_frames.unwrap_or_default();
         FhStreamOptions {
+            size: std::mem::size_of::<FhStreamOptions>() as u32,
             mode: match o.mode {
                 Mode::Realtime => 0,
                 Mode::Video => 1,
@@ -83,6 +86,14 @@ pub struct FhPush {
     pub end_pts: f64,
 }
 
+/// The defaults into the first `size` bytes of `out`; 0, or -1 when `size` is not one this library knows.
+/// # Safety
+/// `out` is null or points to `size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_options_init(out: *mut FhStreamOptions, size: usize) -> i32 {
+    guard(-1, || unsafe { options_init(out, size, fh_stream_options_default()) })
+}
+
 #[no_mangle]
 pub extern "C" fn fh_stream_options_default() -> FhStreamOptions {
     FhStreamOptions::from_rust(&StreamOptions::default())
@@ -103,7 +114,9 @@ pub unsafe extern "C" fn fh_stream_create(
             set_err("null argument");
             return std::ptr::null_mut();
         }
-        let opts = unsafe { (*so).to_rust() }.and_then(|s| unsafe { &*o }.to_rust().map(|st| (s, st)));
+        let opts = unsafe { session_options_read(so) }.and_then(|s| s.to_rust()).and_then(|s| {
+            unsafe { options_read(o, fh_stream_options_default()) }.and_then(|st| st.to_rust()).map(|st| (s, st))
+        });
         let (session, stream) = match opts {
             Ok(v) => v,
             Err(err) => {

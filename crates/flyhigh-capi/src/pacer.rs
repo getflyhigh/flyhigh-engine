@@ -1,15 +1,17 @@
 //! The Pacer over C: the scheduler of `flyhigh_engine::pacer` with options in a struct, a tick as an out-parameter
 //! and the requests of the last call copied into the caller's array. Times are the host's milliseconds. Single-threaded
 //! use per handle; a failed call returns -1 or null and `fh_last_error` has the message.
-use crate::{guard, set_err};
+use crate::{guard, options_init, options_read, set_err};
 use flyhigh_engine::pacer::{Frame, IntervalKind, Pacer, PacerOptions, RateMode, Request, SourceFrame, Stage};
 use std::ffi::c_char;
 
-/// Options for `fh_pacer_create`; start from `fh_pacer_options_default()`. `mode` 0 auto, 1 a fixed `factor` (1..8),
-/// 2 the display's rate, 3 `target_fps`; `fps_limit` 0 = none. Every other field is the Rust option of the same name
-/// (ARCHITECTURE.md), flags as 0 / 1.
+/// Options for `fh_pacer_create`; start from `fh_pacer_options_init(&o, sizeof o)`. `mode` 0 auto, 1 a fixed `factor`
+/// (1..8), 2 the display's rate, 3 `target_fps`; `fps_limit` 0 = none. Every other field is the Rust option of the same
+/// name (ARCHITECTURE.md), flags as 0 / 1.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct FhPacerOptions {
+    pub size: u32,
     pub mode: u32,
     pub factor: u32,
     pub target_fps: f64,
@@ -51,6 +53,7 @@ impl FhPacerOptions {
             RateMode::Target(fps) => (3, 0, fps),
         };
         FhPacerOptions {
+            size: std::mem::size_of::<FhPacerOptions>() as u32,
             mode,
             factor,
             target_fps,
@@ -184,6 +187,14 @@ fn req(r: &Request) -> FhRequest {
     }
 }
 
+/// The defaults into the first `size` bytes of `out`; 0, or -1 when `size` is not one this library knows.
+/// # Safety
+/// `out` is null or points to `size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fh_pacer_options_init(out: *mut FhPacerOptions, size: usize) -> i32 {
+    guard(-1, || unsafe { options_init(out, size, fh_pacer_options_default()) })
+}
+
 #[no_mangle]
 pub extern "C" fn fh_pacer_options_default() -> FhPacerOptions {
     FhPacerOptions::from_rust(&PacerOptions::default())
@@ -194,7 +205,11 @@ pub extern "C" fn fh_pacer_options_default() -> FhPacerOptions {
 #[no_mangle]
 pub unsafe extern "C" fn fh_pacer_create(o: *const FhPacerOptions) -> *mut FhPacer {
     guard(std::ptr::null_mut(), || {
-        let opts = if o.is_null() { Ok(PacerOptions::default()) } else { unsafe { &*o }.to_rust() };
+        let opts = if o.is_null() {
+            Ok(PacerOptions::default())
+        } else {
+            unsafe { options_read(o, fh_pacer_options_default()) }.and_then(|o| o.to_rust())
+        };
         let opts = match opts {
             Ok(o) => o,
             Err(e) => {
@@ -235,8 +250,9 @@ pub unsafe extern "C" fn fh_pacer_set_options(p: *mut FhPacer, now: f64, o: *con
             set_err("null argument");
             return -1;
         }
-        let (p, o) = unsafe { (&mut *p, &*o) };
-        match o.to_rust().and_then(|o| p.pacer.set_options(now, &o).map_err(|e| e.to_string())) {
+        let p = unsafe { &mut *p };
+        let o = unsafe { options_read(o, fh_pacer_options_default()) };
+        match o.and_then(|o| o.to_rust()).and_then(|o| p.pacer.set_options(now, &o).map_err(|e| e.to_string())) {
             Ok(()) => 0,
             Err(e) => {
                 set_err(e);
