@@ -105,7 +105,10 @@ def main():
             presents += tick.present is not None
             drops += tick.dropped
             for r in tick.generate:
+                deadline = pacer.deadline(r.id)
+                assert deadline is not None and deadline >= r.due_ms, (r, deadline)
                 pacer.generated(t, r.id, r.id % 8)
+                assert pacer.deadline(r.id) is None, "a generated request is no longer waited for"
             t += 1000.0 / 120.0
         rep = pacer.report()
         print(f"pacer: {presents} presents in 6 s, factor {rep['factor']}, penalty {rep['penalty']}, drops {drops}")

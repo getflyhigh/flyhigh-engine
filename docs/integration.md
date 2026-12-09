@@ -45,8 +45,16 @@ the work charged, no drops in Auto); 30 fps sources come out at about 31 ms, one
 ## Presenting and pacing
 
 The Pacer does this for you: feed it the display ticks, the source frames with their timestamps and kinds, and the
-measured GPU costs; present what it says and generate what it asks for ([ARCHITECTURE.md](../ARCHITECTURE.md)). A host that
-paces itself follows the same rules:
+measured GPU costs; present what it says and generate what it asks for ([ARCHITECTURE.md](../ARCHITECTURE.md)).
+
+- A request is worth generating until `pacer.deadline_ms(id)` (C `fh_pacer_request_deadline`), not until its
+  `due_ms`: a frame reported generated after its slot is still shown, up to a tick before the entry after it. A host
+  that drops late requests to save GPU time drops them past the deadline, or it loses in-betweens the Pacer would
+  have shown (with `low_latency` most of them come after their slot).
+- A host that ticks the Pacer on another thread than the one that pushes frames to the Stream may get a request for
+  the new pair between `source_frame` and the push of that frame: hold it until the push, do not drop it.
+
+A host that paces itself follows the same rules:
 
 - Ask for the phases you want per source interval: factor 2 is t = 0.5; factor 3 is t = 1/3, 2/3; any t in (0, 1)
   works (`mid(t, out)` takes any t without a rebuild).

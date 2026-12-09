@@ -113,6 +113,12 @@ impl FhPacer {
         self.pacer.skipped(request as u64);
     }
 
+    /// Until when generating `request` is still worth it (the clock of `tick`): later than its `due_ms` by up to the
+    /// entry after it less a tick. Undefined once the pacer no longer waits for it.
+    pub fn deadline(&self, request: f64) -> Option<f64> {
+        self.pacer.deadline_ms(request as u64)
+    }
+
     /// A measured GPU cost of `stage` ('pair' | 'mid' | 'present'). Returns whether it was taken (not inside the
     /// settle window after a mode change).
     #[wasm_bindgen(js_name = costSample)]

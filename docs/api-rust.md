@@ -109,7 +109,10 @@ if pacer.wants_pair() { stream.push(engine.gpu(), slot, pts_ms)?; } else { strea
 ```
 
 A host that takes the pair cost from its own timed pushes keeps timing a real `push` now and then while `wants_pair()`
-is false: the Pacer uses that cost to decide whether the GPU has time for a pair.
+is false: the Pacer uses that cost to decide whether the GPU has time for a pair. `pacer.deadline_ms(id)` says until
+when a request is still worth generating, later than its `due_ms`: a host that drops late requests drops them past
+that. A tick on another thread between `source_frame` and the push of that frame may ask for the new pair already:
+hold such a request until the push.
 
 `pacer.cost_sample(now, Stage::Mid, ms)` feeds measured GPU times, `mode_change` opens the settle window after a
 fullscreen change, `reset` forgets the history on a seek, `report()` says what was decided, measured and dropped and

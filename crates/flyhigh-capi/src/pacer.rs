@@ -389,6 +389,21 @@ pub unsafe extern "C" fn fh_pacer_skipped(p: *mut FhPacer, request: u64) -> i32 
     })
 }
 
+/// Until when generating `request` is still worth it, in the host's milliseconds (`Pacer::deadline_ms`): later than
+/// its `due_ms` by up to the entry after it less a tick. -1 once the pacer no longer waits for it, or on error.
+/// # Safety
+/// `p` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn fh_pacer_request_deadline(p: *const FhPacer, request: u64) -> f64 {
+    guard(-1.0, || {
+        if p.is_null() {
+            set_err("null argument");
+            return -1.0;
+        }
+        unsafe { &*p }.pacer.deadline_ms(request).unwrap_or(-1.0)
+    })
+}
+
 /// A measured GPU cost: `stage` 0 pair, 1 mid, 2 present. Returns 1 when taken, 0 when ignored (inside the settle
 /// window after a mode change: measure again), -1 on error.
 /// # Safety

@@ -10,6 +10,11 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Trace replays report how long each generated frame takes to reach the screen after the later of its two source
   frames arrived (`Replay::mid_latency`, printed by `flyhigh-dev replay`).
 - The Pacer's report counts `late_waits`: ticks a generated frame still on its way was waited for.
+- `Pacer::deadline_ms(request)` (C `fh_pacer_request_deadline`, C ABI 1.1; JavaScript `deadline`, Python
+  `deadline`): until when a request is still worth generating. With the waiting below a late request is still shown
+  after its `due_ms`; a host that dropped requests past `due_ms` to save GPU time lost 15 to 35 % of its in-betweens
+  with `low_latency`. The integration guide and flyhigh.h also say that a request for the new pair may come between
+  `source_frame` and the push of that frame on a host that ticks on another thread, and waits for the push.
 
 ### Changed
 

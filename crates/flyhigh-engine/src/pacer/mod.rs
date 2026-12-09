@@ -835,14 +835,37 @@ impl Pacer {
     /// then: shown a tick late it keeps the motion, its anchor shown now drops it (at x2 the anchor is the next source
     /// frame, early).
     fn worth_waiting(&self, now: f64, index: usize) -> bool {
+        let e = &self.queue.entries()[index];
+        e.frame.is_none() && e.mid && self.display.ready() && now < self.wait_limit(index)
+    }
+
+    /// Until when the generated frame at queue `index` is still shown: a tick before the entry after it, its own slot
+    /// while the display is not measured.
+    fn wait_limit(&self, index: usize) -> f64 {
         let entries = self.queue.entries();
         let e = &entries[index];
-        if e.frame.is_some() || !e.mid || !self.display.ready() {
-            return false;
+        if !self.display.ready() {
+            return e.due;
         }
         let spacing = self.source.wall_ms() / self.factor.max(1) as f64;
         let next = entries.get(index + 1).map_or(e.due + spacing, |n| n.due);
-        next - now > self.display.floor_ms()
+        (next - self.display.floor_ms()).max(e.due)
+    }
+
+    /// Until when generating `request` is still worth it (the host's milliseconds): a frame reported `generated` by
+    /// then is shown, at most a tick before the entry after it, later than its `due_ms`; after that the anchor is
+    /// shown instead. A re-time is worth it until the source frame it replaces is shown. None once the Pacer no longer
+    /// waits for it (its anchor was shown, it was dropped or skipped). A host that saves GPU time drops a request past
+    /// this, not past its `due_ms`.
+    pub fn deadline_ms(&self, request: u64) -> Option<f64> {
+        let entries = self.queue.entries();
+        match self.pending.get(&request)? {
+            Pending::Mid => entries.iter().position(|e| e.request == Some(request)).map(|i| self.wait_limit(i)),
+            Pending::Retime { source } => {
+                let replaced = Some(Frame::Source(*source));
+                entries.iter().find(|e| !e.mid && e.frame == replaced).map(|e| e.due)
+            }
+        }
     }
 
     fn backlog_skip(&mut self, now: f64, selection: &Selection) -> bool {

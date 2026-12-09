@@ -1311,6 +1311,8 @@ fn an_in_between_late_from_the_gpu_is_waited_for_while_the_next_frame_is_not_due
                 if due > t {
                     return true;
                 }
+                let deadline = p.deadline_ms(id).expect("still waited for");
+                assert!(t + 0.1 <= deadline, "generated at {:.1}, worth it until {deadline:.1}", t + 0.1);
                 outputs += 1;
                 p.generated(t + 0.1, id, Frame::Output(outputs));
                 false
