@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-09
+
 ### Added
 
 - Trace replays report how long each generated frame takes to reach the screen after the later of its two source
@@ -28,6 +30,9 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   of showing its anchor at once (at x2 that anchor is the next source frame, early, and the in-between is lost): shown
   a tick late, it keeps the motion. The tick lock does not count from a frame shown that way. With every in-between
   ready only just after its tick, 60 fps at x2 on 240 Hz shows all of them where it showed none.
+- On screen, through a host's capture pipeline (a 64 fps game at x2 on a 240 Hz display, alternating runs against
+  0.11.0): source frames reach the screen 3 to 5 ms sooner (p50), in-betweens 2 to 4 ms sooner, with as many
+  in-betweens shown once the host generates late requests until their deadline (`deadline_ms`, above).
 - `Counters` and `Replay` have the fields above (a Rust API change).
 
 ## [0.11.0] - 2026-12-09
