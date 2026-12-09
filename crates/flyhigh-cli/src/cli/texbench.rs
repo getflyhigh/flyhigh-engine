@@ -21,6 +21,9 @@ pub struct Args {
     /// precise motion (the cascade)
     #[arg(long)]
     pub precise: bool,
+    /// repair level (0 none, 1, 2 with the GMHS stage); default the engine's
+    #[arg(long)]
+    pub repair: Option<u32>,
     /// static protection on
     #[arg(long = "static")]
     pub keep_static: bool,
@@ -44,6 +47,9 @@ pub fn run(cmd: Args) -> Result<()> {
     o.keep_static = cmd.keep_static;
     o.linear_t = cmd.linear;
     o.precise = cmd.precise;
+    if let Some(r) = cmd.repair {
+        o.repair = r;
+    }
     let blob = Blob::load(&model_dir())?;
     let graph: Value = serde_json::from_slice(&std::fs::read(model_dir().join("graph.json"))?)?;
     let ops: Vec<Value> = graph["ops"].as_array().unwrap().clone();
