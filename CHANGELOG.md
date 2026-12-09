@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-09
+
 ### Added
 
 - `Pacer::pair_ready(now)` (C `fh_pacer_pair_ready`, C ABI 1.2; JavaScript `pairReady`, Python and C++ `pair_ready` /
