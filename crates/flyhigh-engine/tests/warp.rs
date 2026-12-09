@@ -242,17 +242,6 @@ fn read(e: &flyhigh_engine::api::Engine, t: &wgpu::Texture) -> Vec<u8> {
     flyhigh_engine::gpu::readback::Readback::new(stage, Box::new(|d: &[u8]| d.to_vec()), None).block(&e.gpu).unwrap()
 }
 
-fn measure(e: &flyhigh_engine::api::Engine, a: (f64, f64), b: (f64, f64)) -> (Option<(f64, f64)>, CameraWarp) {
-    let mut w = CameraWarp::new(&e.gpu, W, H, WarpOptions::default());
-    let (_ta, va) = texture(e, &frame(a));
-    let (_tb, vb) = texture(e, &frame(b));
-    w.frame(&e.gpu, (0, &va), 0.0);
-    w.frame(&e.gpu, (1, &vb), 16.7);
-    e.gpu.wait();
-    w.collect(&e.gpu);
-    (w.last_shift(), w)
-}
-
 fn frame_near(turn: (f64, f64)) -> Vec<u8> {
     let mut v = frame(turn);
     for y in NEAR.1..NEAR.3 {
