@@ -70,8 +70,9 @@ jobs:
       - run: sh tools/fetch_dxc.sh "$RUNNER_TEMP/dxc"
         if: needs.changes.outputs.code == 'true' && runner.os == 'Windows'
         shell: bash
-      # D3D11 textures into the DX12 engine, on WARP where the runner has no GPU
-      - run: cargo test --release -p flyhigh-engine --test interop_d3d11 -- --ignored --nocapture --test-threads=1 dx12
+      # D3D11 textures into the DX12 engine on WARP, the runner's software adapter: the import alone, as the network
+      # takes WARP a quarter of an hour
+      - run: cargo test --release -p flyhigh-engine --test interop_d3d11 -- --ignored --nocapture dx12_d3d11_textures_round_trip
         if: needs.changes.outputs.code == 'true' && runner.os == 'Windows'
 
   # dependency licences, advisories and sources (deny.toml)

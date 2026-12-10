@@ -166,6 +166,8 @@ pub unsafe fn import_d3d11_fence_dx12(engine: &Engine, handle: isize) -> Result<
 /// Sets `fence` to `value` once every earlier submit of the engine is done.
 pub fn signal_dx12(engine: &Engine, fence: &D3d12Fence, value: u64) -> Result<()> {
     let queue = &engine.gpu().queue;
+    // writes staged on the queue reach the D3D12 queue only with a submission, and the fence must follow them too
+    queue.submit([]);
     // SAFETY: the raw queue is only asked to signal after the work wgpu already submitted on it
     unsafe {
         let hal = queue.as_hal::<wgpu::hal::api::Dx12>().context("the engine queue is not DX12")?;
