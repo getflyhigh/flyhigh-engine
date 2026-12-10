@@ -13,6 +13,8 @@ struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u3
 @group(0) @binding(8) var<uniform> pp: Par;
 @group(0) @binding(9) var<storage, read> tiles: array<f16>;   // age_tiles.wgsl
 
+// motion and visibility are read this many quarter cells in from the border, where the network's own are unreliable
+const EDGE_Q: f32 = 4.0;
 fn bil4(v00: f32, v01: f32, v10: f32, v11: f32, fx: f32, fy: f32) -> f32 {
     return (v00 * (1.0 - fx) + v01 * fx) * (1.0 - fy) + (v10 * (1.0 - fx) + v11 * fx) * fy;
 }
@@ -48,6 +50,10 @@ fn sample_cubic(t: texture_2d<f32>, gx: f32, gy: f32) -> vec3<f32> {
     let cx = cubw(gx - f32(px)); let cy = cubw(gy - f32(py));   // unrolled rows: no dynamic vector index
     return row(t, px, py - 1, cx) * cy.x + row(t, px, py, cx) * cy.y + row(t, px, py + 1, cx) * cy.z + row(t, px, py + 2, cx) * cy.w;
 }
+// 1 on the frame (pixel centres 0 .. w - 1), down to 0 a pixel beyond it, where a sample repeats the edge
+fn inside(gx: f32, gy: f32) -> f32 {
+    return clamp(min(min(gx, f32(pp.w) - 1.0 - gx), min(gy, f32(pp.h) - 1.0 - gy)) + 1.0, 0.0, 1.0);
+}
 // the largest age within a pixel of (x, y), or more: every age read around a position inside the frame is covered
 fn oldest(x: u32, y: u32) -> f32 { return f32(tiles[(y / 8u) * pp.tw + x / 8u]); }
 fn on_static(gx: f32, gy: f32) -> bool {
@@ -69,14 +75,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fy = iy - f32(qy0); let fx = ix - f32(qx0);
     let y0 = u32(clamp(qy0, 0, i32(pp.hq) - 1)); let y1 = u32(clamp(qy0 + 1, 0, i32(pp.hq) - 1));
     let x0 = u32(clamp(qx0, 0, i32(pp.wq) - 1)); let x1 = u32(clamp(qx0 + 1, 0, i32(pp.wq) - 1));
-    let gxa = f32(x) + q(0u, 0u, y0, y1, x0, x1, fx, fy) * pp.fsx * pp.sa; let gya = f32(y) + q(0u, 1u, y0, y1, x0, x1, fx, fy) * pp.fsy * pp.sa;
-    let gxb = f32(x) + q(0u, 2u, y0, y1, x0, x1, fx, fy) * pp.fsx * pp.sb; let gyb = f32(y) + q(0u, 3u, y0, y1, x0, x1, fx, fy) * pp.fsy * pp.sb;
-    let v0 = q(1u, 0u, y0, y1, x0, x1, fx, fy) * pp.vs; let v1 = q(1u, 1u, y0, y1, x0, x1, fx, fy) * pp.vs; let v2 = q(1u, 2u, y0, y1, x0, x1, fx, fy) * pp.vs;
+    let my = clamp(iy, EDGE_Q, f32(pp.hq) - 1.0 - EDGE_Q); let mx = clamp(ix, EDGE_Q, f32(pp.wq) - 1.0 - EDGE_Q);
+    let my0 = i32(floor(my)); let mx0 = i32(floor(mx)); let mfy = my - f32(my0); let mfx = mx - f32(mx0);
+    let m_y0 = u32(clamp(my0, 0, i32(pp.hq) - 1)); let m_y1 = u32(clamp(my0 + 1, 0, i32(pp.hq) - 1));
+    let m_x0 = u32(clamp(mx0, 0, i32(pp.wq) - 1)); let m_x1 = u32(clamp(mx0 + 1, 0, i32(pp.wq) - 1));
+    let gxa = f32(x) + q(0u, 0u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsx * pp.sa; let gya = f32(y) + q(0u, 1u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsy * pp.sa;
+    let gxb = f32(x) + q(0u, 2u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsx * pp.sb; let gyb = f32(y) + q(0u, 3u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsy * pp.sb;
+    let v0 = q(1u, 0u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.vs; let v1 = q(1u, 1u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.vs; let v2 = q(1u, 2u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.vs;
     let m = max(v0, max(v1, v2));
     let e0 = exp(v0 - m); let e1 = exp(v1 - m); let e2 = exp(v2 - m); let s = e0 + e1 + e2;
     var wa = (e0 + 0.5 * e2) / s * (2.0 - pp.sa); var wb = (e1 + 0.5 * e2) / s * (2.0 - pp.sb);
     let wn = max(wa + wb, 1e-6); wa = wa / wn; wb = wb / wn;
     var r_k = pp.sr; var raw = 0.0;
+    // at a panning edge one source looks beyond the frame; the other one shows what is there
+    let ka = inside(gxa, gya); let kb = inside(gxb, gyb);
+    if (min(ka, kb) < 1.0 && wa * ka + wb * kb > 1e-4) {
+        let n = wa * ka + wb * kb; wa = wa * ka / n; wb = wb * kb / n; r_k = r_k * min(ka, kb);
+    }
     let ca = sample(tex_a, gxa, gya); let cb = sample(tex_b, gxb, gyb);
     var stillw = 0.0;
     if ((pp.decisive & 2u) != 0u) {

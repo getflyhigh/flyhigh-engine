@@ -12,6 +12,8 @@ struct Par { H: u32, W: u32, hq: u32, wq: u32, f0: u32, v0: u32, fsx: f32, fsy: 
 @group(0) @binding(5) var<storage, read_write> outp: array<f16>;
 @group(0) @binding(6) var<uniform> pp: Par;
 
+// motion and visibility are read this many quarter cells in from the border, where the network's own are unreliable
+const EDGE_Q: f32 = 4.0;
 fn bil4(v00: f32, v01: f32, v10: f32, v11: f32, fx: f32, fy: f32) -> f32 {
     return (v00 * (1.0 - fx) + v01 * fx) * (1.0 - fy) + (v10 * (1.0 - fx) + v11 * fx) * fy;
 }
@@ -39,6 +41,10 @@ fn wb_s(ch: u32, y0: u32, y1: u32, x0: u32, x1: u32, ax: f32, ay: f32) -> f32 {
 fn cub1(x: f32) -> f32 { let a = -0.75; return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0; }   // |x| <= 1
 fn cub2(x: f32) -> f32 { let a = -0.75; return ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a; }   // 1 < |x| < 2
 fn cubw(t: f32) -> vec4<f32> { return vec4<f32>(cub2(t + 1.0), cub1(t), cub1(1.0 - t), cub2(2.0 - t)); }
+// 1 on the frame (pixel centres 0 .. W - 1), down to 0 a pixel beyond it, where a sample repeats the edge
+fn inside(gx: f32, gy: f32) -> f32 {
+    return clamp(min(min(gx, f32(pp.W) - 1.0 - gx), min(gy, f32(pp.H) - 1.0 - gy)) + 1.0, 0.0, 1.0);
+}
 fn clampx(v: i32) -> u32 { return u32(max(0, min(v, i32(pp.W) - 1))); }
 fn clampy(v: i32) -> u32 { return u32(max(0, min(v, i32(pp.H) - 1))); }
 // one bicubic row: WGSL forbids storage-pointer params, so A and B each get a copy
@@ -76,19 +82,29 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let qy0c = u32(max(0, min(qy0, i32(pp.hq) - 1))); let qy1c = u32(max(0, min(qy0 + 1, i32(pp.hq) - 1)));
     let qx0c = u32(max(0, min(qx0, i32(pp.wq) - 1))); let qx1c = u32(max(0, min(qx0 + 1, i32(pp.wq) - 1)));
 
-    let f0 = qflow(0u, qy0c, qy1c, qx0c, qx1c, qfx, qfy);
-    let f1 = qflow(1u, qy0c, qy1c, qx0c, qx1c, qfx, qfy);
-    let f2 = qflow(2u, qy0c, qy1c, qx0c, qx1c, qfx, qfy);
-    let f3 = qflow(3u, qy0c, qy1c, qx0c, qx1c, qfx, qfy);
-    let v0 = qvis(0u, qy0c, qy1c, qx0c, qx1c, qfx, qfy);
-    let v1 = qvis(1u, qy0c, qy1c, qx0c, qx1c, qfx, qfy);
-    let v2 = qvis(2u, qy0c, qy1c, qx0c, qx1c, qfx, qfy);
+    let my = clamp(iy, EDGE_Q, f32(pp.hq) - 1.0 - EDGE_Q); let mx = clamp(ix, EDGE_Q, f32(pp.wq) - 1.0 - EDGE_Q);
+    let my0 = i32(floor(my)); let mx0 = i32(floor(mx)); let mfy = my - f32(my0); let mfx = mx - f32(mx0);
+    let m_y0 = u32(max(0, min(my0, i32(pp.hq) - 1))); let m_y1 = u32(max(0, min(my0 + 1, i32(pp.hq) - 1)));
+    let m_x0 = u32(max(0, min(mx0, i32(pp.wq) - 1))); let m_x1 = u32(max(0, min(mx0 + 1, i32(pp.wq) - 1)));
+    let f0 = qflow(0u, m_y0, m_y1, m_x0, m_x1, mfx, mfy);
+    let f1 = qflow(1u, m_y0, m_y1, m_x0, m_x1, mfx, mfy);
+    let f2 = qflow(2u, m_y0, m_y1, m_x0, m_x1, mfx, mfy);
+    let f3 = qflow(3u, m_y0, m_y1, m_x0, m_x1, mfx, mfy);
+    let v0 = qvis(0u, m_y0, m_y1, m_x0, m_x1, mfx, mfy);
+    let v1 = qvis(1u, m_y0, m_y1, m_x0, m_x1, mfx, mfy);
+    let v2 = qvis(2u, m_y0, m_y1, m_x0, m_x1, mfx, mfy);
     let m = max(v0, max(v1, v2));
     let e0 = exp(v0 - m); let e1 = exp(v1 - m); let e2 = exp(v2 - m); let s = e0 + e1 + e2;
-    let wa_w = (e0 + 0.5 * e2) / s; let wb_w = (e1 + 0.5 * e2) / s;
+    var wa_w = (e0 + 0.5 * e2) / s; var wb_w = (e1 + 0.5 * e2) / s;
 
     let gxa = f32(x) + f0; let gya = f32(y) + f1;
     let gxb = f32(x) + f2; let gyb = f32(y) + f3;
+    // at a panning edge one source looks beyond the frame; the other one shows what is there
+    let ka = inside(gxa, gya); let kb = inside(gxb, gyb);
+    var rk_edge = 1.0;
+    if (min(ka, kb) < 1.0 && wa_w * ka + wb_w * kb > 1e-4) {
+        let n = wa_w * ka + wb_w * kb; wa_w = wa_w * ka / n; wb_w = wb_w * kb / n; rk_edge = min(ka, kb);
+    }
     let axx0 = i32(floor(gxa)); let axy0 = i32(floor(gya));
     let aax = gxa - f32(axx0); let aay = gya - f32(axy0);
     let ax0 = u32(max(0, min(axx0, i32(pp.W) - 1))); let ax1 = u32(max(0, min(axx0 + 1, i32(pp.W) - 1)));
@@ -111,7 +127,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         ca[c] = wa; cb[c] = wb; cr[c] = qr(c, qy0c, qy1c, qx0c, qx1c, qfx, qfy);
     }
-    var bwa = wa_w; var bwb = wb_w; var rk = 1.0;
+    var bwa = wa_w; var bwb = wb_w; var rk = rk_edge;
     var stillw = 0.0;
     var own = vec3<f32>(0.0);
     if ((pp.decisive & 2u) != 0u) {
@@ -142,7 +158,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if ((pp.decisive & 1u) != 0u) {
         let k = clamp((dot(abs(ca - cb), vec3<f32>(1.0 / 3.0)) - 0.04) / 0.08, 0.0, 1.0);
         let pa = select(0.0, 1.0, wa_w >= wb_w);
-        bwa = mix(wa_w, pa, k); bwb = mix(wb_w, 1.0 - pa, k); rk = 1.0 - k;
+        bwa = mix(wa_w, pa, k); bwb = mix(wb_w, 1.0 - pa, k); rk = rk_edge * (1.0 - k);
     }
     // static hook
     let o = clamp(mix(ca * bwa + cb * bwb + cr * rk, own, stillw), vec3<f32>(0.0), vec3<f32>(1.0));

@@ -339,6 +339,21 @@ fn keep_static_holds_a_counter_that_changes_in_place() {
 
 #[test]
 #[ignore]
+fn a_pan_keeps_its_edges() {
+    let Some(e) = engine() else { return };
+    // 24 px between the frames: a 12 px band at each side shows in one source only
+    let mut g = Generator::new(&e, Options::new(W, H)).unwrap();
+    g.push(&e, &frame(0.0), 2).unwrap();
+    let mid = g.push(&e, &frame(24.0), 2).unwrap().remove(0).rgba;
+    let truth = frame(12.0);
+    let band = |x0: u32, x1: u32| rect_mae(&mid, &truth, (x0, x1, 0, H));
+    let (left, right, middle) = (band(0, 12), band(W - 12, W), band(W / 4, 3 * W / 4));
+    eprintln!("pan MAE: left edge {left:.2}, right edge {right:.2}, middle {middle:.2}");
+    assert!(left.max(right) < 2.0, "the edges of a pan take the source that shows them");
+}
+
+#[test]
+#[ignore]
 fn fast_render_matches_the_exact_render() {
     let Some(e) = engine() else { return };
     // above 960 px, so the network runs at the 480-line rung and the fast render applies
