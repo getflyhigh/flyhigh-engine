@@ -112,8 +112,9 @@ pub struct PacerOptions {
         c = "mode (0 auto, 1 factor, 2 display Hz, 3 target), factor, target_fps"
     )]
     pub mode: RateMode,
-    /// The highest factor Auto may use.
-    #[option(values = "1 to 8")]
+    /// The highest factor Auto may use. Above 8 for displays past 500 Hz; a factor of more frames a second than the
+    /// queue holds over the delay steps down, so such a host raises `queue_capacity` too.
+    #[option(values = "1 to 32")]
     pub max_factor: u32,
     /// Auto capped at this many presentations per second: a strict ceiling, never raised to the 2x floor. With
     /// `limit_to_display` it comes down to a rate the display holds for whole ticks (100 on 180 Hz is 90) unless that

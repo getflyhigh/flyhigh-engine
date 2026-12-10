@@ -27,6 +27,10 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
 
+- Factors up to 32 (`max_factor`, `RateMode::Factor`; C `max_factor` / `factor`): a 60 fps game fills a 1000 Hz
+  display at x16, 842 presents a second, a 30 fps one at x32. The default stays 8. Auto also keeps a factor within
+  what the queue holds over the delay in every mode (it did only without `limit_to_display`), so a host that raises
+  `max_factor` raises `queue_capacity` too. With the defaults every recorded trace replays as before.
 - Static protection holds a HUD that changes in place: counters, timers, health bars (report 011). Their pixels
   never stayed unchanged for `static_frames` pairs and moved with the picture behind them. An 8 x 8 tile whose pixels
   keep standing while the picture moves is now screen-locked, and a pixel unchanged in the pair within 24 px of such a
@@ -52,6 +56,10 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- A display faster than 500 Hz was taken for an unmeasured one, so 60 Hz, and Auto generated nothing on 540 or
+  1000 Hz (report 012). Tick gaps from 0.5 ms count, a service interval from 0.9 ms is a display, and 480, 500, 540,
+  600, 750 and 1000 Hz are nominal rates. A 60 fps game in Auto with `low_latency`: 540 Hz 60 -> 421 presents a
+  second, 1000 Hz 60 -> 421.
 - With `low_latency` the delay climbed while a game or a desktop was at rest and took seconds to come down after it.
   A rest sends a frame now and then (a blinking cursor, a clock), which the Pacer took for a 2 fps source and sized
   the delay for: 0.25 ms more per frame up to `delay_max_ms`, 0.25 ms less per frame once play resumed. A source

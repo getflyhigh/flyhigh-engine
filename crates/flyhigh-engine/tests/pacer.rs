@@ -71,6 +71,31 @@ fn display_rates_snap_but_capacity_does_not() {
     assert_eq!(firefox.display_hz, 240.0);
     assert!((firefox.capacity_hz - 142.86).abs() < 0.01, "the host's 7 ms present limit caps the capacity");
     assert!(!measure_display_hz(100.0, 0.0).measured, "unmeasured displays are assumed 60 Hz");
+    for (ms, hz) in [(1000.0 / 540.0, 540.0), (1000.0 / 1000.0, 1000.0)] {
+        let m = measure_display_hz(ms, 0.0);
+        assert!(m.measured && m.display_hz == hz, "a {hz} Hz display is measured: {m:?}");
+    }
+}
+
+#[test]
+fn displays_past_500_hz_get_their_factors() {
+    let game = |hz: f64| synth(10_000.0, 60.0, 0.2, 0.4, move |_| 1000.0 / hz);
+    let opts = |max_factor| PacerOptions {
+        low_latency: true,
+        max_factor,
+        queue_capacity: 64,
+        mid_cost_seed_ms: 0.2,
+        pair_cost_seed_ms: 0.4,
+        ..PacerOptions::default()
+    };
+    for (hz, max_factor, at_least) in [(540.0, 8, 400), (1000.0, 8, 400), (1000.0, 16, 800)] {
+        let r = run(&game(hz), &opts(max_factor));
+        let per_second = presents_per_second(&r, 3);
+        let low = *per_second.iter().min().unwrap();
+        eprintln!("60 fps on {hz} Hz, max_factor {max_factor}: {per_second:?} presents a second");
+        assert!(low >= at_least, "{hz} Hz, max_factor {max_factor}: {low} presents a second");
+        assert_eq!(r.report.counters.drops, 0);
+    }
 }
 
 #[test]
@@ -215,7 +240,7 @@ fn options_validate_and_round_trip() {
     assert!(o.validate().is_ok());
     o.display_headroom = 1.5;
     assert_eq!(o.validate().unwrap_err().field, "display_headroom");
-    o = PacerOptions { mode: RateMode::Factor(9), ..PacerOptions::default() };
+    o = PacerOptions { mode: RateMode::Factor(33), ..PacerOptions::default() };
     assert_eq!(o.validate().unwrap_err().field, "mode");
     o = PacerOptions { spread: 0.2, ..PacerOptions::default() };
     assert_eq!(o.validate().unwrap_err().field, "spread");

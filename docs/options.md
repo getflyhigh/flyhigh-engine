@@ -77,7 +77,7 @@ The Pacer's settings: what to present on a display tick and what to generate for
 | Option | Default | Values | What it does, when to change it | C |
 |---|---|---|---|---|
 | `mode` | Auto | Auto, Factor(n), DisplayHz, Target(fps) | How many frames to generate per source frame: a fixed factor (exactly Nx), Auto (as many as the display and the GPU allow, capped by motion), the display's rate, or a target rate. Auto uses whole factors where the display runs at a whole multiple of the source rate, else an even grid on the display's ticks (24 fps on 60 Hz is 60 even pictures, not 48 uneven ones). | `mode (0 auto, 1 factor, 2 display Hz, 3 target), factor, target_fps` |
-| `max_factor` | 8 | 1 to 8 | The highest factor Auto may use. | `max_factor` |
+| `max_factor` | 8 | 1 to 32 | The highest factor Auto may use. Above 8 for displays past 500 Hz; a factor of more frames a second than the queue holds over the delay steps down, so such a host raises `queue_capacity` too. | `max_factor` |
 | `fps_limit` | off | off, or a rate | Auto capped at this many presentations per second: a strict ceiling, never raised to the 2x floor. With `limit_to_display` it comes down to a rate the display holds for whole ticks (100 on 180 Hz is 90) unless that costs over a third. Off = the display's rate. | `fps_limit (0 = off)` |
 | `lookahead` | off | on, off | Generate one source interval back (the Stream's video mode), so the real slot may still be re-timed. | `lookahead (0, 1)` |
 | `limit_to_display` | on | on, off | The measured refresh rate is a ceiling on the output rate. Off lets the GPU generate above it; the extra frames are superseded, not dropped. | `limit_to_display (0, 1)` |
