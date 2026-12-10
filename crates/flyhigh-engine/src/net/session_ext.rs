@@ -36,6 +36,7 @@ pub struct SessionExt {
     age_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>, // fast render + static: (slot A, slot B) -> age pass
     carry: Option<CarriedPair>,
     tile_step: std::cell::RefCell<Option<Step>>,
+    lock_steps: std::cell::RefCell<Option<[Step; 2]>>,
 }
 type FastRenderCache = HashMap<(usize, usize, usize), (Step, Buffer, RenderTexParams)>;
 #[repr(C)]
@@ -155,6 +156,7 @@ impl SessionExt {
             age_steps: Default::default(),
             carry: resources.carry.take(),
             tile_step: Default::default(),
+            lock_steps: Default::default(),
         }
     }
     /// built with `NetOpts::fast_render` (and an internal size below the frame size): generate with `mid_fast`
@@ -435,7 +437,12 @@ impl SessionExt {
             self.age_step(gpu, a, b, &mut s);
             return s;
         }
-        let counts = |st: &&Step| matches!(st, Step::Compute { pipe: "keep_static_age" | "age_tiles", .. });
+        let counts = |st: &&Step| {
+            matches!(
+                st,
+                Step::Compute { pipe: "keep_static_age" | "keep_static_tiles" | "keep_static_lock" | "age_tiles", .. }
+            )
+        };
         if self.plan_pair.iter().any(|st| counts(&st)) {
             // the exact path counts on the full-resolution tensors
             s.push(self.tex_in_cached(gpu, a.0, a.1, false));
@@ -492,6 +499,18 @@ impl SessionExt {
             }
         });
         s.push(clone_step(step));
+        let mut lock = self.lock_steps.borrow_mut();
+        let steps = lock.get_or_insert_with(|| {
+            let p = StaticParams { planes: 2, ..StaticParams::new(&self.net, self.w, self.h, self.wp, self.hp) };
+            let state = &self.env["static:state"].buf;
+            let tiles = self.wp.div_ceil(8) * self.hp.div_ceil(8);
+            let lock = workgroups_2d(self.wp, self.hp, 1);
+            [
+                gpu.compute_step("keep_static_tiles", &[], bytemuck::bytes_of(&p), state, (tiles.div_ceil(64), 1, 1)),
+                gpu.compute_step("keep_static_lock", &[state], bytemuck::bytes_of(&p), &age.buf, lock),
+            ]
+        });
+        s.extend(steps.iter().map(clone_step));
         if let Some(tiles) = self.env.get("fast:tiles") {
             let mut c = self.tile_step.borrow_mut();
             s.push(clone_step(c.get_or_insert_with(|| {

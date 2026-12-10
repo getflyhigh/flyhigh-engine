@@ -267,6 +267,76 @@ fn keep_static_after_a_still_camera_has_no_coincidence_ghost() {
     assert!(hud_mae(&on[k], &truth(k)) < 0.5, "the HUD is held again once verified over the motion");
 }
 
+fn with_counter(mut v: Vec<u8>, digit: usize) -> Vec<u8> {
+    const SEGMENTS: [&str; 10] =
+        ["abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg"];
+    for (seg, (x0, x1, y0, y1)) in "abcdefg".chars().zip([
+        (0, 24, 0, 2),
+        (22, 24, 0, 20),
+        (22, 24, 20, 40),
+        (0, 24, 38, 40),
+        (0, 2, 20, 40),
+        (0, 2, 0, 20),
+        (0, 24, 19, 21),
+    ]) {
+        if !SEGMENTS[digit % 10].contains(seg) {
+            continue;
+        }
+        for y in 140 + y0..140 + y1 {
+            for x in 194 + x0..194 + x1 {
+                let o = ((y * W + x) * 4) as usize;
+                v[o..o + 3].copy_from_slice(&[240, 240, 240]);
+            }
+        }
+    }
+    v
+}
+
+#[test]
+#[ignore]
+fn keep_static_holds_a_counter_that_changes_in_place() {
+    let Some(e) = engine() else { return };
+    // a pan of 12 px per frame under a counter that counts every 6 frames
+    let digit = |i: usize| i / 6;
+    let run = |keep: bool| {
+        let mut o = Options::new(W, H);
+        o.keep_static = keep;
+        o.static_frames = 8;
+        let mut g = Generator::new(&e, o).unwrap();
+        let mut mids = Vec::new();
+        for i in 0..36usize {
+            let out = g.push(&e, &with_counter(frame(i as f32 * 12.0), digit(i)), 2).unwrap();
+            if out.len() == 2 {
+                mids.push((i - 1, out[0].rgba.clone()));
+            }
+        }
+        mids
+    };
+    let (off, on) = (run(false), run(true));
+    let counter = (190, 222, 136, 184);
+    let held = |mids: &[(usize, Vec<u8>)]| {
+        let steady: Vec<f64> = mids
+            .iter()
+            .filter(|(k, _)| *k >= 12 && digit(*k) == digit(k + 1))
+            .map(|(k, img)| rect_mae(img, &with_counter(frame(*k as f32 * 12.0 + 6.0), digit(*k)), counter))
+            .collect();
+        steady.iter().sum::<f64>() / steady.len() as f64
+    };
+    let whole = |mids: &[(usize, Vec<u8>)]| {
+        let (k, img) = mids.last().unwrap();
+        mae(img, &with_counter(frame(*k as f32 * 12.0 + 6.0), digit(*k)))
+    };
+    eprintln!(
+        "counter between its changes, MAE: protection off {:.2}, on {:.2} | whole last frame: off {:.2}, on {:.2}",
+        held(&off),
+        held(&on),
+        whole(&off),
+        whole(&on)
+    );
+    assert!(held(&on) < 0.3 * held(&off), "the counter stands still between its changes");
+    assert!(whole(&on) <= whole(&off) + 0.05, "and the rest of the frame is not worse");
+}
+
 #[test]
 #[ignore]
 fn fast_render_matches_the_exact_render() {

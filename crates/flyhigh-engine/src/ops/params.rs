@@ -125,7 +125,8 @@ pub struct StaticParams {
     pub thr: f32,
     pub min_age: f32,
     pub use_mask: u32,
-    pub _b: u32,
+    /// keep_static_lock.wgsl: the state's per-pixel planes before its tile locks.
+    pub planes: u32,
 }
 impl StaticParams {
     /// Automatic protection (unchanged pixels age up to the protecting age) and / or the host's mask (age 255 at
@@ -140,7 +141,7 @@ impl StaticParams {
             thr: if net.keep_static { (net.static_tolerance.min(255) as f32 + 0.5) / 255.0 } else { 0.0 },
             min_age: net.protecting_age() as f32,
             use_mask: net.protection_mask as u32,
-            _b: 0,
+            planes: 0,
         }
     }
 }

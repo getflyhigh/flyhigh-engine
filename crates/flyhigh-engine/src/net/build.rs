@@ -670,9 +670,10 @@ pub(crate) fn build_network_with(
     let static_age = net.protects().then(|| gpu.frame_state((wp * hp) as usize));
     // counters of unchanged pairs and of moving surroundings; keep_static_age_tex.wgsl packs both in one plane
     let planes = if net.fast_render { 2 } else { 3 };
-    let static_state = static_age
-        .as_ref()
-        .map(|_| resources.static_state.get_or_insert_with(|| gpu.frame_state((planes * wp * hp) as usize)).clone());
+    let tile_locks = wp.div_ceil(8) * hp.div_ceil(8);
+    let static_state = static_age.as_ref().map(|_| {
+        resources.static_state.get_or_insert_with(|| gpu.frame_state((planes * wp * hp + tile_locks) as usize)).clone()
+    });
     if let Some(st) = &static_state {
         env.insert("static:state".into(), Tensor { buf: st.clone(), c: planes, h: hp, w: wp, c0: 0, scale: 1.0 });
     }
@@ -689,6 +690,17 @@ pub(crate) fn build_network_with(
             bytemuck::bytes_of(&static_p),
             age,
             &[mask.as_deref().unwrap_or(&gpu.zero), static_state.as_deref().expect("state beside the age")],
+            workgroups_2d(wp, hp, 1),
+        ));
+        let state = static_state.as_deref().expect("state beside the age");
+        let lock_p = StaticParams { planes, ..static_p };
+        let groups = (tile_locks.div_ceil(64), 1, 1);
+        plan.push(gpu.compute_step("keep_static_tiles", &[], bytemuck::bytes_of(&lock_p), state, groups));
+        plan.push(gpu.compute_step(
+            "keep_static_lock",
+            &[state],
+            bytemuck::bytes_of(&lock_p),
+            age,
             workgroups_2d(wp, hp, 1),
         ));
         let (th, tw) = (hp / 8, wp / 8);

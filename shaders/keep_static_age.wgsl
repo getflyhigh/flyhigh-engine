@@ -7,7 +7,7 @@ struct P { w: u32, h: u32, wp: u32, hp: u32, thr: f32, min_age: f32, use_mask: u
 @group(0) @binding(3) var<uniform> p: P;
 // protection mask (option protection_mask): 1 = never interpolate, read as age 255; zeros when use_mask is 0
 @group(0) @binding(4) var<storage, read> mask: array<f16>;
-@group(0) @binding(5) var<storage, read_write> state: array<f16>;   // [3][hp][wp]
+@group(0) @binding(5) var<storage, read_write> state: array<f16>;   // [3][hp][wp], then a lock per 8 x 8 tile
 
 // state: [0] unchanged pairs, [1] those with change around the pixel (3 x 3 or 8 rays at 4..32 px), [2] the run
 const R: i32 = 1;
