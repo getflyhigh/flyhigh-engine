@@ -21,7 +21,7 @@
       "id": "flyhighfg-v6p",
       "name": "FlyHighFG v6p",
       "task": "interpolation",
-      "note": "shipped through 0.14.0 (its release archives carry it); v6s is v6p fine-tuned 20k steps for one iteration on precise motion's lifted level",
+      "note": "shipped through 0.14.0 (its release archives carry it)",
       "shipped": false
     },
     {

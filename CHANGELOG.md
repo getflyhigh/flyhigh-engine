@@ -9,12 +9,9 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
-- Precise motion runs two iterations on the lifted level again, now with the v6s weights. The one iteration of 0.15.0
-  lost on game footage with a HUD: recorded CS2 sessions with a 30 fps source 31.42 -> 31.15 dB against v6p at two,
-  all recorded game sessions 30.74 -> 30.54. v6s at two against v6p at two, x2, fast render: UVG 33.84 -> 34.01 dB
-  (LPIPS 0.1585 -> 0.1565), CS2 60 fps 32.06 -> 32.34 (0.1160 -> 0.1097), CS2 30 fps 29.64 -> 29.78, recorded game
-  sessions 30.74 -> 30.75 (0.1423 -> 0.1402), synthetic 35.45 -> 35.68, compressed video +0.09. The pair at 1080p
-  costs as in 0.14.0 again (1.18 ms on an RTX 4090).
+- Precise motion runs two iterations on its lifted level again. The single iteration of 0.15.0 lost quality on game
+  footage with a HUD; with two, the v6s weights are ahead of v6p on every bench set. The pair costs what it did in
+  0.14.0.
 
 ## [0.15.0] - 2026-12-10
 
@@ -22,82 +19,37 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - `set_gpu_priority(GpuPriority::Realtime)` (C `fh_set_gpu_priority`, C ABI 1.4; Python `set_gpu_priority`, C++
   `fh::setGpuPriority`): on Windows the process's GPU work goes ahead of other processes', a game's frames included.
-  RTX 4060 Ti, another process saturating the GPU, a 1080p pair and in-between from submission to done: 18.3 ms at
-  the normal priority (8.3 with the GPU to itself), 18.0 at the scheduler's high class, 8.4 at realtime, which needs
-  no administrator rights. Elsewhere it does nothing and says so.
+  It needs no administrator rights. Elsewhere it does nothing and says so.
 - `Pacer::poll(now)` and `Pacer::next_due_ms()` (C `fh_pacer_poll` / `fh_pacer_next_due`, C ABI 1.4; JavaScript
   `poll` / `nextDue`, Python `poll` / `next_due`, C++ `poll` / `nextDue`): a host that can present at any moment
-  (tearing, or a variable refresh rate) polls after each generated frame and when the next one is due, and frames
-  go out then instead of on the next display tick. Ticks still measure the display.
+  (tearing, or a variable refresh rate) shows frames when they are due instead of on the next display tick. Ticks
+  still measure the display.
 - `PacerOptions::spread` (C `FhPacerOptions.spread`, ABI 1.4), with `low_latency`: the share of a source interval its
-  in-betweens and the next source frame take. Below 1 the source frame is shown sooner by the rest, the in-betweens
-  move towards it in time and on screen, and a late source frame holds back only itself instead of every frame
-  keeping a reserve for the arrival jitter. Never below a tick per frame (half a tick when the host polls), so on a
-  display with no room it stays 1. Default 1, which schedules as before. A recorded 64 fps game at x2 on 240 Hz with
-  the work of a mid-range GPU (pair 0.3 ms, frame 2.6): source frames on screen 12.3 ms after their arrival on ticks,
-  10.0 polled, 6.5 polled with `spread` 0.5; in-betweens 5.4, 3.2 and 3.2; every in-between shown, no drops. The
-  other recorded game session: 12.8, 9.2 and 5.9 ms; in-betweens 5.6, 3.0 and 2.9.
+  in-betweens and the next source frame take. Below 1 the source frame is shown sooner and a late source frame holds
+  back only itself. Never below a tick per frame (half a tick when the host polls). Default 1, which schedules as
+  before.
 
 ### Changed
 
-- The shipped weights are v6s: v6p fine-tuned 20k steps through the cascade (3004 new 1080p CS2 triplets cut from
-  240 fps captures, the demo the CS2 sets score on held out) for one iteration on precise motion's lifted level,
-  which precise now runs (two before): the pair at 1080p costs 1.18 -> 0.94 ms on an RTX 4090. Bench, x2, fast
-  render: precise v6s at one iteration against precise v6p at two, UVG 33.84 -> 33.87 dB (LPIPS 0.1585 -> 0.1582),
-  CS2 60 fps 32.06 -> 32.20 (0.1160 -> 0.1123), CS2 30 fps 29.64 -> 29.68, compressed video equal, synthetic
-  35.45 -> 35.30 (LPIPS better); without precise motion v6s against v6p: UVG +0.07, CS2 +0.14 / +0.04, synthetic
-  +0.15, anime equal. The 0.14.0 release archives carry v6p.
-- Static protection holds a HUD that changes in place: counters, timers, health bars (report 011). Their pixels
-  never stayed unchanged for `static_frames` pairs and moved with the picture behind them. An 8 x 8 tile whose pixels
-  keep standing while the picture moves is now screen-locked, and a pixel unchanged in the pair within 24 px of such a
-  tile is held at once. That includes a digit just lit, which has no history of its own. A seven-segment counter
-  changing every 6 frames over a 12 px pan: error between its changes 9.26 -> 3.21 (18.99 without protection),
-  with the static HUD, line art on a pan and the first pair after a still camera as before.
-- A long plan reaches the GPU while the CPU still records it: its first 24 steps are submitted at once, the rest
-  after (about 1.5 us of recording a step). 1080p x2 on an RTX 4090, wall time per source frame from the push to
-  the GPU idle: 2.19 -> 1.99 ms with precise motion, 1.29 -> 1.12 ms on the fast render. Frames are unchanged.
-- The GMHS stage costs less than half of what it did, with the same frames: the fit keeps its 36 sums in registers
-  and reduces them four at a time (9 tree reductions per pass instead of 36), its solve sums the workgroup partials
-  on 36 threads instead of 4, and each box filter thread makes four neighbouring outputs from one pass over their
-  joint window (each output still adds its taps in order). The pair stage with precise motion at 1080p on an RTX
-  4090: 1.35 -> 1.15 ms of GPU time.
-- A new autotune candidate for the tensor-core direct convolution, `direct2` (`fdirect32k2`): two subgroups a
-  workgroup, each running half the K loop, their sums added in the epilogue. On the small layers of precise motion
-  it keeps twice the subgroups in flight and is about 10 % faster (155 -> 48 channels at 176 x 100: 0.106 -> 0.093
-  ms on an RTX 4090; four subgroups were slower again). The pair with precise motion at 1080p: 1.15 -> 1.11 ms, the
-  mid network 0.39 -> 0.37 ms. Its sums add in another order, so its frames differ from the one-subgroup kernel's
-  within rounding (71.7 dB on a 1080p frame).
-- `pacer::trace::replay_host` takes a `Host` (GPU time, `pair_ready`, and now a host that polls); `flyhigh-dev replay
+- New model weights, v6s, and precise motion runs one iteration on its lifted level (two before), which makes the
+  1080p pair about a fifth faster.
+- Static protection also holds HUD elements that change in place: counters, timers, health bars.
+- A faster pair stage, with the same frames: a long plan reaches the GPU while the CPU still records it, and the GMHS
+  stage costs less than half of what it did. A new autotune candidate for the tensor-core direct convolution
+  (`direct2`) is about 10 % faster on small layers; its frames differ from the other kernel's within rounding.
+- `pacer::trace::replay_host` takes a `Host` (GPU time, `pair_ready`, and a host that polls); `flyhigh-dev replay
   --poll` replays a trace as such a host.
-- Factors up to 32 (`max_factor`, `RateMode::Factor`; C `max_factor` / `factor`): a 60 fps game fills a 1000 Hz
-  display at x16, 842 presents a second, a 30 fps one at x32. The default stays 8. Auto also keeps a factor within
-  what the queue holds over the delay in every mode (it did only without `limit_to_display`), so a host that raises
-  `max_factor` raises `queue_capacity` too. With the defaults every recorded trace replays as before.
+- Factors up to 32 (`max_factor`, `RateMode::Factor`; C `max_factor` / `factor`); the default stays 8. Auto keeps a
+  factor within what the queue holds in every mode, so a host that raises `max_factor` raises `queue_capacity` too.
 
 ### Fixed
 
-- With `low_latency` the delay climbed while a game or a desktop was at rest and took seconds to come down after it.
-  A rest sends a frame now and then (a blinking cursor, a clock), which the Pacer took for a 2 fps source and sized
-  the delay for: 0.25 ms more per frame up to `delay_max_ms`, 0.25 ms less per frame once play resumed. A source
-  slower than 10 fps now leaves the delay where it is. A 60 fps game after 60 s of a frame every 500 ms: 48 -> 19 ms
-  0.1 s after it resumes, after 300 s 168 -> 19 (19 without a rest).
-- Precise motion at an internal size of 856 x 480 (the default rung of 1080p and above, when a host sets it with
-  `precise_motion`) failed to build: a pooled level of 27 x 45 made a tensor of an odd count of f16 elements, and a
-  storage binding must be a whole number of 4-byte words. Tensor buffers are rounded up to one.
-- `Session::pair_timed` (C `fh_session_pair_timed`, Python `pair_timed`) did not make its pair the session's pair: a
-  `mid` or `mid_timed` right after it on a new session failed with "pair two input slots first", and on an older one
-  generated from the pair before. `pair_timed_begin` already did.
-- A display faster than 500 Hz was taken for an unmeasured one, so 60 Hz, and Auto generated nothing on 540 or
-  1000 Hz (report 012). Tick gaps from 0.5 ms count, a service interval from 0.9 ms is a display, and 480, 500, 540,
-  600, 750 and 1000 Hz are nominal rates. A 60 fps game in Auto with `low_latency`: 540 Hz 60 -> 421 presents a
-  second, 1000 Hz 60 -> 421.
-- The edges of a pan doubled and smeared (report 010). There a band is visible in one source only, but the render
-  blended in the other source too, sampled beyond the frame as a repeat of its edge column, and the network's motion
-  near the border fell short. A source sampled beyond the frame now gets no weight, and motion and visibility are
-  read four quarter cells in from the border. The report's 1920 x 1080 pan of 24 px, PSNR in the 8 px at each side:
-  network at 848 x 480 21.6 / 21.2 -> 23.9 / 27.4 dB, at full size 30.2 / 25.9 -> 35.3 / 33.8. On the bench sets
-  the frame as a whole is unchanged: UVG 33.42 = 33.42, synthetic +0.20 dB, anime +0.09, CS2 at 30 fps -0.06 dB
-  with LPIPS 0.1588 -> 0.1585, compressed video within 0.01.
+- With `low_latency` the presentation delay climbed while the source was at rest (a blinking cursor, a clock) and
+  took seconds to come down once it moved again.
+- Precise motion at an internal size of 856 x 480 failed to build.
+- `Session::pair_timed` (C `fh_session_pair_timed`, Python `pair_timed`) did not make its pair the session's pair.
+- A display faster than 500 Hz was taken for a 60 Hz one, so Auto generated nothing on 540 or 1000 Hz.
+- The edges of a pan doubled and smeared: the render blended in a source that has nothing there.
 
 ## [0.14.0] - 2026-12-09
 
