@@ -692,6 +692,29 @@ fn a_fixed_factor_and_a_cut_keep_the_source_frames() {
 }
 
 #[test]
+fn a_fixed_factor_at_the_gpu_limit_holds_instead_of_flapping() {
+    // x8 asked of 60 fps: x4 alternately just over and just under the budget every 2 s, then the work halves
+    let mut trace = synth(26_000.0, 60.0, 2.65, 5.5, |_| 1000.0 / 240.0);
+    for e in &mut trace.events {
+        if let TraceEvent::Cost { t, stage, ms } = e {
+            let (mid, pair) = if *t >= 12_000.0 {
+                (1.3, 2.7)
+            } else if (*t / 2000.0) as u32 % 2 == 1 {
+                (3.1, 6.2)
+            } else {
+                (2.65, 5.5)
+            };
+            *ms = if *stage == Stage::Mid { mid } else { pair };
+        }
+    }
+    let r = run(&trace, &PacerOptions { mode: RateMode::Factor(8), ..PacerOptions::default() });
+    let factors: Vec<u32> = r.seconds.iter().map(|s| s.factor).collect();
+    assert!(factors[3..12].iter().all(|f| *f == 3), "held below the edge: {factors:?}");
+    // as high as the queue holds, which caps x8 at 60 fps with the defaults
+    assert_eq!(*factors.last().unwrap(), 6, "back up once the work fits: {factors:?}");
+}
+
+#[test]
 fn trace_json_round_trips() {
     let trace = synth(1000.0, 24.0, 2.0, 3.0, |_| 1000.0 / 60.0);
     let text = trace.to_json();

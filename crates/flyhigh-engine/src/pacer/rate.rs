@@ -397,18 +397,41 @@ pub fn fixed_factor(
     unique_interval_ms: f64,
     source_interval_ms: f64,
 ) -> (u32, bool) {
+    let costs = FixedCosts { mid_ms, present_ms, pair_ms, source_hz, unique_interval_ms, source_interval_ms };
+    let n = fixed_factor_within(requested, 0.9, costs);
+    (n, fixed_factor_runs(n, costs))
+}
+
+/// What a fixed factor's work is weighed against.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FixedCosts {
+    pub(crate) mid_ms: f64,
+    pub(crate) present_ms: f64,
+    pub(crate) pair_ms: f64,
+    pub(crate) source_hz: f64,
+    pub(crate) unique_interval_ms: f64,
+    pub(crate) source_interval_ms: f64,
+}
+
+/// The highest factor up to `requested` whose work fits `share` of the interval (2 at least).
+pub(crate) fn fixed_factor_within(requested: u32, share: f64, costs: FixedCosts) -> u32 {
     let mut n = requested.max(1);
-    while n > 2
-        && (unique_interval_cost(n, mid_ms, present_ms, source_hz, pair_ms, unique_interval_ms)
-            > unique_interval_ms * 0.9
-            || active_interval_cost(n, mid_ms, present_ms, pair_ms) > source_interval_ms * 0.9)
-    {
+    while n > 2 && !fixed_factor_fits(n, share, costs) {
         n -= 1;
     }
-    let run = unique_interval_cost(n, mid_ms, present_ms, source_hz, pair_ms, unique_interval_ms)
-        <= unique_interval_ms * 1.15
-        && active_interval_cost(n, mid_ms, present_ms, pair_ms) <= source_interval_ms * 1.15;
-    (n, run)
+    n
+}
+
+/// Whether factor `n` runs at all: its work within 15 % over the interval.
+pub(crate) fn fixed_factor_runs(n: u32, costs: FixedCosts) -> bool {
+    fixed_factor_fits(n, 1.15, costs)
+}
+
+fn fixed_factor_fits(n: u32, share: f64, costs: FixedCosts) -> bool {
+    let c = costs;
+    unique_interval_cost(n, c.mid_ms, c.present_ms, c.source_hz, c.pair_ms, c.unique_interval_ms)
+        <= c.unique_interval_ms * share
+        && active_interval_cost(n, c.mid_ms, c.present_ms, c.pair_ms) <= c.source_interval_ms * share
 }
 
 /// How far ahead of their arrival source frames are shown: the pair lookahead (exact modes), the pair and two

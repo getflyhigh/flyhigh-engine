@@ -24,8 +24,8 @@ use plan::{plan_source_cadence, Kind, Slot};
 pub use queue::Frame;
 use queue::{Entry, PresentationQueue, Selection};
 use rate::{
-    auto_factor, fixed_factor, pair_gpu_cost, presentation_delay_ms, resolve_output_rate, AutoInputs, RateInputs,
-    RateStabilizer,
+    auto_factor, fixed_factor_runs, fixed_factor_within, pair_gpu_cost, presentation_delay_ms, resolve_output_rate,
+    AutoInputs, FixedCosts, RateInputs, RateStabilizer,
 };
 pub use rate::{ClampReason, OutputPlan, RateMode, RateState};
 use serde::{Deserialize, Serialize};
@@ -345,6 +345,9 @@ const AUTO_GRID_VOTES: u32 = 4;
 const AUTO_GRID_MIN_RATIO: f64 = 1.15;
 const LIMIT_GRID_MIN_SHARE: f64 = 0.66;
 const AUTO_HOLD_MS: f64 = 1000.0;
+/// A fixed factor stepped down under the GPU budget rises again only once the higher one fits this share of the interval:
+/// at the budget's edge the measured costs wobble across it every interval.
+const FIXED_RISE_SHARE: f64 = 0.8;
 /// Long enough to describe the scene, not one camera move, so a run of moves keeps one factor.
 const MOTION_CEILING_MS: f64 = 3000.0;
 /// Longer than any jitter backlog.
@@ -511,6 +514,8 @@ pub struct Pacer {
     /// Since when Auto has asked for a higher (true) or a lower factor than the one in use.
     auto_candidate: Option<(bool, f64)>,
     auto_changed_at: f64,
+    /// The fixed factor in use under the GPU budget.
+    fixed_n: Option<u32>,
     auto_exact: bool,
     auto_exact_votes: u32,
     /// The latest time any event carried: what the report's `settle_active` is judged at before the first tick.
@@ -568,6 +573,7 @@ impl Pacer {
             factor: 2,
             auto_candidate: None,
             auto_changed_at: f64::NEG_INFINITY,
+            fixed_n: None,
             auto_exact: false,
             auto_exact_votes: 0,
             seen: f64::NEG_INFINITY,
@@ -606,6 +612,7 @@ impl Pacer {
             self.control.reset(now, &self.control_opts);
             self.delay_ms = opts.start_delay_ms();
             self.reset_output_cadence(true);
+            self.fixed_n = None;
         }
         Ok(())
     }
@@ -626,6 +633,7 @@ impl Pacer {
         self.motion_ceiling_at = f64::NEG_INFINITY;
         self.auto_candidate = None;
         self.auto_changed_at = f64::NEG_INFINITY;
+        self.fixed_n = None;
         self.last_pts = None;
         self.prev = None;
         self.prev2 = None;
@@ -1637,6 +1645,25 @@ impl Pacer {
         self.job = Some(Job { requests, next: 0 });
     }
 
+    fn fixed_held_factor(&mut self, requested: u32, source_hz: f64, interval_ms: f64) -> u32 {
+        let costs = FixedCosts {
+            mid_ms: self.mid_cost(),
+            present_ms: self.present_cost.value(),
+            pair_ms: self.pair_cost(),
+            source_hz,
+            unique_interval_ms: self.source.unique_ms(),
+            source_interval_ms: interval_ms,
+        };
+        let fits = |share| fixed_factor_within(requested, share, costs);
+        let cap = fits(0.9);
+        let n = match self.fixed_n.map(|n| n.min(requested)) {
+            Some(held) if cap >= held => held.max(fits(FIXED_RISE_SHARE)),
+            _ => cap,
+        };
+        self.fixed_n = Some(n);
+        n
+    }
+
     fn plan_factor_interval(&mut self, now: f64, iv: &SourceInterval) {
         let (prev, cur) = (iv.prev, iv.cur);
         let (mid, pair, present) = (self.mid_cost(), self.pair_cost(), self.present_cost.value());
@@ -1660,8 +1687,16 @@ impl Pacer {
             RateMode::Factor(f) => {
                 // no more in flight than the queue holds, or each new one evicts the frame about to be shown
                 let by_queue = (self.queue.capacity_hz(self.delay_ms) / source_hz.max(1.0)).floor().max(1.0) as u32;
-                let f = f.min(by_queue);
-                let (n, run) = fixed_factor(f, mid, present, pair, source_hz, self.source.unique_ms(), iv.wall_pair);
+                let n = self.fixed_held_factor(f, source_hz, self.source.wall_ms()).min(by_queue);
+                let costs = FixedCosts {
+                    mid_ms: mid,
+                    present_ms: present,
+                    pair_ms: pair,
+                    source_hz,
+                    unique_interval_ms: self.source.unique_ms(),
+                    source_interval_ms: iv.wall_pair,
+                };
+                let run = fixed_factor_runs(n, costs);
                 (n, run, false)
             }
             RateMode::DisplayHz | RateMode::Target(_) => unreachable!("exact modes planned above"),
