@@ -268,8 +268,8 @@ pub fn active_interval_cost(factor: u32, mid_ms: f64, present_ms: f64, pair_ms: 
     pair_gpu_cost(mids, 1.0 + mids as f64, mid_ms, present_ms, pair_ms)
 }
 
-/// The largest factor: seven in-betweens per source frame, 30 fps on a 240 Hz display.
-pub const MAX_FACTOR: u32 = 8;
+/// The largest factor: 31 in-betweens per source frame, a 30 fps game on a 1000 Hz display.
+pub const MAX_FACTOR: u32 = 32;
 /// The motion levels of the ceiling (mean cell difference): above them Auto's factor is capped at 4, 3 and 2.
 pub(crate) const MOTION_LEVELS: [f64; 3] = [16.0, 28.0, 45.0];
 
@@ -326,7 +326,8 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
     let pair = i.pair_cost_ms.max(0.0);
     let active_interval = if i.source_hz > 0.0 { 1000.0 / i.source_hz } else { i.wall_interval_ms };
     let unique = i.unique_interval_ms;
-    let mut factor = i.max_factor.clamp(1, MAX_FACTOR);
+    let top = i.max_factor.clamp(1, MAX_FACTOR);
+    let mut factor = top;
     while factor > 2
         && (unique_interval_cost(factor, mid, 0.0, i.source_hz, pair, unique) > unique * 0.85
             || active_interval_cost(factor, mid, 0.0, pair) > active_interval * 0.85)
@@ -339,13 +340,13 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
         let display_hz = auto_display_budget_hz(i.source_hz, i.display_capacity_hz, i.headroom);
         // cap at the decoded cadence: duplicate-heavy averages can hide a one-interval overload
         factor = cap_factor_for_display(factor, i.source_hz, i.source_hz, display_hz);
-    } else {
-        let by_queue = (i.queue_capacity_hz / i.source_hz.max(1.0)).floor().max(1.0) as u32;
-        factor = factor.min(by_queue).max(1);
     }
+    // more in flight than the queue holds and each new frame evicts the one about to be shown
+    let by_queue = (i.queue_capacity_hz / i.source_hz.max(1.0)).floor().max(1.0) as u32;
+    factor = factor.min(by_queue).max(1);
     let [above_4, above_3, above_2] = MOTION_LEVELS;
     let motion_ceiling = if !i.motion_adaptive {
-        MAX_FACTOR
+        top
     } else if i.motion_avg > above_2 {
         2
     } else if i.motion_avg > above_3 {
@@ -353,15 +354,15 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
     } else if i.motion_avg > above_4 {
         4
     } else {
-        MAX_FACTOR
+        top
     };
     factor = factor.min(motion_ceiling);
     // a factor that does not divide n judders (x3 of 60 fps on 240 Hz); an uneven one stays only below half the rate
     let mut even_of = None;
     if i.even_cadence && i.limit_to_display {
         if let Some(n) = display_multiple(i.cadence_hz, i.display_hz) {
-            let motion_even = (motion_ceiling..=MAX_FACTOR).find(|f| n % f == 0).unwrap_or(motion_ceiling);
-            let ceiling = gpu_factor.min(motion_even).min(MAX_FACTOR);
+            let motion_even = (motion_ceiling..=top).find(|f| n % f == 0).unwrap_or(motion_ceiling);
+            let ceiling = gpu_factor.min(motion_even);
             let fits = |f: u32| f as f64 * i.cadence_hz <= i.display_capacity_hz * (1.0 + CADENCE_TOLERANCE);
             // x1 is never the even choice: no in-betweens at all is worse than any uneven rate
             if let Some(even) = (2..=ceiling).rev().find(|&f| n % f == 0 && fits(f)) {

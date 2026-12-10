@@ -3,7 +3,10 @@
 use serde::{Deserialize, Serialize};
 
 /// Refresh rates a measured interval snaps to when it is within 3 %.
-pub const DISPLAY_RATES: [f64; 12] = [360.0, 240.0, 180.0, 165.0, 144.0, 120.0, 100.0, 90.0, 75.0, 72.0, 60.0, 50.0];
+pub const DISPLAY_RATES: [f64; 18] = [
+    1000.0, 750.0, 600.0, 540.0, 500.0, 480.0, 360.0, 240.0, 180.0, 165.0, 144.0, 120.0, 100.0, 90.0, 75.0, 72.0, 60.0,
+    50.0,
+];
 pub(crate) const NOMINAL_RATE_TOLERANCE: f64 = 0.03;
 const SAMPLE_RELATIVE_TOLERANCE: f64 = 0.08;
 const SAMPLE_QUANTIZATION_MS: f64 = 1.05;
@@ -45,7 +48,7 @@ pub(crate) fn nearest_rate(rates: &[f64], v: f64) -> f64 {
 /// `host_min_present_ms` is the host's own limit on present spacing, 0 for none.
 pub fn measure_display_hz(floor_ms: f64, host_min_present_ms: f64) -> DisplayMeasure {
     let host_cap = if host_min_present_ms > 0.0 { 1000.0 / host_min_present_ms } else { f64::INFINITY };
-    if !(floor_ms > 2.0 && floor_ms < 90.0) {
+    if !(floor_ms > 0.9 && floor_ms < 90.0) {
         return DisplayMeasure { measured: false, raw_hz: 0.0, display_hz: 60.0, capacity_hz: 60f64.min(host_cap) };
     }
     let raw_hz = 1000.0 / floor_ms;
@@ -130,9 +133,9 @@ impl DisplayEstimator {
         self.host_min_present_ms = ms.max(0.0);
     }
 
-    /// One gap between consecutive ticks. Returns the gap when it is a usable sample (1 to 100 ms).
+    /// One gap between consecutive ticks. Returns the gap when it is a usable sample (0.5 to 100 ms).
     pub fn sample(&mut self, d: f64) -> Option<f64> {
-        if d > 1.0 && d < 100.0 {
+        if d > 0.5 && d < 100.0 {
             // pessimist: believe slowdowns fast, speedups slowly, so Auto cannot re-inflate on a lull
             self.tick_ms = if self.tick_ms == 0.0 {
                 d
