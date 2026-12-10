@@ -5,6 +5,22 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Added
+
+- `precise_motion` auto, with `precise_budget_ms` (default 4 ms): a stream builds with precise motion, times its pair
+  at the warm-up and keeps it when the pair fits the budget, else rebuilds with the plain pair stage, keeping its
+  slots, imported textures and mask. GPUs with room get the more precise motion without the host measuring, weaker
+  ones lose nothing. The stream report gives `precise_motion` and `precise_pair_ms`. A device without GPU timestamps
+  runs the plain pair stage. C: `precise_motion = 2` and the new `precise_budget_ms` field of `FhSessionOptions`
+  (C ABI 1.6), settled by `fh_stream_warm_up`; browser: `preciseMotion: 'auto'`, `preciseBudgetMs`, and
+  `await stream.settlePrecise()` after `warmUp` (the `warmUp` helper of `adapters.js` does it); Python:
+  `precise_motion="auto"`, `precise_budget_ms`.
+
+### Changed
+
+- `SessionOptions::precise_motion` is a `PreciseMotion` (`Off`, `On`, `Auto`) instead of a `bool`; the environment
+  variable `FH_PRECISE` also takes `auto`.
+
 ## [0.16.0] - 2026-12-11
 
 ### Added

@@ -240,9 +240,13 @@ pub struct NetOpts {
     /// fine iterations at each cascade level above the coarsest, coarse to fine
     pub cascade_iters: [u32; 3],
 }
-/// The default of `SessionOptions::precise_motion`: off, FH_PRECISE=1 turns it on.
-pub fn precise_default() -> bool {
-    std::env::var("FH_PRECISE").is_ok_and(|v| v.trim() == "1")
+/// The default of `SessionOptions::precise_motion`: off; FH_PRECISE=1 turns it on, FH_PRECISE=auto to auto.
+pub fn precise_default() -> crate::PreciseMotion {
+    match std::env::var("FH_PRECISE").as_deref().map(str::trim) {
+        Ok("1") => crate::PreciseMotion::On,
+        Ok("auto") => crate::PreciseMotion::Auto,
+        _ => crate::PreciseMotion::Off,
+    }
 }
 /// Whether precise motion applies to a frame: above 1280 px on the long side only, where its 800-line rung is
 /// smaller than the frame; smaller frames keep the plain pair stage.
@@ -305,6 +309,9 @@ pub const DEFAULT_STATIC_TOLERANCE: u32 = 4;
 /// Default `static_frames`: about 130 ms of a 60 fps source, long enough that an object passing over a background
 /// does not qualify.
 pub const DEFAULT_STATIC_FRAMES: u32 = 8;
+/// Default `precise_budget_ms`: a quarter of a 60 fps source interval, which a mid-range GPU's precise pair at 1080p
+/// and 1440p fits, with static protection, and an integrated GPU's does not.
+pub const DEFAULT_PRECISE_BUDGET_MS: f64 = 4.0;
 /// The library-wide default repair level (safe: natural video and games unchanged, fixes fences / window grids).
 pub const DEFAULT_REPAIR: u32 = 1;
 impl NetOpts {

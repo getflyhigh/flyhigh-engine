@@ -46,14 +46,14 @@ pub use ops::render::{RenderInputs, RenderOpts};
 pub use ops::step::{clone_step, plan_dump, workgroups_2d, Binding, OpOutput, Step, StepMeta};
 pub use ops::tensor::Tensor;
 pub use options::{
-    default_internal, EngineOptions, NetOpts, OptionsError, Precision, DEFAULT_REPAIR, DEFAULT_STATIC_FRAMES,
-    DEFAULT_STATIC_TOLERANCE,
+    default_internal, EngineOptions, NetOpts, OptionsError, Precision, DEFAULT_PRECISE_BUDGET_MS, DEFAULT_REPAIR,
+    DEFAULT_STATIC_FRAMES, DEFAULT_STATIC_TOLERANCE,
 };
 
 pub use engine::{DeviceInfo, Engine, EngineReport, KernelClass};
 pub use gpu::dxc::ShaderCompiler;
 pub use model::{Model, ModelInfo};
-pub use session::{Internal, RenderSampling, Session, SessionOptions, SessionReport, StaticProtection};
+pub use session::{Internal, PreciseMotion, RenderSampling, Session, SessionOptions, SessionReport, StaticProtection};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod api;

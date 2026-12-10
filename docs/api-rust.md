@@ -77,6 +77,12 @@ natively) to see the once-per-pair linear-path setup and the frame render separa
 mids, and classifications. Details:
 [ARCHITECTURE.md](../ARCHITECTURE.md).
 
+`SessionOptions { precise_motion: PreciseMotion::Auto, precise_budget_ms, .. }`: `stream.warm_up(gpu)` times the
+precise pair and keeps precise motion when it fits the budget, else rebuilds the generator with the plain pair stage
+(slots, imported textures and the mask stay); `report().precise_motion` and `precise_pair_ms` say which and why. In a
+browser, where the GPU time comes back asynchronously, `precise_probe` gives the steps to time and `precise_settle`
+takes the result (`settle_precise().await` does both).
+
 Native Metal resolves timestamp counters only after the sampling submission completes. Native asynchronous hosts
 must keep polling the device until the result is ready; the blocking methods handle both submissions.
 

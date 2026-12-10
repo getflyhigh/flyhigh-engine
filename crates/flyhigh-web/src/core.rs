@@ -4,11 +4,12 @@
 //! rejected. Each `FhEngine.create` makes a device.
 use crate::pacer::{from_js, from_js_snake, to_js};
 use flyhigh_engine::gpu::readback::Readback;
-use flyhigh_engine::stream::{Classification, Generated, Push, Shown, Stream, StreamOptions};
+use flyhigh_engine::stream::{Classification, Generated, Push, Shown, Stream, StreamOptions, PRECISE_PROBE_RUNS};
 use flyhigh_engine::warp::WarpOptions;
 use flyhigh_engine::{autotune, format_tune, TimedRun, TuneRequest};
 use flyhigh_engine::{
-    Engine, EngineOptions, Gpu, Internal, Model, Precision, RenderSampling, Session, SessionOptions, StaticProtection,
+    Engine, EngineOptions, Gpu, Internal, Model, PreciseMotion, Precision, RenderSampling, Session, SessionOptions,
+    StaticProtection,
 };
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -176,7 +177,9 @@ struct SessionOptionsJs {
     #[serde(default)]
     nearest_source: Option<bool>,
     #[serde(default)]
-    precise_motion: Option<bool>,
+    precise_motion: Option<serde_json::Value>,
+    #[serde(default)]
+    precise_budget_ms: Option<f64>,
     #[serde(default)]
     tune: Option<String>,
 }
@@ -230,7 +233,15 @@ impl SessionOptionsJs {
         o.keep_maps = self.keep_maps.unwrap_or(false);
         o.protection_mask = self.protection_mask.unwrap_or(false);
         o.nearest_source = self.nearest_source.unwrap_or(false);
-        o.precise_motion = self.precise_motion.unwrap_or(false);
+        o.precise_motion = match self.precise_motion {
+            None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => PreciseMotion::Off,
+            Some(serde_json::Value::Bool(true)) => PreciseMotion::On,
+            Some(serde_json::Value::String(s)) if s == "auto" => PreciseMotion::Auto,
+            Some(v) => return Err(JsValue::from_str(&format!("preciseMotion must be true, false or 'auto', got {v}"))),
+        };
+        if let Some(b) = self.precise_budget_ms {
+            o.precise_budget_ms = b;
+        }
         o.tune = self.tune.as_deref().filter(|t| !t.is_empty()).and_then(flyhigh_engine::tune_table_from);
         o.validate().map_err(err)?;
         Ok(o)
@@ -714,6 +725,22 @@ impl FhStream {
     #[wasm_bindgen(js_name = warmUp)]
     pub fn warm_up(&self) -> Result<(), JsValue> {
         self.inner.borrow_mut().warm_up(&self.gpu).map_err(err)
+    }
+
+    /// With `preciseMotion: 'auto'`: await after `warmUp`, before anything else on this stream. Measures the precise
+    /// pair and keeps precise motion when it fits `preciseBudgetMs`, else rebuilds the stream's network with the plain
+    /// pair stage (slots kept); `report().precise_motion` tells which. Await the queue after it, as after `warmUp`.
+    #[wasm_bindgen(js_name = settlePrecise)]
+    pub fn settle_precise(&self) -> js_sys::Promise {
+        let (gpu, inner) = (self.gpu.clone(), self.inner.clone());
+        future_to_promise(async move {
+            let steps = inner.borrow_mut().precise_probe(&gpu).map_err(err)?;
+            if let Some(steps) = steps {
+                let ms = gpu.gpu_time_ms_async(&steps, PRECISE_PROBE_RUNS).await;
+                inner.borrow_mut().precise_settle(&gpu, ms).map_err(err)?;
+            }
+            Ok(JsValue::UNDEFINED)
+        })
     }
 
     /// Forget the pushed frames after a seek or a decoder gap.

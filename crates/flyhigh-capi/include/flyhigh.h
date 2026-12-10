@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define FH_ABI_MAJOR 1
-#define FH_ABI_MINOR 5
+#define FH_ABI_MINOR 6
 void         fh_abi_version(uint32_t* major, uint32_t* minor);
 /* ABI 1.4: the GPU scheduling priority of the whole process, 0 normal, 1 realtime (ahead of a game's frames). 1 set,
  * 0 where the platform has no such control (only Windows has), -1 error */
@@ -89,7 +89,9 @@ typedef struct FhSessionOptions {
     uint32_t protection_mask;   /* 1 = the host paints pixels never interpolated (fh_session_write_mask), with or without keep_static */
     const char* tune;           /* NULL or the autotune table text for this device and size */
     uint32_t nearest_source;    /* 1 = where the two warps disagree over a region, the nearer source frame alone (exact render only) */
-    uint32_t precise_motion;    /* 1 = above 1280 px, motion on 400 lines refined on 800 (more GPU time per pair) */
+    uint32_t precise_motion;    /* 1 = above 1280 px, motion on 400 lines refined on 800 (more GPU time per pair); 2 = auto
+                                   (ABI 1.6): a stream keeps it when its pair fits precise_budget_ms, measured at fh_stream_warm_up */
+    double   precise_budget_ms; /* precise_motion 2: the most GPU ms a precise pair may take (0 = the default, 4; ABI 1.6) */
 } FhSessionOptions;
 
 int          fh_session_options_init(FhSessionOptions* out, size_t size, uint32_t width, uint32_t height);

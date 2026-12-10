@@ -32,6 +32,17 @@ pub enum RenderSampling {
     Bicubic,
 }
 
+/// Whether the pair stage refines the motion on a larger picture (`SessionOptions::precise_motion`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreciseMotion {
+    Off,
+    On,
+    /// A Stream measures the precise pair at its warm-up and keeps it when the pair fits `precise_budget_ms`, else
+    /// runs the plain pair stage; a Session runs it as `On`.
+    Auto,
+}
+
 /// Pixels unchanged for `frames` source pairs (a HUD, burnt-in subtitles, a logo) are taken from the sources instead of
 /// the network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -121,9 +132,14 @@ pub struct SessionOptions {
     /// Frames above 1280 px on the long side: the motion is found on a 400-line picture and refined on an 800-line
     /// one (`internal` `Auto` picks that size), instead of one pass at 480 lines. More precise motion for more GPU time:
     /// with `fast_render` (and `linear_t`) only the pair stage costs more, each generated frame costs the same. No effect
-    /// on smaller frames. The environment variable `FH_PRECISE=1` sets the default to on.
-    #[option(default = "off", values = "on, off", c = "precise_motion (0, 1)")]
-    pub precise_motion: bool,
+    /// on smaller frames. `auto`: a Stream keeps it when its pair fits `precise_budget_ms` (measured at the warm-up),
+    /// else runs the plain pair stage. The environment variable `FH_PRECISE` (1 or auto) sets the default.
+    #[option(default = "off", values = "on, off, auto", c = "precise_motion (0 off, 1 on, 2 auto)")]
+    pub precise_motion: PreciseMotion,
+    /// With `precise_motion` auto: the most GPU time a precise pair may take, in milliseconds, for a Stream to keep it.
+    /// Measured with GPU timestamps; a device without them runs the plain pair stage.
+    #[option(default = "4", values = "> 0")]
+    pub precise_budget_ms: f64,
     /// Kernel choices from an earlier autotune on this device at this size (the text of a `TuneTable`); without one
     /// the engine tunes at the first build, or uses the fixed routing when the autotune is off.
     #[option(default = "none", values = "an autotune table", c = "tune (text, NULL = none)")]
@@ -146,13 +162,14 @@ impl SessionOptions {
             protection_mask: false,
             nearest_source: crate::options::near_default(),
             precise_motion: crate::options::precise_default(),
+            precise_budget_ms: crate::DEFAULT_PRECISE_BUDGET_MS,
             tune: None,
         }
     }
 
     /// precise motion is in effect for these options (`precise_motion` on a frame above 1280 px)
     pub fn precise(&self) -> bool {
-        self.precise_motion && crate::options::precise_applies(self.width, self.height)
+        self.precise_motion != PreciseMotion::Off && crate::options::precise_applies(self.width, self.height)
     }
 
     pub fn internal_size(&self) -> (u32, u32) {
@@ -189,6 +206,9 @@ impl SessionOptions {
         }
         if self.linear_t && !self.fast_render {
             return err("linear_t", "needs fast_render".into());
+        }
+        if !(self.precise_budget_ms > 0.0 && self.precise_budget_ms.is_finite()) {
+            return err("precise_budget_ms", format!("{} is not a positive number", self.precise_budget_ms));
         }
         Ok(())
     }

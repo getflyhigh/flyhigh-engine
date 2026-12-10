@@ -77,7 +77,8 @@ impl TexOptions {
     /// defaults: k 1, internal size `default_internal`, realtime, repair `DEFAULT_REPAIR`, no cadence, model sampler,
     /// static protection on
     pub fn new(w: u32, h: u32) -> TexOptions {
-        let precise = crate::options::precise_default() && crate::options::precise_applies(w, h);
+        let precise =
+            crate::options::precise_default() != crate::PreciseMotion::Off && crate::options::precise_applies(w, h);
         let (iw, ih) = if precise { crate::options::precise_internal(w, h) } else { crate::default_internal(w, h) };
         TexOptions {
             w,
@@ -664,6 +665,26 @@ impl GenTex {
         self.repair_pan(gpu, &mut steps, 0, (sa, sb), out, 0.5);
         Some(gpu.gpu_time_ms_n(&steps, 5))
     }
+    /// The input and output slots of `other`, a generator of the same frame size: a rebuilt generator keeps the
+    /// host's textures under the same slot numbers.
+    pub fn take_slots(&mut self, other: &mut GenTex) {
+        self.ins = std::mem::take(&mut other.ins);
+        self.outs = std::mem::take(&mut other.outs);
+        self.in_slots = std::mem::take(&mut other.in_slots);
+        self.out_slots = std::mem::take(&mut other.out_slots);
+    }
+
+    /// Frames pushed since the last reset that the generator still holds.
+    pub fn frames_held(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The pair stage over the last two frames pushed, to run again for its GPU time; None before two pushes.
+    pub fn last_pair_steps(&self, gpu: &Gpu) -> Option<Vec<Step>> {
+        let n = self.slots.len();
+        (n >= 2).then(|| self.pair_steps(gpu, 0, self.slots[n - 2], self.slots[n - 1]))
+    }
+
     /// GPU time (ms) of the pair stage for the current pair (realtime mode), measured by running it again.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn pair_cost_ms(&self, gpu: &Gpu) -> Option<f64> {

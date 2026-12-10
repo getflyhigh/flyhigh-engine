@@ -75,6 +75,8 @@ a host feeds the Pacer's `costSample`, and the way to measure the engine in a pa
 const stream = engine.stream(model, { width, height, fastRender: true, linearT: true },
                              { mode: 'realtime', inputs: 12, outputs: 8 });
 stream.warmUp(); await device.queue.onSubmittedWorkDone();
+// with preciseMotion: 'auto' (and preciseBudgetMs): keep precise motion when its pair fits the budget
+await stream.settlePrecise(); await device.queue.onSubmittedWorkDone();
 // per video frame (requestVideoFrameCallback):
 const slot = stream.nextInput(slotsStillShown);                     // the ring slot to write into
 stream.pushVideo(slot, video);
@@ -153,7 +155,7 @@ and nothing the engine should know about ([ARCHITECTURE.md](../ARCHITECTURE.md))
 |---|---|
 | `pacerDefaults()` | the Pacer options this browser needs: Firefox gets `min_present_interval_ms: 7` (its compositor stalls below that) |
 | `new ReadbackNudge(device).wrap(promise)` | Firefox resolves `mapAsync` only on GPU polls; empty submits while a readback is pending bring it from 70 to 100 ms down to 5. Wrap `classify`, `stats`, `cost`, `readRgba` |
-| `await warmUp(device, sessionOrStream)` | compiles every kernel and waits for the GPU before the first frame |
+| `await warmUp(device, sessionOrStream)` | compiles every kernel and waits for the GPU before the first frame; settles `preciseMotion: 'auto'` (`settlePrecise`) |
 | `new VideoSource(device, stream).write(slot, video)` | a `<video>` frame into an input slot: `pushVideo` where the browser takes it, an `importExternalTexture` render pass into the slot where it does not (Firefox), a 2D canvas copy where neither exists (Firefox 141 and 142, slow); `path` names the one in use: `copy`, `external`, `canvas` |
 | `new CanvasPresenter(device, canvas, stream).present(frame)` | the frame a tick names (`{ source }` or `{ output }`) onto the canvas |
 | `new TickSource(pacer, onTick).start()` | `requestAnimationFrame` as the Pacer's ticks; a tick later than 50 ms after the previous one is reported as a host stall |

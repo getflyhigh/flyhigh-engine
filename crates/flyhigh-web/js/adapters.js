@@ -32,10 +32,15 @@ export class ReadbackNudge {
 }
 
 /** Compiles every kernel a session or a stream runs and waits for the GPU, before the first real frame: Firefox
- * compiles pipelines serially in its GPU process and they would land on the first frames. */
+ * compiles pipelines serially in its GPU process and they would land on the first frames. A stream with
+ * `preciseMotion: 'auto'` settles it here too. */
 export async function warmUp(device, sessionOrStream) {
   sessionOrStream.warmUp();
   await device.queue.onSubmittedWorkDone();
+  if (typeof sessionOrStream.settlePrecise === 'function') {
+    await sessionOrStream.settlePrecise();
+    await device.queue.onSubmittedWorkDone();
+  }
 }
 
 const BLIT = `

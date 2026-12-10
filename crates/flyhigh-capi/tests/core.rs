@@ -9,7 +9,7 @@ use flyhigh::{
     FhClassification, FhPush, FhSessionOptions, FhStreamOptions,
 };
 use flyhigh_engine::stream::{HeldFrames, Mode, SceneCut, StreamOptions};
-use flyhigh_engine::{Internal, RenderSampling, SessionOptions, StaticProtection};
+use flyhigh_engine::{Internal, PreciseMotion, RenderSampling, SessionOptions, StaticProtection};
 use std::ffi::{c_char, CStr, CString};
 
 const W: u32 = 256;
@@ -41,8 +41,13 @@ fn session_options_round_trip_through_the_c_struct() {
         SessionOptions {
             protection_mask: true,
             nearest_source: true,
-            precise_motion: true,
+            precise_motion: PreciseMotion::On,
             ..SessionOptions::new(2560, 1440)
+        },
+        SessionOptions {
+            precise_motion: PreciseMotion::Auto,
+            precise_budget_ms: 2.5,
+            ..SessionOptions::new(1920, 1080)
         },
     ] {
         assert_eq!(unsafe { FhSessionOptions::from_rust(&o).to_rust() }.unwrap(), o);

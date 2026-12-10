@@ -2,7 +2,7 @@
 //! frames; GPU textures through the import calls). Threads and errors: the crate documentation.
 use crate::{guard, options_init, options_read, options_size_wh, set_err, write_json};
 use flyhigh_engine::{
-    Engine, EngineOptions, Internal, Model, RenderSampling, Session, SessionOptions, StaticProtection,
+    Engine, EngineOptions, Internal, Model, PreciseMotion, RenderSampling, Session, SessionOptions, StaticProtection,
 };
 use std::ffi::{c_char, CStr};
 
@@ -65,7 +65,8 @@ impl FhEngineOptions {
 /// (default 8) and `static_tolerance` (default 4); `fast_render` 1 = render from the source textures; `linear_t` 1 =
 /// with fast_render, the t-dependent network once per pair; `keep_maps` 1 = keep the repair maps (the Stream's
 /// cadence); `tune` NULL or the autotune table text; `nearest_source` 1 = the nearer source frame where the warps
-/// disagree over a region (exact render only), `precise_motion` 1 = two-level motion above 1280 px.
+/// disagree over a region (exact render only), `precise_motion` 1 = two-level motion above 1280 px, 2 = auto: a
+/// stream keeps it when its pair fits `precise_budget_ms` (measured at `fh_stream_warm_up`; 0 = the default).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FhSessionOptions {
@@ -87,6 +88,7 @@ pub struct FhSessionOptions {
     pub tune: *const c_char,
     pub nearest_source: u32,
     pub precise_motion: u32,
+    pub precise_budget_ms: f64,
 }
 
 impl FhSessionOptions {
@@ -119,7 +121,12 @@ impl FhSessionOptions {
             protection_mask: o.protection_mask as u32,
             tune: std::ptr::null(),
             nearest_source: o.nearest_source as u32,
-            precise_motion: o.precise_motion as u32,
+            precise_motion: match o.precise_motion {
+                PreciseMotion::Off => 0,
+                PreciseMotion::On => 1,
+                PreciseMotion::Auto => 2,
+            },
+            precise_budget_ms: o.precise_budget_ms,
         }
     }
 
@@ -152,7 +159,15 @@ impl FhSessionOptions {
         o.keep_maps = self.keep_maps != 0;
         o.protection_mask = self.protection_mask != 0;
         o.nearest_source = self.nearest_source != 0;
-        o.precise_motion = self.precise_motion != 0;
+        o.precise_motion = match self.precise_motion {
+            0 => PreciseMotion::Off,
+            1 => PreciseMotion::On,
+            2 => PreciseMotion::Auto,
+            p => return Err(format!("unknown precise_motion {p} (0 off, 1 on, 2 auto)")),
+        };
+        if self.precise_budget_ms != 0.0 {
+            o.precise_budget_ms = self.precise_budget_ms;
+        }
         if !self.tune.is_null() {
             let text = unsafe { CStr::from_ptr(self.tune) }.to_string_lossy();
             o.tune = flyhigh_engine::tune_table_from(&text);

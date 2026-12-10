@@ -24,6 +24,7 @@ pub struct ModelInfo {
     pub format_version: u32,
 }
 
+#[derive(Clone)]
 pub struct Model {
     blob: Rc<Blob>,
     ops: Rc<Vec<Value>>,

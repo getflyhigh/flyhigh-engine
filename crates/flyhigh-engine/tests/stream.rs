@@ -130,6 +130,53 @@ fn engine() -> Option<Engine> {
 
 #[test]
 #[ignore = "requires a GPU"]
+fn precise_auto_keeps_precise_motion_within_its_budget_only() {
+    use flyhigh_engine::{Internal, Model, PreciseMotion, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let model =
+        Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models")).unwrap();
+    // above 1280 px for precise motion to apply, a small internal size for a software adapter
+    let (w, h) = (1408, 320);
+    let open = |budget_ms| {
+        let session = SessionOptions {
+            internal: Internal::Size(704, 160),
+            fast_render: true,
+            linear_t: true,
+            protection_mask: true,
+            precise_motion: PreciseMotion::Auto,
+            precise_budget_ms: budget_ms,
+            ..SessionOptions::new(w, h)
+        };
+        Stream::open(&core, &model, &session, &StreamOptions { inputs: 0, outputs: 0, ..Default::default() }).unwrap()
+    };
+
+    let mut s = open(1e-6);
+    let host = e.gpu.input_texture(w, h);
+    let slot = s.add_input_texture(host.clone()).unwrap();
+    let mask = vec![0u8; (w * h) as usize];
+    s.write_mask(&e.gpu, &mask).unwrap();
+    s.warm_up(&e.gpu).unwrap();
+    let r = s.report();
+    assert!(!r.precise_motion, "a pair past the budget gives precise motion up");
+    assert!(r.precise_pair_ms.is_some(), "after measuring it");
+    assert!(s.has_input(slot) && s.gen().ins[slot].0 == host, "the host's texture keeps its slot");
+    let (other, out) = (s.add_input(&e.gpu), s.add_output(&e.gpu));
+    s.push(&e.gpu, slot, 0.0).unwrap();
+    s.push(&e.gpu, other, 16.7).unwrap();
+    assert!(s.generate(&e.gpu, 0.5, out).is_ok(), "and the rebuilt stream generates");
+
+    let mut s = open(1e6);
+    s.warm_up(&e.gpu).unwrap();
+    assert_eq!(
+        s.report().precise_motion,
+        e.gpu.timestamps,
+        "within the budget precise motion stays, where the device can time it"
+    );
+}
+
+#[test]
+#[ignore = "requires a GPU"]
 fn a_dropped_stream_frees_its_gpu_resources_at_once() {
     let e = engine().expect("a GPU is required for this test");
     let open = || Stream::new(&e.gpu, &e.blob, &e.ops, TexOptions::new(W, H), &StreamOptions::default(), None).unwrap();

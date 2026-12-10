@@ -11,7 +11,7 @@ use crate::gpu::readback::Readback;
 use crate::gpu::Release;
 use crate::options::Options;
 use crate::warp::{CameraWarp, WarpOptions, WarpReport};
-use crate::{Blob, Engine, Gpu, Model, SessionOptions, TimedRun, TuneTable};
+use crate::{Blob, Engine, Gpu, Model, PreciseMotion, SessionOptions, Step, TimedRun, TuneTable};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -188,6 +188,22 @@ pub struct StreamReport {
     /// The camera warp's calibration and options; None until the host passes mouse input.
     #[serde(default)]
     pub camera_warp: Option<WarpReport>,
+    /// Precise motion in effect: on, or auto that kept it.
+    #[serde(default)]
+    pub precise_motion: bool,
+    /// The precise pair's GPU time measured at the warm-up under `precise_motion` auto; NaN without timestamps.
+    #[serde(default)]
+    pub precise_pair_ms: Option<f64>,
+}
+
+/// What `PreciseMotion::Auto` needs until the warm-up has measured the precise pair: the plain generator to build
+/// instead, and the host's mask to write into it.
+struct PreciseAuto {
+    model: Model,
+    plain: TexOptions,
+    tune: Option<TuneTable>,
+    budget_ms: f64,
+    mask: std::cell::RefCell<Option<Vec<u8>>>,
 }
 
 pub struct Stream {
@@ -205,7 +221,24 @@ pub struct Stream {
     in_pts: HashMap<usize, f64>,
     out_pts: HashMap<usize, f64>,
     interval: Option<Interval>,
+    precise_auto: Option<PreciseAuto>,
+    precise_pair_ms: Option<f64>,
     _release: Release,
+}
+
+/// Runs of the precise pair `precise_probe` asks for: the best of them is its time.
+pub const PRECISE_PROBE_RUNS: usize = 5;
+
+/// `tex` with the stream's mode fields.
+fn stream_tex(tex: TexOptions, opts: &StreamOptions) -> TexOptions {
+    TexOptions {
+        mode: match opts.mode {
+            Mode::Realtime => TexMode::Realtime,
+            Mode::Video => TexMode::Video,
+        },
+        cadence: opts.cadence,
+        ..tex
+    }
 }
 
 impl Stream {
@@ -218,12 +251,7 @@ impl Stream {
         opts: &StreamOptions,
         tune: Option<&TuneTable>,
     ) -> Result<Stream> {
-        let mut tex = tex;
-        tex.mode = match opts.mode {
-            Mode::Realtime => TexMode::Realtime,
-            Mode::Video => TexMode::Video,
-        };
-        tex.cadence = opts.cadence;
+        let tex = stream_tex(tex, opts);
         // the fast render has no nearest-source regions
         let near = tex.near && !tex.fast_render;
         let mut gen = GenTex::new(gpu, blob, ops, tex, tune)?;
@@ -260,6 +288,8 @@ impl Stream {
             in_pts: HashMap::new(),
             out_pts: HashMap::new(),
             interval: None,
+            precise_auto: None,
+            precise_pair_ms: None,
             _release: Release::new(gpu),
         })
     }
@@ -267,7 +297,19 @@ impl Stream {
     /// The Stream of `model` on `engine` with the session options (ARCHITECTURE.md) (the mode fields come from `opts`).
     pub fn open(engine: &Engine, model: &Model, session: &SessionOptions, opts: &StreamOptions) -> Result<Stream> {
         session.validate()?;
-        Stream::new(engine.gpu(), model.blob(), model.ops(), session.tex_options(), opts, session.tune.as_ref())
+        let mut stream =
+            Stream::new(engine.gpu(), model.blob(), model.ops(), session.tex_options(), opts, session.tune.as_ref())?;
+        if session.precise_motion == PreciseMotion::Auto && session.precise() {
+            let plain = SessionOptions { precise_motion: PreciseMotion::Off, ..session.clone() };
+            stream.precise_auto = Some(PreciseAuto {
+                model: model.clone(),
+                plain: stream_tex(plain.tex_options(), opts),
+                tune: session.tune.clone(),
+                budget_ms: session.precise_budget_ms,
+                mask: std::cell::RefCell::new(None),
+            });
+        }
+        Ok(stream)
     }
 
     pub fn options(&self) -> &StreamOptions {
@@ -381,6 +423,9 @@ impl Stream {
     /// and leaves them out of its shift search, from the next source frame.
     pub fn write_mask(&self, gpu: &Gpu, mask: &[u8]) -> Result<()> {
         self.gen.write_mask(gpu, mask)?;
+        if let Some(auto) = &self.precise_auto {
+            *auto.mask.borrow_mut() = Some(mask.to_vec());
+        }
         let blocks = crate::warp::host_blocks(self.gen.opts.w, self.gen.opts.h, mask);
         if let Some(w) = &self.warp {
             w.set_host_mask(gpu, Some(&blocks));
@@ -581,8 +626,61 @@ impl Stream {
 
     /// Compiles every kernel the stream runs before the first real frame: the warm-up pushes and one mid on its own
     /// slots (added when missing), then `reset`. Browsers compile pipelines on first use, which stalls playback; a
-    /// host calls this and awaits the queue before playback.
+    /// host calls this and awaits the queue before playback. With `precise_motion` auto it also settles precise
+    /// motion on native (`settle_precise`); in a browser the host awaits `settle_precise` after it.
     pub fn warm_up(&mut self, gpu: &Gpu) -> Result<()> {
+        self.warm_up_runs(gpu)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.precise_auto.is_some() {
+            return pollster::block_on(self.settle_precise(gpu));
+        }
+        self.reset();
+        Ok(())
+    }
+
+    /// `precise_motion` auto: measures the precise pair on the warm-up frames and keeps precise motion when it fits
+    /// `precise_budget_ms`, else rebuilds the generator with the plain pair stage, the slots and the mask kept, and
+    /// warms that up. Ends with `reset`. Nothing to do for the other settings or once settled. `precise_probe` and
+    /// `precise_settle` are its two halves, for a host that must not hold the stream while the GPU time comes back.
+    pub async fn settle_precise(&mut self, gpu: &Gpu) -> Result<()> {
+        let Some(steps) = self.precise_probe(gpu)? else { return Ok(()) };
+        let ms = gpu.gpu_time_ms_async(&steps, PRECISE_PROBE_RUNS).await;
+        self.precise_settle(gpu, ms)
+    }
+
+    /// The precise pair stage to time for `precise_settle` (the best of `PRECISE_PROBE_RUNS` runs, as
+    /// `Gpu::gpu_time_ms_async` gives it), after warm-up pushes when the stream holds none; None when there is nothing
+    /// to settle.
+    pub fn precise_probe(&mut self, gpu: &Gpu) -> Result<Option<Vec<Step>>> {
+        if self.precise_auto.is_none() {
+            return Ok(None);
+        }
+        if self.gen.frames_held() < 2 {
+            self.warm_up_runs(gpu)?;
+        }
+        Ok(self.gen.last_pair_steps(gpu))
+    }
+
+    /// Settles `precise_motion` auto with the GPU time of the precise pair, `ms` (NaN when the device cannot measure).
+    pub fn precise_settle(&mut self, gpu: &Gpu, ms: f64) -> Result<()> {
+        let Some(auto) = self.precise_auto.take() else { return Ok(()) };
+        self.precise_pair_ms = Some(ms);
+        let keep = ms <= auto.budget_ms; // NaN, no timestamps to measure with, does not fit either
+        if !keep {
+            let mut gen = GenTex::new(gpu, auto.model.blob(), auto.model.ops(), auto.plain, auto.tune.as_ref())?;
+            gen.take_slots(&mut self.gen);
+            if let Some(mask) = auto.mask.borrow().as_deref() {
+                gen.write_mask(gpu, mask)?;
+            }
+            self.gen = gen;
+            self.warm_up_runs(gpu)?;
+        }
+        self.reset();
+        Ok(())
+    }
+
+    /// `warm_up` without its `reset`.
+    fn warm_up_runs(&mut self, gpu: &Gpu) -> Result<()> {
         let need = self.warmup();
         let live = |g: &GenTex| (0..g.ins.len()).filter(|&s| g.has_input(s)).collect::<Vec<_>>();
         while live(&self.gen).len() < need {
@@ -597,7 +695,6 @@ impl Stream {
         }
         self.gen.take_stats();
         self.gen.generate(gpu, 0.5, out)?;
-        self.reset();
         Ok(())
     }
 
@@ -718,6 +815,8 @@ impl Stream {
             pushed: self.pushed.len(),
             counters: self.counters.clone(),
             camera_warp: self.warp.as_ref().map(|w| w.report()),
+            precise_motion: o.precise,
+            precise_pair_ms: self.precise_pair_ms,
         }
     }
 }
