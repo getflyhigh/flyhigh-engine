@@ -214,6 +214,18 @@ fn a_host_device_drives_the_engine() {
 
 #[test]
 #[ignore]
+fn a_timed_pair_is_the_pair_the_next_frame_comes_from() {
+    let Some(e) = engine() else { return };
+    let m = Model::from_dir(&model_dir()).unwrap();
+    let mut s = Session::new(&e, &m, &SessionOptions::new(W, H)).unwrap();
+    let (a, b, out) = (s.add_input(), s.add_input(), s.add_output());
+    s.pair_timed(a, b).unwrap();
+    s.mid_timed(0.5, out).expect("mid_timed generates from the pair pair_timed ran");
+    s.mid(0.5, out).expect("and so does mid");
+}
+
+#[test]
+#[ignore]
 fn fast_render_with_linear_t_on_own_slots() {
     let Some(e) = engine() else { return };
     let m = Model::from_dir(&model_dir()).unwrap();

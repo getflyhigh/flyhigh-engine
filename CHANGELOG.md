@@ -35,6 +35,9 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 - Precise motion at an internal size of 856 x 480 (the default rung of 1080p and above, when a host sets it with
   `precise_motion`) failed to build: a pooled level of 27 x 45 made a tensor of an odd count of f16 elements, and a
   storage binding must be a whole number of 4-byte words. Tensor buffers are rounded up to one.
+- `Session::pair_timed` (C `fh_session_pair_timed`, Python `pair_timed`) did not make its pair the session's pair: a
+  `mid` or `mid_timed` right after it on a new session failed with "pair two input slots first", and on an older one
+  generated from the pair before. `pair_timed_begin` already did.
 
 ## [0.14.0] - 2026-12-09
 
