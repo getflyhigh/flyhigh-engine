@@ -1465,6 +1465,7 @@ fn a_polling_host_and_a_spread_show_a_game_frame_sooner() {
         let polled = replay_host(&trace, &opts, Host { poll: true, ..host }).unwrap();
         let spread = PacerOptions { spread: 0.5, ..opts.clone() };
         let both = replay_host(&trace, &spread, Host { poll: true, ..host }).unwrap();
+        let no_pair_ready = replay_host(&trace, &spread, Host { poll: true, pair_ready: false, ..host }).unwrap();
         eprintln!(
             "{name}: source frames {:.1} / {:.1} / {:.1} ms, in-betweens {:.1} / {:.1} / {:.1} (ticks / poll / spread 0.5)",
             ticks.latency.mean_ms,
@@ -1477,9 +1478,9 @@ fn a_polling_host_and_a_spread_show_a_game_frame_sooner() {
         assert!(polled.latency.mean_ms < ticks.latency.mean_ms - 1.5, "{name}: shown when due, not on the next tick");
         assert!(polled.mid_latency.mean_ms < ticks.mid_latency.mean_ms - 1.5);
         assert!(both.latency.mean_ms < ticks.latency.mean_ms - 4.5, "{name}: sooner by the rest of the interval");
-        for r in [&polled, &both] {
+        for r in [&polled, &both, &no_pair_ready] {
             let c = &r.report.counters;
-            assert_eq!((c.late_fallbacks, c.drops), (0, 0), "{name}");
+            assert_eq!((c.late_fallbacks, c.drops, c.stale), (0, 0, 0), "{name}");
             assert!(c.presented_mids + 2 >= c.requests, "{name}: {} of {} shown", c.presented_mids, c.requests);
         }
     }

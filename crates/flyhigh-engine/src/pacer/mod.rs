@@ -147,10 +147,9 @@ pub struct PacerOptions {
     /// factor only; the exact modes keep their own delay.
     #[option(values = "on, off", c = "low_latency (0, 1)")]
     pub low_latency: bool,
-    /// With `low_latency`: the share of a source interval its in-betweens and the next source frame take. 1 spreads
-    /// them evenly. Less shows the source frame sooner by the rest, the in-betweens nearer to it in time and on screen
-    /// alike, and a late source frame then holds back only itself instead of every frame waiting for the arrival
-    /// jitter. An in-between still gets a display tick (half a tick for a host that `poll`s).
+    /// With `low_latency`: the share of a source interval its in-betweens and the next source frame take (1 = even).
+    /// Less shows the source frame sooner, the in-betweens nearer to it in time and on screen, and a late frame holds
+    /// back only itself instead of every frame waiting for the jitter. Frames stay a tick apart (half when polling).
     #[option(values = "0.25 to 1")]
     pub spread: f64,
     /// The most presentation delay the controller may grow to (the exact modes may grow to 2500).
@@ -460,6 +459,12 @@ fn interpolates_back(p2: Prev, prev: Prev, cur: Prev) -> bool {
 struct Job {
     requests: Vec<Request>,
     next: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    Tick,
+    Poll,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -929,7 +934,7 @@ impl Pacer {
         }
         self.last_tick = Some(now);
         self.control.decay(now, self.opts.pressure_tau_ms);
-        let (present, dropped) = self.present_due(now, true);
+        let (present, dropped) = self.present_due(now, Trigger::Tick);
 
         let generate = self.drive_job(now);
         if self.opts.mode == RateMode::Auto && self.control.settled(now) {
@@ -943,24 +948,29 @@ impl Pacer {
         Tick { present, generate, factor: self.factor, dropped }
     }
 
-    /// Between display ticks, for a host that can present at any moment (tearing, variable refresh): the frame due now
-    /// and what to generate. Call it after `generated` and at `next_due_ms`, and keep calling `display_tick` on every
-    /// tick. Frames stay half a tick apart or more.
+    /// Between ticks, for a host that can present at any moment (tearing, variable refresh): what is due now. Call it
+    /// after `generated` and at `next_due_ms`; `display_tick` still runs every tick.
     pub fn poll(&mut self, now: f64) -> Tick {
         self.log(TraceEvent::Poll { t: now });
         self.seen = self.seen.max(now);
         self.polled_at = now;
-        let (present, dropped) = self.present_due(now, false);
+        // an in-between not yet asked for is not in the queue, and the frame after it must not go out first
         let generate = self.drive_job(now);
+        let (present, dropped) = self.present_due(now, Trigger::Poll);
         Tick { present, generate, factor: self.factor, dropped }
     }
 
-    /// For a host that polls: when to poll next unless a frame is generated before (it may be past); None with
-    /// nothing queued.
+    /// For a host that polls: when to poll next unless a frame is generated before (may be past); None when idle.
     pub fn next_due_ms(&self) -> Option<f64> {
-        let e = self.queue.entries().first()?;
-        let at = if e.frame.is_none() { self.wait_limit(0) } else { e.due };
-        Some(at.max(self.last_present_wall + self.present_gap_ms()))
+        let ask = self.job.as_ref().and_then(|j| j.requests.get(j.next)).map(|r| r.due_ms - self.request_lead_ms());
+        let show = self.queue.entries().first().map(|e| {
+            let at = if e.frame.is_none() { self.wait_limit(0) } else { e.due };
+            at.max(self.last_present_wall + self.present_gap_ms())
+        });
+        match (ask, show) {
+            (Some(a), Some(s)) => Some(a.min(s)),
+            (a, s) => a.or(s),
+        }
     }
 
     fn polling(&self) -> bool {
@@ -988,7 +998,7 @@ impl Pacer {
         self.opts.spread.max(n as f64 * spacing / interval_ms).min(1.0)
     }
 
-    fn present_due(&mut self, now: f64, on_tick: bool) -> (Option<Present>, u32) {
+    fn present_due(&mut self, now: f64, trigger: Trigger) -> (Option<Present>, u32) {
         let stale = self.queue.remove_stale();
         self.counters.stale += stale as u64;
         if self.opts.limit_to_display {
@@ -997,11 +1007,11 @@ impl Pacer {
         let target_hz = self.presentation_target_hz();
         let capacity_hz = self.display.measure().capacity_hz;
         let selection = self.queue.select_due(now, target_hz, capacity_hz, self.opts.lateness_intervals);
-        let backlog_skip = on_tick && self.backlog_skip(now, &selection);
+        let backlog_skip = trigger == Trigger::Tick && self.backlog_skip(now, &selection);
         // the lock holds whole ticks: a polling host shows frames between them
         let mut due = if backlog_skip {
             Some(1)
-        } else if on_tick && !self.polling() {
+        } else if trigger == Trigger::Tick && !self.polling() {
             self.tick_lock(now, selection.index)
         } else {
             selection.index
@@ -1072,9 +1082,13 @@ impl Pacer {
         (present, dropped)
     }
 
-    /// A mid is requested `lead` before its slot, so present blits interleave with computes.
+    /// A mid is requested this long before its slot, so present blits interleave with computes.
+    fn request_lead_ms(&self) -> f64 {
+        self.pair_cost() + 2.0 * (self.mid_cost() + self.present_cost.value()) + 8.0
+    }
+
     fn drive_job(&mut self, now: f64) -> Vec<Request> {
-        let lead = self.pair_cost() + 2.0 * (self.mid_cost() + self.present_cost.value()) + 8.0;
+        let lead = self.request_lead_ms();
         let mut out = Vec::new();
         let Some(job) = &mut self.job else { return out };
         while job.next < job.requests.len() && job.requests[job.next].due_ms - now <= lead {

@@ -297,7 +297,7 @@ pub fn replay_host(trace: &Trace, opts: &PacerOptions, host: Host) -> Result<Rep
             let at = match (gpu, due) {
                 (Some(g), Some(d)) if d < g => d,
                 (Some(g), _) => {
-                    let (_, id) = done.pop_front().unwrap();
+                    let (_, id) = done.pop_front().expect("gpu is the front's time");
                     next_output = next_output.wrapping_add(1);
                     let out = u32::MAX - next_output;
                     if let Some(cur) = tally.of_request.get(&id).copied() {
