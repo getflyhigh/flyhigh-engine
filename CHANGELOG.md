@@ -27,6 +27,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
 
+- Static protection holds a HUD that changes in place: counters, timers, health bars (report 011). Their pixels
+  never stayed unchanged for `static_frames` pairs and moved with the picture behind them. An 8 x 8 tile whose pixels
+  keep standing while the picture moves is now screen-locked, and a pixel unchanged in the pair within 24 px of such a
+  tile is held at once. That includes a digit just lit, which has no history of its own. A seven-segment counter
+  changing every 6 frames over a 12 px pan: error between its changes 9.26 -> 3.21 (18.99 without protection),
+  with the static HUD, line art on a pan and the first pair after a still camera as before.
 - A long plan reaches the GPU while the CPU still records it: its first 24 steps are submitted at once, the rest
   after (about 1.5 us of recording a step). 1080p x2 on an RTX 4090, wall time per source frame from the push to
   the GPU idle: 2.19 -> 1.99 ms with precise motion, 1.29 -> 1.12 ms on the fast render. Frames are unchanged.

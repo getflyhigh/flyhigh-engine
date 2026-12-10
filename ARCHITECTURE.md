@@ -508,6 +508,15 @@ text, a panel's border). A flat wall whose surroundings never change is never he
 host's protection mask (`protection_mask`, `write_mask`) enters the same age pass as age 255, so it works with or
 without the automatic detection (`shaders/keep_static*.wgsl`).
 
+A HUD also changes in place: a counter, a timer, a health bar. Its pixels never stay unchanged long enough to age,
+and a digit that has just lit up has no history at all. After the age pass a tile pass (`keep_static_tiles.wgsl`)
+counts, per 8 x 8 tile, the pixels unchanged in this pair that stood while the picture moved for two pairs or more. A
+tile with 12 or more of them gains a step of lock (up to 7), otherwise loses two; from 4 it is screen-locked. A
+coincidence on a moving picture does not repeat, so panned line art builds no lock. The lock pass
+(`keep_static_lock.wgsl`) then holds every pixel that is unchanged in this pair within three tiles of a locked one,
+so a counter's new digit is held from its first still pair. The pair in which the digit changes is still rendered by
+the network. The count is a pass of its own because a workgroup count inside the age pass crashed lavapipe.
+
 ## Camera warp
 
 Interpolation shows a frame at least part of a source interval after it arrived, and the picture of a streamed or

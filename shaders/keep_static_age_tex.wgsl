@@ -7,7 +7,7 @@ struct P { w: u32, h: u32, wp: u32, hp: u32, thr: f32, min_age: f32, use_mask: u
 @group(0) @binding(3) var<uniform> p: P;
 // protection mask (option protection_mask): 1 = never interpolate, read as age 255; zeros when use_mask is 0
 @group(0) @binding(4) var<storage, read> mask: array<f16>;
-@group(0) @binding(5) var<storage, read_write> state: array<f16>;   // [2][hp][wp]
+@group(0) @binding(5) var<storage, read_write> state: array<f16>;   // [2][hp][wp], then a lock per 8 x 8 tile
 
 // state: [0] unchanged pairs + 256 x those with change around (up to VERIFIED, max 767, exact in f16), [1] the run
 const R: i32 = 1;
