@@ -5,6 +5,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- With `low_latency`, a `spread` below 1 on a display without room for it (x4 from 60 fps on 240 Hz) dropped more
+  frames and showed them later than `spread` 1. There it now schedules exactly as 1, and a long source interval after
+  a skipped frame no longer crowds the in-betweens of the short intervals after it.
+
 ## [0.15.1] - 2026-12-10
 
 ### Fixed

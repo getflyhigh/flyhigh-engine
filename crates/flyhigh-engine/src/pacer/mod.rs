@@ -353,6 +353,9 @@ const BACKLOG_QUIET_MS: f64 = 500.0;
 const BACKLOG_FORCE_MS: f64 = 2000.0;
 /// With `low_latency` a source slower than 10 fps is at rest (a blinking cursor, a clock), not a rate to wait for.
 const REST_INTERVAL_MS: f64 = 100.0;
+/// A source frame `spread` would show less than about a tick sooner lands on the same tick: on a full display that
+/// little room is the arrival jitter, not room.
+const ROOM_SPACINGS: f64 = 0.9;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counters {
@@ -998,7 +1001,12 @@ impl Pacer {
             return 1.0;
         }
         let spacing = self.least_spacing_ms().max(self.opts.min_present_interval_ms);
-        self.opts.spread.max(n as f64 * spacing / interval_ms).min(1.0)
+        let spread = self.opts.spread.max(n as f64 * spacing / interval_ms).min(1.0);
+        if (1.0 - spread) * interval_ms < ROOM_SPACINGS * spacing {
+            1.0
+        } else {
+            spread
+        }
     }
 
     fn present_due(&mut self, now: f64, trigger: Trigger) -> (Option<Present>, u32) {
@@ -1674,7 +1682,9 @@ impl Pacer {
                     }
                 }
             } else if cur.interpolate {
-                let spread = self.spread_for(n, iv.span_ms);
+                // a long interval after a skipped frame has room the steady rate does not: compressing its in-betweens
+                // crowds the short ones after it
+                let spread = self.spread_for(n, iv.span_ms).max(self.spread_for(n, self.source.wall_ms()));
                 let requests = (1..n)
                     .map(|k| {
                         let even = k as f64 / n as f64;

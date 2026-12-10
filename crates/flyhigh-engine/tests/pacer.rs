@@ -1480,6 +1480,33 @@ fn a_spread_moves_the_in_between_towards_its_frame_where_the_display_has_room() 
 }
 
 #[test]
+fn a_spread_on_a_full_display_schedules_as_without_one() {
+    // x4 from 60 fps on 240 Hz fills every tick; the source frames arrive up to 1.5 ms off their pace
+    let mut trace = synth(20000.0, 60.0, 1.0, 0.5, |_| 1000.0 / 240.0);
+    let mut seed = 7u32;
+    for e in &mut trace.events {
+        if let TraceEvent::Source { t, .. } = e {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *t += (seed >> 8) as f64 / (1u32 << 24) as f64 * 3.0 - 1.5;
+        }
+    }
+    trace.events.sort_by(|a, b| a.t().total_cmp(&b.t()));
+    let opts =
+        |spread| PacerOptions { low_latency: true, mode: RateMode::Factor(4), spread, ..PacerOptions::default() };
+    let even = replay(&trace, &opts(1.0)).unwrap();
+    let spread = replay(&trace, &opts(0.5)).unwrap();
+    let c = (&even.report.counters, &spread.report.counters);
+    assert!(c.0.presented_mids > 3000, "{}", c.0.presented_mids);
+    assert_eq!(
+        (c.1.drops, c.1.late_fallbacks, c.1.presented_mids),
+        (c.0.drops, c.0.late_fallbacks, c.0.presented_mids)
+    );
+    assert_eq!(spread.latency.mean_ms, even.latency.mean_ms);
+    assert_eq!(spread.mid_latency.mean_ms, even.mid_latency.mean_ms);
+    assert_eq!(in_between_phases(&trace, &opts(0.5)), in_between_phases(&trace, &opts(1.0)));
+}
+
+#[test]
 fn a_polling_host_and_a_spread_show_a_game_frame_sooner() {
     use flyhigh_engine::pacer::trace::{replay_host, Compute, Host};
     for name in ["game-capture-even-64fps-x2-low-latency", "game-capture-64fps-x2-low-latency"] {
