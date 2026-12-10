@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define FH_ABI_MAJOR 1
-#define FH_ABI_MINOR 4
+#define FH_ABI_MINOR 5
 void         fh_abi_version(uint32_t* major, uint32_t* minor);
 /* ABI 1.4: the GPU scheduling priority of the whole process, 0 normal, 1 realtime (ahead of a game's frames). 1 set,
  * 0 where the platform has no such control (only Windows has), -1 error */
@@ -110,7 +110,8 @@ int          fh_session_pair_timed(const FhSession* session, uint32_t a, uint32_
 int          fh_session_mid_timed(const FhSession* session, float t, uint32_t out, double* ms);
 int          fh_session_warm_up(FhSession* session);                          /* compile every kernel before the first frame */
 /* Windows: a D3D11 texture shared through an NT handle (D3D11_RESOURCE_MISC_SHARED_NTHANDLE) becomes an input slot of the
- * session without a copy (Vulkan engine with VK_KHR_external_memory_win32); the slot, or -1 (elsewhere always -1).
+ * session without a copy (DX12 engine from ABI 1.5, or Vulkan with VK_KHR_external_memory_win32); the slot, or -1
+ * (elsewhere always -1).
  * Import before the first D3D11 write and before fh_*_warm_up: NVIDIA's driver counts a texture written before the
  * import twice in the process's video memory, and the warm-up then runs on the imported slots instead of its own. */
 int          fh_session_import_d3d11(FhSession* session, const FhEngine* engine, intptr_t handle, uint32_t width, uint32_t height);
@@ -352,8 +353,8 @@ uint32_t       fh_vk_row_pitch(uint32_t width);
 FhVkBuffer*    fh_vk_buffer_import(const FhEngine* engine, const FhVkMemory* memory, uint64_t size);
 void           fh_vk_buffer_destroy(FhVkBuffer* buffer);
 FhVkSemaphore* fh_vk_semaphore_import(const FhEngine* engine, intptr_t handle, uint32_t timeline);
-/* ABI 1.3, Windows: a shared ID3D11Fence (D3D11_FENCE_FLAG_SHARED, its NT handle) as a timeline semaphore, for
- * fh_vk_signal: no Vulkan device on the host's side. */
+/* ABI 1.3, Windows: a shared ID3D11Fence (D3D11_FENCE_FLAG_SHARED, its NT handle) as a timeline semaphore, or on the
+ * DX12 engine (ABI 1.5) as a D3D12 fence, for fh_vk_signal: no Vulkan device on the host's side. */
 FhVkSemaphore* fh_d3d11_fence_import(const FhEngine* engine, intptr_t handle);
 void           fh_vk_semaphore_destroy(FhVkSemaphore* semaphore);                  /* waits for the engine's queue */
 int            fh_vk_signal(const FhEngine* engine, const FhVkSemaphore* semaphore, uint64_t value);   /* nothing copied */

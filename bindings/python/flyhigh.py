@@ -35,7 +35,7 @@ class FlyHighError(RuntimeError):
 
 
 # The C ABI this module is written for (FH_ABI_MAJOR / FH_ABI_MINOR in flyhigh.h).
-ABI_MAJOR, ABI_MINOR = 1, 4
+ABI_MAJOR, ABI_MINOR = 1, 5
 
 # The C structs, field for field as in flyhigh.h.
 

@@ -22,7 +22,15 @@ pub struct FhVkBuffer(wgpu::Buffer);
 
 pub struct FhVkSemaphore {
     #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
-    inner: Semaphore,
+    inner: Fence,
+}
+
+/// What a semaphore handle holds: a Vulkan semaphore, or a D3D11 fence opened on the engine's DX12 device.
+#[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
+enum Fence {
+    Vulkan(Semaphore),
+    #[cfg(windows)]
+    Dx12(flyhigh_engine::interop::D3d12Fence),
 }
 
 /// 1 when the engine's device takes memory and semaphores from another Vulkan device (then `uuid`, if not null,
@@ -120,7 +128,7 @@ pub unsafe extern "C" fn fh_vk_semaphore_import(e: *const Engine, handle: isize,
         {
             // SAFETY: the caller vouches for the handle (this function's contract)
             match unsafe { vi::import_semaphore(&*e, handle, timeline != 0) } {
-                Ok(inner) => Box::into_raw(Box::new(FhVkSemaphore { inner })),
+                Ok(inner) => Box::into_raw(Box::new(FhVkSemaphore { inner: Fence::Vulkan(inner) })),
                 Err(err) => {
                     set_err(format!("{err:#}"));
                     std::ptr::null_mut()
@@ -150,8 +158,16 @@ pub unsafe extern "C" fn fh_d3d11_fence_import(e: *const Engine, handle: isize) 
         }
         #[cfg(windows)]
         {
+            let dx12 = unsafe { &*e }.gpu().adapter.get_info().backend == wgpu::Backend::Dx12;
             // SAFETY: the caller vouches for the handle (this function's contract)
-            match unsafe { vi::import_d3d11_fence(&*e, handle) } {
+            let inner = unsafe {
+                if dx12 {
+                    flyhigh_engine::interop::import_d3d11_fence_dx12(&*e, handle).map(Fence::Dx12)
+                } else {
+                    vi::import_d3d11_fence(&*e, handle).map(Fence::Vulkan)
+                }
+            };
+            match inner {
                 Ok(inner) => Box::into_raw(Box::new(FhVkSemaphore { inner })),
                 Err(err) => {
                     set_err(format!("{err:#}"));
@@ -191,7 +207,12 @@ pub unsafe extern "C" fn fh_vk_signal(e: *const Engine, s: *const FhVkSemaphore,
         live!(s);
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
-            match vi::signal(e, &s.inner, value) {
+            let signalled = match &s.inner {
+                Fence::Vulkan(semaphore) => vi::signal(e, semaphore, value),
+                #[cfg(windows)]
+                Fence::Dx12(fence) => flyhigh_engine::interop::signal_dx12(e, fence, value),
+            };
+            match signalled {
                 Ok(()) => 0,
                 Err(err) => {
                     set_err(format!("{err:#}"));
@@ -209,8 +230,15 @@ pub unsafe extern "C" fn fh_vk_signal(e: *const Engine, s: *const FhVkSemaphore,
 }
 
 #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
-unsafe fn semaphore<'a>(s: *const FhVkSemaphore, value: u64) -> Option<(&'a Semaphore, u64)> {
-    (!s.is_null()).then(|| (unsafe { &(*s).inner }, value))
+unsafe fn semaphore<'a>(s: *const FhVkSemaphore, value: u64) -> anyhow::Result<Option<(&'a Semaphore, u64)>> {
+    if s.is_null() {
+        return Ok(None);
+    }
+    match unsafe { &(*s).inner } {
+        Fence::Vulkan(semaphore) => Ok(Some((semaphore, value))),
+        #[cfg(windows)]
+        Fence::Dx12(_) => anyhow::bail!("a D3D11 fence on the DX12 engine has no Vulkan semaphore for a copy"),
+    }
 }
 
 #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
@@ -263,7 +291,7 @@ pub unsafe extern "C" fn fh_stream_copy_in(
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
             let tex = s.input_texture(slot as usize);
-            status(vi::copy_in(e, &b.0, bytes_per_row, tex, unsafe { semaphore(wait, value) }))
+            status(unsafe { semaphore(wait, value) }.and_then(|w| vi::copy_in(e, &b.0, bytes_per_row, tex, w)))
         }
         #[cfg(not(all(any(windows, target_os = "linux"), not(target_arch = "wasm32"))))]
         {
@@ -298,7 +326,7 @@ pub unsafe extern "C" fn fh_stream_copy_out(
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
             let tex = s.output_texture(out as usize);
-            status(vi::copy_out(e, tex, &b.0, bytes_per_row, unsafe { semaphore(signal, value) }))
+            status(unsafe { semaphore(signal, value) }.and_then(|w| vi::copy_out(e, tex, &b.0, bytes_per_row, w)))
         }
         #[cfg(not(all(any(windows, target_os = "linux"), not(target_arch = "wasm32"))))]
         {
@@ -332,7 +360,7 @@ pub unsafe extern "C" fn fh_session_copy_in(
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
             let tex = s.input_texture(slot as usize);
-            status(vi::copy_in(e, &b.0, bytes_per_row, tex, unsafe { semaphore(wait, value) }))
+            status(unsafe { semaphore(wait, value) }.and_then(|w| vi::copy_in(e, &b.0, bytes_per_row, tex, w)))
         }
         #[cfg(not(all(any(windows, target_os = "linux"), not(target_arch = "wasm32"))))]
         {
@@ -366,7 +394,7 @@ pub unsafe extern "C" fn fh_session_copy_out(
         #[cfg(all(any(windows, target_os = "linux"), not(target_arch = "wasm32")))]
         {
             let tex = s.output_texture(out as usize);
-            status(vi::copy_out(e, tex, &b.0, bytes_per_row, unsafe { semaphore(signal, value) }))
+            status(unsafe { semaphore(signal, value) }.and_then(|w| vi::copy_out(e, tex, &b.0, bytes_per_row, w)))
         }
         #[cfg(not(all(any(windows, target_os = "linux"), not(target_arch = "wasm32"))))]
         {

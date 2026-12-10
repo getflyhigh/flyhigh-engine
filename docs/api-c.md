@@ -109,7 +109,8 @@ warp and left out of its shift search.
 ## D3D11 interop
 
 For a host on D3D11 (a screen capture, a game) on Windows: shared textures go both ways with no copy and no Vulkan
-device on the host's side. The engine must be on the Vulkan backend of the same GPU.
+device on the host's side. The engine must be on the same GPU, on the DX12 backend (ABI 1.5) or on the Vulkan one
+with `VK_KHR_external_memory_win32`.
 
 ```c
 /* inputs: rgba8 or bgra8, D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE, the NT handle from
@@ -133,8 +134,11 @@ fh_vk_signal(engine, done, v);                    /* the fence reaches v once th
 - `fh_stream_remove_input` / `fh_stream_remove_output` release a slot (an import holds the memory until then); the
   next slot added, imported or not, takes the index. An input the stream still reads (one of the last frames pushed)
   is refused, and the slots the host still presents are the host's to keep.
+- On DX12 the fence is a D3D12 fence opened from the same handle; `fh_vk_signal` sets it from the engine's queue
+  all the same, and it cannot stand in for a semaphore of `fh_stream_copy_in` / `fh_stream_copy_out`.
 - Rust: `interop::{d3d11_import_supported, d3d11_shared_texture, d3d11_shared_output}`,
-  `vulkan_interop::{import_d3d11_fence, signal}`, `add_input_texture` / `add_output_texture`.
+  `vulkan_interop::{import_d3d11_fence, signal}` (Vulkan) or `interop::{import_d3d11_fence_dx12, signal_dx12}` (DX12),
+  `add_input_texture` / `add_output_texture`.
 
 ## Vulkan interop
 

@@ -5,14 +5,13 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
-### Fixed
+### Added
 
-- Destroying a stream, a session or a generator gives its GPU memory back at once. Writes staged on the queue kept
-  what they touched until the next submission, and wgpu frees a resource only once it sees its last submission
-  finish: a stream destroyed before its first frame kept its memory until other work was submitted, and the last
-  stream before a pause kept it until the engine was destroyed. `fh_stream_destroy`, `fh_session_destroy` and
-  `fh_generator_destroy` (and dropping `Stream`, `Session`, `api::Generator`) now submit what is staged and wait for
-  the GPU to finish the work submitted so far.
+- D3D11 textures and fences on the DX12 backend too, not only on Vulkan: `interop::d3d11_shared_texture` /
+  `d3d11_shared_output` open the shared handle in D3D12, and `interop::{import_d3d11_fence_dx12, signal_dx12}` set a
+  shared `ID3D11Fence` from the engine's queue. In C the same calls work on a DX12 engine (`fh_session_import_d3d11`,
+  `fh_stream_import_d3d11`, their `_output_` variants, `fh_d3d11_fence_import` with `fh_vk_signal`; C ABI 1.5), so a
+  D3D11 host on a GPU without a usable Vulkan driver hands its frames over without copies through the CPU.
 
 ### Changed
 
@@ -21,6 +20,15 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   of the age pass, the lock looks at the tiles around once per tile, and the render's tile maxima no longer read every
   age. 1080p pair on an RTX 4090 with static protection on a still picture: 0.686 -> 0.528 ms on the fast render,
   1.263 -> 0.741 ms on the exact one; a moving picture within 0.02 ms, with about a fifth less memory traffic.
+
+### Fixed
+
+- Destroying a stream, a session or a generator gives its GPU memory back at once. Writes staged on the queue kept
+  what they touched until the next submission, and wgpu frees a resource only once it sees its last submission
+  finish: a stream destroyed before its first frame kept its memory until other work was submitted, and the last
+  stream before a pause kept it until the engine was destroyed. `fh_stream_destroy`, `fh_session_destroy` and
+  `fh_generator_destroy` (and dropping `Stream`, `Session`, `api::Generator`) now submit what is staged and wait for
+  the GPU to finish the work submitted so far.
 
 ## [0.15.3] - 2026-12-10
 
