@@ -39,6 +39,32 @@ fn on_static(gx: f32, gy: f32) -> bool {\n\
         .replace(out_old, out_new)
 }
 
+// near_apply.wgsl under static protection: a pixel it holds, or the nearer source's sample of one, stays as rendered
+pub(crate) fn near_apply_static_src() -> String {
+    let src = include_str!("../../../../shaders/near_apply.wgsl");
+    let helper = "@group(0) @binding(7) var<storage, read> age: array<f16>;
+@group(0) @binding(8) var<storage, read> tiles: array<f16>;   // age_tiles.wgsl
+fn held(gx: f32, gy: f32) -> bool {
+    let cx = i32(round(gx)); let cy = i32(round(gy));
+    let mx = i32(pp.W) - 1; let my = i32(pp.H) - 1;
+    let min_age = f32(pp.prot & 0xffffu);
+    if ((pp.prot >> 16u) != 0u && f32(tiles[u32(clamp(cy, 0, my)) / 8u * (pp.W / 8u) + u32(clamp(cx, 0, mx)) / 8u]) < min_age) { return false; }
+    for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+        if (f32(age[u32(clamp(cy + dy, 0, my)) * pp.W + u32(clamp(cx + dx, 0, mx))]) >= min_age) { return true; }
+    } }
+    return false;
+}
+";
+    let hook = "    // static hook
+";
+    let rule = "    if (held(f32(x), f32(y)) || held(gx, gy)) { return; }
+";
+    let anchor = "@group(0) @binding(6) var<uniform> pp: Par;
+";
+    assert!(src.contains(anchor) && src.contains(hook), "near_apply.wgsl changed: update near_apply_static_src");
+    src.replace(anchor, &format!("{anchor}{helper}")).replace(hook, rule)
+}
+
 /// The f32 variant of a shader: tensors are f16 everywhere in the sources, so the type is swapped as a whole word and
 /// `enable f16` dropped; chcopy moves f16 pairs as packed u32 and becomes a `vec2<f32>` copy.
 pub fn shader_f32(src: &str) -> String {
@@ -153,6 +179,7 @@ const KERNELS: &[&str] = &[
     "near_k",
     "near_t",
     "near_apply",
+    "near_apply_static",
     "pan_search",
     "pan_select",
     "pan_apply",
@@ -241,6 +268,7 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
             Some((TILED.replace(anchor, &format!("const TX: u32 = {tx}u; const TY: u32 = {ty}u;")), "main"))
         }
         "render_static" => Some((render_static_src(), "main")),
+        "near_apply_static" => Some((near_apply_static_src(), "main")),
         "tex_out_bgra" => Some((
             include_str!("../../../../shaders/tex_out.wgsl")
                 .replace("texture_storage_2d<rgba8unorm, write>", "texture_storage_2d<bgra8unorm, write>"),

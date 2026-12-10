@@ -75,7 +75,7 @@ impl Gpu {
         };
         let mut steps = vec![s];
         if o.flags & 4 != 0 {
-            let np = NearParams { h: a.h, w: a.w, hq: ftq.h, wq: ftq.w, f0: ftq.c0, fsx: o.fsx, fsy: o.fsy, _a: 0 };
+            let np = NearParams { h: a.h, w: a.w, hq: ftq.h, wq: ftq.w, f0: ftq.c0, fsx: o.fsx, fsy: o.fsy, prot: 0 };
             let cells = (ftq.h * ftq.w) as usize;
             let (d, k) = (self.alloc(2 * cells), self.alloc(2 * cells));
             let groups_q = workgroups_2d(ftq.w, ftq.h, 1);
@@ -90,13 +90,23 @@ impl Gpu {
             steps.push(self.compute_step("near_k", &[&*d], bytemuck::bytes_of(&kp), &k, groups_q));
             let tq = self.alloc(2);
             steps.push(self.compute_step("near_t", &[&*d], bytemuck::bytes_of(&kp), &tq, (1, 1, 1)));
-            steps.push(self.compute_step(
-                "near_apply",
-                &[&*a.buf, &*b.buf, &*ftq.buf, &*k, &*tq],
-                bytemuck::bytes_of(&np),
-                &out,
-                workgroups_2d(a.w, a.h, 1),
-            ));
+            let ins = [&*a.buf, &*b.buf, &*ftq.buf, &*k, &*tq];
+            steps.push(match o.static_age {
+                Some((age, min_age)) => {
+                    let p = NearParams { prot: min_age | (o.age_tiles.is_some() as u32) << 16, ..np };
+                    self.compute_step_ex(
+                        "near_apply_static",
+                        &ins,
+                        bytemuck::bytes_of(&p),
+                        &out,
+                        &[age, o.age_tiles.unwrap_or(&self.zero)],
+                        workgroups_2d(a.w, a.h, 1),
+                    )
+                }
+                None => {
+                    self.compute_step("near_apply", &ins, bytemuck::bytes_of(&np), &out, workgroups_2d(a.w, a.h, 1))
+                }
+            });
         }
         (Tensor { buf: out, c: 3, h: a.h, w: a.w, c0: 0, scale: 1.0 }, steps)
     }

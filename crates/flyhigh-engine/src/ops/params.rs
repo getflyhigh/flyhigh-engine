@@ -156,7 +156,8 @@ pub struct NearParams {
     pub f0: u32,
     pub fsx: f32,
     pub fsy: f32,
-    pub _a: u32,
+    /// near_apply_static: the protection's minimum age, bit 16 the age tile maxima
+    pub prot: u32,
 }
 /// near_k.wgsl
 #[repr(C)]

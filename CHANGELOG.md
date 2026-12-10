@@ -7,6 +7,9 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- With `nearest_source` on the exact render, the nearer source frame was written over pixels static protection holds,
+  so a HUD over a moving picture (text, counters, a crosshair) moved with it about twice as much as without
+  `nearest_source`. Those pixels, and the ones whose nearer-source sample is held, now stay as rendered.
 - A fixed factor at the edge of the GPU budget switched between two factors every second or so (x3 and x4) as the
   measured costs wobbled across the budget, and every switch moved the output grid. It now steps down when the work
   no longer fits 90 % of the source interval and back up only once the higher factor fits 80 %, judged on the smoothed

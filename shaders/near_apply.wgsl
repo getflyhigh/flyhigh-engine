@@ -1,6 +1,6 @@
 enable f16;
 // Nearest-source regions, last step: where the flow is lost, the nearer source warped alone; still pixels keep it
-struct Par { H: u32, W: u32, hq: u32, wq: u32, f0: u32, fsx: f32, fsy: f32, _a: u32 };
+struct Par { H: u32, W: u32, hq: u32, wq: u32, f0: u32, fsx: f32, fsy: f32, prot: u32 };
 @group(0) @binding(0) var<storage, read> A: array<f16>;
 @group(0) @binding(1) var<storage, read> B: array<f16>;
 @group(0) @binding(2) var<storage, read> flow_tq: array<f16>;
@@ -49,6 +49,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let c0 = select(2u, 0u, use_a);
     let gx = f32(x) + bil(0u, (pp.f0 + c0) * plane, x0, x1, y0, y1, fx, fy) * pp.fsx;
     let gy = f32(y) + bil(0u, (pp.f0 + c0 + 1u) * plane, x0, x1, y0, y1, fx, fy) * pp.fsy;
+    // static hook
     let ax = i32(floor(gx)); let ay = i32(floor(gy)); let ffx = gx - f32(ax); let ffy = gy - f32(ay);
     let xa = u32(clamp(ax, 0, i32(pp.W) - 1)); let xb = u32(clamp(ax + 1, 0, i32(pp.W) - 1));
     let ya = u32(clamp(ay, 0, i32(pp.H) - 1)); let yb = u32(clamp(ay + 1, 0, i32(pp.H) - 1));

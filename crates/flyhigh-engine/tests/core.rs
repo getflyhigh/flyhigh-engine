@@ -265,3 +265,72 @@ fn fast_render_with_linear_t_on_own_slots() {
         assert!(m < p, "a linear-t render is far cheaper than the pair");
     }
 }
+
+#[test]
+#[ignore]
+fn nearest_source_keeps_what_static_protection_holds() {
+    let Some(e) = engine() else { return };
+    let m = Model::from_dir(&model_dir()).unwrap();
+    let (w, h) = (640u32, 360u32);
+    let hud = |x: u32, y: u32| (40..280).contains(&x) && (40..110).contains(&y);
+    // a detailed picture panning 16 px a frame under still text
+    let picture = |dx: f32| -> Vec<u8> {
+        let mut v = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let o = ((y * w + x) * 4) as usize;
+                let u = (x as f32 - dx) * 0.11;
+                v[o] = (128.0 + 100.0 * u.sin() * (y as f32 * 0.07).cos()) as u8;
+                v[o + 1] = (128.0 + 90.0 * (u * 0.6 + y as f32 * 0.05).cos()) as u8;
+                v[o + 2] = (128.0 + 80.0 * (u * 1.7).sin()) as u8;
+                // 2 px strokes of letter-sized glyphs, the picture between them
+                let (gx, gy) = (x % 10, y % 14);
+                if hud(x, y)
+                    && ((gx < 2 && gy < 10) || (gy < 2 && gx < 7) || (gy == 8 && gx < 7) || (gx == 6 && gy < 9))
+                {
+                    v[o..o + 3].fill(240);
+                }
+                v[o + 3] = 255;
+            }
+        }
+        v
+    };
+    let run = |nearest_source: bool| -> f64 {
+        let opts = SessionOptions {
+            nearest_source,
+            static_protection: Some(StaticProtection { frames: 8, tolerance: 4 }),
+            ..SessionOptions::new(w, h)
+        };
+        let mut s = Session::new(&e, &m, &opts).unwrap();
+        let slots = [s.add_input(), s.add_input()];
+        let out = s.add_output();
+        let (mut sum, mut n) = (0.0, 0.0);
+        for i in 0..30u32 {
+            let (prev, cur) = (slots[(i as usize + 1) % 2], slots[i as usize % 2]);
+            s.write_rgba(cur, &picture(i as f32 * 16.0)).unwrap();
+            if i == 0 {
+                continue;
+            }
+            s.pair(prev, cur).unwrap();
+            s.mid(0.5, out).unwrap();
+            if i < 20 {
+                continue;
+            }
+            let got = s.read_rgba(out).unwrap().block(e.gpu()).unwrap();
+            let truth = picture(i as f32 * 16.0 - 8.0);
+            for y in 0..h {
+                for x in 0..w {
+                    if hud(x, y) {
+                        let o = ((y * w + x) * 4) as usize;
+                        sum += (0..3).map(|c| (got[o + c] as f64 - truth[o + c] as f64).abs()).sum::<f64>();
+                        n += 3.0;
+                    }
+                }
+            }
+        }
+        sum / n
+    };
+    let (off, on) = (run(false), run(true));
+    eprintln!("still text over a pan, MAE: nearest source off {off:.2}, on {on:.2}");
+    assert!(on <= off + 0.1, "the nearer source does not move what static protection holds: {on:.2} against {off:.2}");
+}
