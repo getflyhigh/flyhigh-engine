@@ -8,6 +8,7 @@ pub use classify::{Classification, Classifier, Thresholds};
 
 use crate::gen_tex::{FinishedPairStats, GenTex, PendingPairStats, Retime, TexMode, TexOptions};
 use crate::gpu::readback::Readback;
+use crate::gpu::Release;
 use crate::options::Options;
 use crate::warp::{CameraWarp, WarpOptions, WarpReport};
 use crate::{Blob, Engine, Gpu, Model, SessionOptions, TimedRun, TuneTable};
@@ -204,6 +205,7 @@ pub struct Stream {
     in_pts: HashMap<usize, f64>,
     out_pts: HashMap<usize, f64>,
     interval: Option<Interval>,
+    _release: Release,
 }
 
 impl Stream {
@@ -258,6 +260,7 @@ impl Stream {
             in_pts: HashMap::new(),
             out_pts: HashMap::new(),
             interval: None,
+            _release: Release::new(gpu),
         })
     }
 

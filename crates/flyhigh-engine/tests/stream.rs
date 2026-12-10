@@ -130,6 +130,31 @@ fn engine() -> Option<Engine> {
 
 #[test]
 #[ignore = "requires a GPU"]
+fn a_dropped_stream_frees_its_gpu_resources_at_once() {
+    let e = engine().expect("a GPU is required for this test");
+    let open = || Stream::new(&e.gpu, &e.blob, &e.ops, TexOptions::new(W, H), &StreamOptions::default(), None).unwrap();
+    let live = || {
+        let c = e.gpu.device.get_internal_counters();
+        (c.hal.buffers.read(), c.hal.buffer_memory.read(), c.hal.texture_memory.read())
+    };
+    let warmed = || {
+        let mut s = open();
+        s.warm_up(&e.gpu).unwrap();
+        s
+    };
+    drop(warmed());
+    let before = live();
+    assert!(before.1 > 0, "wgpu counts its memory (the `counters` feature)");
+    for _ in 0..3 {
+        drop(open());
+        assert_eq!(live(), before, "a stream dropped before its first submission leaves nothing behind");
+        drop(warmed());
+        assert_eq!(live(), before, "nor does one dropped right after its work");
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
 fn memory_returns_to_baseline_after_stream_drop() {
     let e = engine().expect("a GPU is required for this test");
     let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());

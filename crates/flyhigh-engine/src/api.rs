@@ -10,6 +10,7 @@
 //! use directly without any readback.
 use crate::gen_tex::{GenTex, TexMode, TexOptions};
 pub use crate::gmhs::PairStats;
+use crate::gpu::Release;
 pub use crate::{default_internal, EngineOptions, DEFAULT_REPAIR, DEFAULT_STATIC_FRAMES, DEFAULT_STATIC_TOLERANCE};
 use crate::{map_read, Blob, Gpu, Model};
 use anyhow::{Context, Result};
@@ -186,6 +187,7 @@ pub struct Generator {
     bpr: u32,
     pub last_pair_ms: f64,
     pub last_mid_ms: f64,
+    _release: Release,
 }
 
 impl Generator {
@@ -215,6 +217,7 @@ impl Generator {
             bpr,
             last_pair_ms: 0.0,
             last_mid_ms: 0.0,
+            _release: Release::new(gpu),
         })
     }
     pub fn mode(&self) -> Mode {

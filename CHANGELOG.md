@@ -5,6 +5,15 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Destroying a stream, a session or a generator gives its GPU memory back at once. Writes staged on the queue kept
+  what they touched until the next submission, and wgpu frees a resource only once it sees its last submission
+  finish: a stream destroyed before its first frame kept its memory until other work was submitted, and the last
+  stream before a pause kept it until the engine was destroyed. `fh_stream_destroy`, `fh_session_destroy` and
+  `fh_generator_destroy` (and dropping `Stream`, `Session`, `api::Generator`) now submit what is staged and wait for
+  the GPU to finish the work submitted so far.
+
 ### Changed
 
 - Static protection costs what it protects rather than the whole frame, with the same frames bit for bit. The sources

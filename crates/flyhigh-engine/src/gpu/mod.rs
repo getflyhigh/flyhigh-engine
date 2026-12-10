@@ -49,3 +49,23 @@ pub struct Gpu {
     pub(crate) slab: std::cell::RefCell<Option<(std::rc::Weak<Buffer>, u64)>>,
     pub alloc_bytes: std::cell::Cell<u64>,
 }
+
+/// The last field of an object that owns GPU memory. Writes staged on the queue keep what they touch until a
+/// submission, and wgpu frees a resource only after it sees that resource's last submission finish.
+pub(crate) struct Release {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+impl Release {
+    pub(crate) fn new(gpu: &Gpu) -> Release {
+        Release { device: gpu.device.clone(), queue: gpu.queue.clone() }
+    }
+}
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        let submitted = self.queue.submit([]);
+        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: None });
+    }
+}

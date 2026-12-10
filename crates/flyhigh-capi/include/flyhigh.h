@@ -95,7 +95,7 @@ typedef struct FhSessionOptions {
 int          fh_session_options_init(FhSessionOptions* out, size_t size, uint32_t width, uint32_t height);
 FhSessionOptions fh_session_options_default(uint32_t width, uint32_t height);   /* deprecated: fh_session_options_init */
 FhSession*   fh_session_create(const FhEngine* engine, const FhModel* model, const FhSessionOptions* options);
-void         fh_session_destroy(FhSession* session);
+void         fh_session_destroy(FhSession* session);                          /* as fh_stream_destroy */
 int          fh_session_add_input(FhSession* session);                        /* the new slot's index, or -1 */
 int          fh_session_add_output(FhSession* session);
 int          fh_session_write_rgba(const FhSession* session, uint32_t slot, const uint8_t* rgba, size_t len);
@@ -148,7 +148,7 @@ typedef struct FhPush {
 int          fh_stream_options_init(FhStreamOptions* out, size_t size);
 FhStreamOptions fh_stream_options_default(void);                              /* deprecated: fh_stream_options_init */
 FhStream*    fh_stream_create(const FhEngine* engine, const FhModel* model, const FhSessionOptions* session, const FhStreamOptions* options);
-void         fh_stream_destroy(FhStream* stream);
+void         fh_stream_destroy(FhStream* stream);                             /* waits for the GPU's work so far: its memory is free on return */
 int          fh_stream_add_input(FhStream* stream, const FhEngine* engine);
 int          fh_stream_add_output(FhStream* stream, const FhEngine* engine);
 /* the slot to write the next frame into: never one the stream still reads nor one of the n slots in in_use; -1 = add inputs */
@@ -322,7 +322,7 @@ typedef struct FhOptions {
 int          fh_options_init(FhOptions* out, size_t size, uint32_t width, uint32_t height);
 FhOptions    fh_options_default(uint32_t width, uint32_t height);            /* deprecated: fh_options_init */
 FhGenerator* fh_generator_create(const FhEngine* engine, const FhModel* model, const FhOptions* options);
-void         fh_generator_destroy(FhGenerator* generator);
+void         fh_generator_destroy(FhGenerator* generator);                    /* as fh_stream_destroy */
 /* pushes until the first push that queues frames: 1 (realtime: the source frame itself) or 3 (video: lookahead) */
 int          fh_generator_warmup(const FhGenerator* generator);
 /* push one source frame; returns the number of output frames now queued (pop them before the next push), or -1 */

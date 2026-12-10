@@ -29,5 +29,9 @@ ash = "0.38"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
 
 # tests/interop_d3d11.rs makes a D3D11 texture to import
+[dev-dependencies]
+# live resource counts, for the tests that check what a dropped stream leaves behind
+wgpu = { workspace = true, features = ["counters"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }

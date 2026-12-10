@@ -3,6 +3,7 @@
 //! about which interval or phase to generate: that is the Stream's and the Pacer's.
 use crate::gen_tex::{TexMode, TexOptions};
 use crate::gpu::readback::Readback;
+use crate::gpu::Release;
 use crate::options::Options;
 use crate::{Engine, Gpu, Model, NetOpts, OptionsError, SessionExt, Step, TimedRun, TuneTable};
 use anyhow::{Context, Result};
@@ -277,6 +278,7 @@ pub struct Session {
     pair: Cell<Option<(usize, usize)>>,
     /// linear_t: the t = 0.5 maps of the current pair are computed.
     half_done: Cell<bool>,
+    _release: Release,
 }
 
 impl Session {
@@ -298,6 +300,7 @@ impl Session {
             &net,
         );
         Ok(Session {
+            _release: Release::new(&gpu),
             gpu,
             ext,
             opts: opts.clone(),
