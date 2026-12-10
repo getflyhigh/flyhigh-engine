@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.15.3] - 2026-12-10
+
 ### Fixed
 
 - With `nearest_source` on the exact render, the nearer source frame was written over pixels static protection holds,
