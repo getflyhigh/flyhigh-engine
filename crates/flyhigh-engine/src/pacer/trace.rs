@@ -11,6 +11,7 @@
 //! ```
 use super::{Frame, IntervalKind, Pacer, PacerOptions, PacerReport, Stage};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -52,6 +53,9 @@ pub enum TraceEvent {
     PairReady {
         t: f64,
     },
+    Poll {
+        t: f64,
+    },
 }
 
 impl TraceEvent {
@@ -64,6 +68,7 @@ impl TraceEvent {
             | TraceEvent::ModeChange { t }
             | TraceEvent::Reset { t }
             | TraceEvent::PairReady { t }
+            | TraceEvent::Poll { t }
             | TraceEvent::Options { t, .. } => *t,
         }
     }
@@ -173,51 +178,107 @@ pub fn replay_with(
     opts: &PacerOptions,
     compute: Option<Compute>,
 ) -> Result<Replay, super::OptionsError> {
-    replay_host(trace, opts, compute, false)
+    replay_host(trace, opts, Host { compute, ..Host::default() })
 }
 
-/// `replay_with`, and with `pair_ready` as a host that calls `Pacer::pair_ready` after every source frame, for a trace
-/// recorded without it.
-pub fn replay_host(
-    trace: &Trace,
-    opts: &PacerOptions,
-    compute: Option<Compute>,
-    pair_ready: bool,
-) -> Result<Replay, super::OptionsError> {
-    let mut pacer = Pacer::new(opts)?;
-    let mut arrived: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
+/// How a replay stands in for the host beyond the recorded calls.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Host {
+    /// GPU time charged before a request counts as generated (`replay_with`).
+    pub compute: Option<Compute>,
+    /// Calls `Pacer::pair_ready` after every source frame, for a trace recorded without it.
+    pub pair_ready: bool,
+    /// Presents between ticks: calls `Pacer::poll` when a frame is generated and at `Pacer::next_due_ms`, for a trace
+    /// recorded without it.
+    pub poll: bool,
+}
+
+struct Tally {
+    t0: f64,
+    arrivals: HashMap<u32, f64>,
+    arrived: HashMap<u32, f64>,
     // the source frame each request and each generated output stand before
-    let of_output: std::cell::RefCell<std::collections::HashMap<u32, u32>> = Default::default();
-    let of_request: std::cell::RefCell<std::collections::HashMap<u64, u32>> = Default::default();
-    let mut mid_latencies: Vec<f64> = Vec::new();
-    let mut arrivals: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
-    let mut latencies: Vec<f64> = Vec::new();
-    let mut gpu_free = f64::NEG_INFINITY;
-    let mut done: std::collections::VecDeque<(f64, u64)> = std::collections::VecDeque::new();
+    of_request: HashMap<u64, u32>,
+    of_output: HashMap<u32, u32>,
+    latencies: Vec<f64>,
+    mid_latencies: Vec<f64>,
+    max_late: f64,
+}
+
+impl Tally {
+    fn present(&mut self, t: f64, p: &super::Present, sec: &mut Second) {
+        sec.presents += 1;
+        if p.mid {
+            sec.mids += 1;
+        }
+        self.max_late = self.max_late.max(p.late_ms);
+        match (p.frame, p.mid) {
+            (Frame::Source(id), false) => {
+                if let Some(a) = self.arrivals.remove(&id) {
+                    if a - self.t0 >= 2000.0 {
+                        self.latencies.push(t - a);
+                    }
+                }
+            }
+            (Frame::Output(o), true) => {
+                if let Some(a) = self.of_output.get(&o).and_then(|cur| self.arrived.get(cur)) {
+                    if a - self.t0 >= 2000.0 {
+                        self.mid_latencies.push(t - a);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `replay_with` with more of the host's behaviour (`Host`).
+pub fn replay_host(trace: &Trace, opts: &PacerOptions, host: Host) -> Result<Replay, super::OptionsError> {
+    let mut pacer = Pacer::new(opts)?;
     let t0 = trace.events.first().map_or(0.0, TraceEvent::t);
+    let mut tally = Tally {
+        t0,
+        arrivals: HashMap::new(),
+        arrived: HashMap::new(),
+        of_request: HashMap::new(),
+        of_output: HashMap::new(),
+        latencies: Vec::new(),
+        mid_latencies: Vec::new(),
+        max_late: 0.0,
+    };
+    let mut gpu_free = f64::NEG_INFINITY;
+    let mut done: VecDeque<(f64, u64)> = VecDeque::new();
     let mut seconds: Vec<Second> = Vec::new();
     let mut outputs = 0u32;
     let mut factor_min = u32::MAX;
     let mut factor_max = 0;
     let mut penalty_max = 0;
-    let mut max_late = 0.0f64;
+    let (mut cursor, mut polled, mut changed) = (t0, f64::NEG_INFINITY, false);
+    let second = |seconds: &mut Vec<Second>, now: f64| {
+        let s = ((now - t0) / 1000.0).floor().max(0.0) as usize;
+        while seconds.len() <= s {
+            seconds.push(Second::default());
+        }
+        s
+    };
     let mut generate = |pacer: &mut Pacer,
                         now: f64,
                         reqs: Vec<super::Request>,
                         sec: &mut Second,
-                        done: &mut std::collections::VecDeque<(f64, u64)>,
+                        tally: &mut Tally,
+                        done: &mut VecDeque<(f64, u64)>,
                         gpu_free: &mut f64| {
         for r in reqs {
             sec.requests += 1;
-            of_request.borrow_mut().insert(r.id, r.current);
-            match compute {
+            tally.of_request.insert(r.id, r.current);
+            match host.compute {
                 Some(c) => {
                     *gpu_free = gpu_free.max(now) + c.mid_ms;
                     done.push_back((*gpu_free, r.id));
                 }
                 None => {
                     outputs = outputs.wrapping_add(1);
-                    of_output.borrow_mut().insert(outputs, r.current);
+                    tally.of_output.insert(outputs, r.current);
                     pacer.generated(now, r.id, Frame::Output(outputs));
                 }
             }
@@ -226,42 +287,51 @@ pub fn replay_host(
     let mut next_output = 0u32;
     for e in &trace.events {
         let now = e.t();
-        while done.front().is_some_and(|(at, _)| *at <= now) {
-            let (at, id) = done.pop_front().unwrap();
-            next_output = next_output.wrapping_add(1);
-            if let Some(cur) = of_request.borrow().get(&id) {
-                of_output.borrow_mut().insert(u32::MAX - next_output, *cur);
+        loop {
+            let gpu = done.front().map(|(at, _)| *at).filter(|at| *at <= now);
+            let due = if host.poll {
+                pacer.next_due_ms().map(|d| d.max(cursor)).filter(|d| *d <= now && (*d > polled || changed))
+            } else {
+                None
+            };
+            let at = match (gpu, due) {
+                (Some(g), Some(d)) if d < g => d,
+                (Some(g), _) => {
+                    let (_, id) = done.pop_front().unwrap();
+                    next_output = next_output.wrapping_add(1);
+                    let out = u32::MAX - next_output;
+                    if let Some(cur) = tally.of_request.get(&id).copied() {
+                        tally.of_output.insert(out, cur);
+                    }
+                    pacer.generated(g, id, Frame::Output(out));
+                    if !host.poll {
+                        continue;
+                    }
+                    g
+                }
+                (None, Some(d)) => d,
+                (None, None) => break,
+            };
+            cursor = at;
+            polled = at;
+            let s = second(&mut seconds, at);
+            let tick = pacer.poll(at);
+            changed = tick.present.is_some();
+            if let Some(p) = tick.present {
+                tally.present(at, &p, &mut seconds[s]);
             }
-            pacer.generated(at, id, Frame::Output(u32::MAX - next_output));
+            seconds[s].drops += tick.dropped as u64;
+            generate(&mut pacer, at, tick.generate, &mut seconds[s], &mut tally, &mut done, &mut gpu_free);
         }
-        let s = ((now - t0) / 1000.0).floor().max(0.0) as usize;
-        while seconds.len() <= s {
-            seconds.push(Second::default());
-        }
+        cursor = now;
+        changed = true;
+        let s = second(&mut seconds, now);
         match *e {
             TraceEvent::Tick { t } => {
                 let tick = pacer.display_tick(t);
                 let sec = &mut seconds[s];
                 if let Some(p) = tick.present {
-                    sec.presents += 1;
-                    if p.mid {
-                        sec.mids += 1;
-                    }
-                    max_late = max_late.max(p.late_ms);
-                    if let (Frame::Source(id), false) = (p.frame, p.mid) {
-                        if let Some(a) = arrivals.remove(&id) {
-                            if a - t0 >= 2000.0 {
-                                latencies.push(t - a);
-                            }
-                        }
-                    }
-                    if let (Frame::Output(o), true) = (p.frame, p.mid) {
-                        if let Some(a) = of_output.borrow().get(&o).and_then(|cur| arrived.get(cur)) {
-                            if a - t0 >= 2000.0 {
-                                mid_latencies.push(t - a);
-                            }
-                        }
-                    }
+                    tally.present(t, &p, sec);
                 }
                 sec.drops += tick.dropped as u64;
                 sec.factor = tick.factor;
@@ -269,24 +339,32 @@ pub fn replay_host(
                 factor_min = factor_min.min(tick.factor);
                 factor_max = factor_max.max(tick.factor);
                 penalty_max = penalty_max.max(pacer.penalty());
-                generate(&mut pacer, t, tick.generate, sec, &mut done, &mut gpu_free);
+                generate(&mut pacer, t, tick.generate, sec, &mut tally, &mut done, &mut gpu_free);
             }
             TraceEvent::Source { t, id, pts, kind, motion, skipped } => {
-                arrivals.insert(id, t);
-                arrived.insert(id, t);
-                if let Some(c) = compute {
+                tally.arrivals.insert(id, t);
+                tally.arrived.insert(id, t);
+                if let Some(c) = host.compute {
                     gpu_free = gpu_free.max(t) + c.pair_ms;
                 }
                 let flush = pacer.source_frame(t, super::SourceFrame { id, pts_ms: pts, kind, motion, skipped });
-                generate(&mut pacer, t, flush, &mut seconds[s], &mut done, &mut gpu_free);
-                if pair_ready {
+                generate(&mut pacer, t, flush, &mut seconds[s], &mut tally, &mut done, &mut gpu_free);
+                if host.pair_ready {
                     let soon = pacer.pair_ready(t);
-                    generate(&mut pacer, t, soon, &mut seconds[s], &mut done, &mut gpu_free);
+                    generate(&mut pacer, t, soon, &mut seconds[s], &mut tally, &mut done, &mut gpu_free);
                 }
             }
             TraceEvent::PairReady { t } => {
                 let soon = pacer.pair_ready(t);
-                generate(&mut pacer, t, soon, &mut seconds[s], &mut done, &mut gpu_free);
+                generate(&mut pacer, t, soon, &mut seconds[s], &mut tally, &mut done, &mut gpu_free);
+            }
+            TraceEvent::Poll { t } => {
+                let tick = pacer.poll(t);
+                if let Some(p) = tick.present {
+                    tally.present(t, &p, &mut seconds[s]);
+                }
+                seconds[s].drops += tick.dropped as u64;
+                generate(&mut pacer, t, tick.generate, &mut seconds[s], &mut tally, &mut done, &mut gpu_free);
             }
             TraceEvent::Cost { t, stage, ms } => {
                 pacer.cost_sample(t, stage, ms);
@@ -318,8 +396,8 @@ pub fn replay_host(
         factor_min,
         factor_max,
         penalty_max,
-        max_late_ms: max_late,
-        latency: stats(latencies),
-        mid_latency: stats(mid_latencies),
+        max_late_ms: tally.max_late,
+        latency: stats(tally.latencies),
+        mid_latency: stats(tally.mid_latencies),
     })
 }

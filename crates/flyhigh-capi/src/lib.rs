@@ -88,7 +88,7 @@ pub(crate) unsafe fn write_json(s: &str, buf: *mut c_char, cap: usize) -> i32 {
 /// The C ABI (`FH_ABI_MAJOR` / `FH_ABI_MINOR` in flyhigh.h). The major changes when a struct's layout or a function's
 /// meaning changes, the minor when something is added: a host built for (M, m) runs on (M, m') with m' >= m.
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 3;
+pub const ABI_MINOR: u32 = 4;
 
 /// # Safety
 /// `major` and `minor` are null or point to writable `uint32_t`.
@@ -393,5 +393,10 @@ mod tests {
         host.size = std::mem::offset_of!(FhPacerOptions, low_latency) as u32;
         let read = unsafe { options_read(&host, defaults) }.unwrap();
         assert_eq!((read.factor, read.low_latency), (3, defaults.low_latency));
+
+        host.spread = 0.5;
+        host.size = std::mem::offset_of!(FhPacerOptions, spread) as u32;
+        let read = unsafe { options_read(&host, defaults) }.unwrap();
+        assert_eq!((read.low_latency, read.spread), (1, defaults.spread));
     }
 }

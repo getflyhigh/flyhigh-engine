@@ -68,7 +68,7 @@ fn no_options_struct_ends_in_padding() {
     ends_at!(FhEngineOptions, dxc_path, *const c_char);
     ends_at!(FhSessionOptions, precise_motion, u32);
     ends_at!(FhStreamOptions, outputs, u32);
-    ends_at!(FhPacerOptions, low_latency, u32);
+    ends_at!(FhPacerOptions, spread, f64);
     ends_at!(FhOptions, linear_t, u32);
     ends_at!(FhWarpOptions, lock_still_rel, f32);
 }

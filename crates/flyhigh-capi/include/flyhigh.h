@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define FH_ABI_MAJOR 1
-#define FH_ABI_MINOR 3
+#define FH_ABI_MINOR 4
 void         fh_abi_version(uint32_t* major, uint32_t* minor);
 
 typedef struct FhEngine FhEngine;
@@ -231,6 +231,7 @@ typedef struct FhPacerOptions {
     double   mid_cost_seed_ms, pair_cost_seed_ms; /* assumed GPU costs until measured (10, 4) */
     uint32_t gpu_timestamps;                      /* 1 (default) = the host measures GPU time, probes make sense */
     uint32_t low_latency;                         /* 1 = games: the least presentation delay that still fits the work */
+    double   spread;                              /* ABI 1.4, low_latency: share of an interval the in-betweens take (1) */
 } FhPacerOptions;
 
 typedef struct FhSourceFrame {
@@ -269,6 +270,11 @@ FhPacer*     fh_pacer_create(const FhPacerOptions* options);                 /* 
 void         fh_pacer_destroy(FhPacer* pacer);
 int          fh_pacer_set_options(FhPacer* pacer, double now, const FhPacerOptions* options);   /* live; 0 / -1 */
 int          fh_pacer_tick(FhPacer* pacer, double now, FhTick* out);          /* 0 / -1 */
+/* ABI 1.4, for a host that presents at any moment (tearing, variable refresh): between ticks, what is due now, like
+ * fh_pacer_tick. Poll after fh_pacer_generated and at fh_pacer_next_due, and keep calling fh_pacer_tick every tick */
+int          fh_pacer_poll(FhPacer* pacer, double now, FhTick* out);          /* 0 / -1 */
+/* ABI 1.4: when to poll next unless a frame is generated before (may be past); INFINITY with nothing queued, NaN on error */
+double       fh_pacer_next_due(const FhPacer* pacer);
 /* returns how many requests must be generated before the pair changes (fh_pacer_requests), or -1 */
 int          fh_pacer_source_frame(FhPacer* pacer, double now, const FhSourceFrame* frame);
 /* copies the requests of the last tick / source_frame into buf (at most cap); returns how many there are in all */

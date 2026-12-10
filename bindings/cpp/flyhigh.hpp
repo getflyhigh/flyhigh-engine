@@ -310,6 +310,16 @@ public:
         fetch(t.requests, requests);
         return t;
     }
+    /// Between ticks, for a host that presents at any moment: what is due now, like `tick`. Poll after `generated`
+    /// and at `nextDue`, and keep calling `tick` every tick.
+    FhTick poll(double now, std::vector<FhRequest>& requests) {
+        FhTick t{};
+        detail::check(fh_pacer_poll(h_.get(), now, &t), "fh_pacer_poll");
+        fetch(t.requests, requests);
+        return t;
+    }
+    /// When to poll next unless a frame is generated before (may be past); infinity with nothing queued.
+    double nextDue() const { return fh_pacer_next_due(h_.get()); }
     /// A source frame with its kind; the requests to generate before the pair changes come back in `requests`.
     void sourceFrame(double now, const FhSourceFrame& f, std::vector<FhRequest>& requests) {
         int n = detail::check(fh_pacer_source_frame(h_.get(), now, &f), "fh_pacer_source_frame");

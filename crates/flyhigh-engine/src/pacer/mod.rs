@@ -147,6 +147,12 @@ pub struct PacerOptions {
     /// factor only; the exact modes keep their own delay.
     #[option(values = "on, off", c = "low_latency (0, 1)")]
     pub low_latency: bool,
+    /// With `low_latency`: the share of a source interval its in-betweens and the next source frame take. 1 spreads
+    /// them evenly. Less shows the source frame sooner by the rest, the in-betweens nearer to it in time and on screen
+    /// alike, and a late source frame then holds back only itself instead of every frame waiting for the arrival
+    /// jitter. An in-between still gets a display tick (half a tick for a host that `poll`s).
+    #[option(values = "0.25 to 1")]
+    pub spread: f64,
     /// The most presentation delay the controller may grow to (the exact modes may grow to 2500).
     pub delay_max_ms: f64,
     /// How late a frame may still be shown, in output intervals; later ones are dropped for the newest due one.
@@ -204,6 +210,7 @@ impl Default for PacerOptions {
             compute_budget: 0.9,
             delay_floor_ms: 60.0,
             low_latency: false,
+            spread: 1.0,
             delay_max_ms: 180.0,
             lateness_intervals: 3.0,
             queue_capacity: 24,
@@ -262,6 +269,9 @@ impl PacerOptions {
         }
         if !(self.compute_budget > 0.0 && self.compute_budget <= 1.0) {
             return err("compute_budget", format!("{} is not in (0, 1]", self.compute_budget));
+        }
+        if !(0.25..=1.0).contains(&self.spread) {
+            return err("spread", format!("{} is not in [0.25, 1]", self.spread));
         }
         let positive = |v: f64| v.is_finite() && v > 0.0;
         let non_negative = |v: f64| v.is_finite() && v >= 0.0;
@@ -499,6 +509,7 @@ pub struct Pacer {
     /// This tick waits for a generated frame (`worth_waiting`); the present after a wait is off the tick lock.
     waiting: bool,
     last_present_waited: bool,
+    polled_at: f64,
     backlog_since: Option<f64>,
     last_pts: Option<f64>,
     prev: Option<Prev>,
@@ -553,6 +564,7 @@ impl Pacer {
             last_present_wall: f64::NEG_INFINITY,
             waiting: false,
             last_present_waited: false,
+            polled_at: f64::NEG_INFINITY,
             backlog_since: None,
             last_pts: None,
             prev: None,
@@ -850,17 +862,20 @@ impl Pacer {
         e.frame.is_none() && e.mid && self.display.ready() && now < self.wait_limit(index)
     }
 
-    /// Until when the generated frame at queue `index` is still shown: the slot of the entry after it, its own slot
-    /// while the display is not measured.
+    /// Until when the generated frame at queue `index` is still shown: the slot of the entry after it (an even spacing
+    /// past it while the in-betweens are spread unevenly), its own slot while the display is not measured.
     fn wait_limit(&self, index: usize) -> f64 {
         let entries = self.queue.entries();
         let e = &entries[index];
         if !self.display.ready() {
             return e.due;
         }
-        let spacing = self.source.wall_ms() / self.factor.max(1) as f64;
-        let next = entries.get(index + 1).map_or(e.due + spacing, |n| n.due);
-        next.max(e.due)
+        let n = self.factor.max(1);
+        let even = self.source.wall_ms() / n as f64;
+        let spread = self.spread_for(n, self.source.wall_ms());
+        let next = entries.get(index + 1).map_or(e.due + spread * even, |n| n.due);
+        let stretch = if spread < 1.0 { even } else { 0.0 };
+        next.max(e.due) + stretch
     }
 
     /// Until when generating `request` is still worth it (the host's milliseconds): an in-between reported
@@ -913,7 +928,67 @@ impl Pacer {
             }
         }
         self.last_tick = Some(now);
+        self.control.decay(now, self.opts.pressure_tau_ms);
+        let (present, dropped) = self.present_due(now, true);
 
+        let generate = self.drive_job(now);
+        if self.opts.mode == RateMode::Auto && self.control.settled(now) {
+            if let Some(d) = sample {
+                if self.display.floor_ms() < 90.0 {
+                    self.control.charge_strain(now, d, self.display.floor_ms(), &self.control_opts);
+                }
+            }
+            self.control.step(now, &self.control_opts);
+        }
+        Tick { present, generate, factor: self.factor, dropped }
+    }
+
+    /// Between display ticks, for a host that can present at any moment (tearing, variable refresh): the frame due now
+    /// and what to generate. Call it after `generated` and at `next_due_ms`, and keep calling `display_tick` on every
+    /// tick. Frames stay half a tick apart or more.
+    pub fn poll(&mut self, now: f64) -> Tick {
+        self.log(TraceEvent::Poll { t: now });
+        self.seen = self.seen.max(now);
+        self.polled_at = now;
+        let (present, dropped) = self.present_due(now, false);
+        let generate = self.drive_job(now);
+        Tick { present, generate, factor: self.factor, dropped }
+    }
+
+    /// For a host that polls: when to poll next unless a frame is generated before (it may be past); None with
+    /// nothing queued.
+    pub fn next_due_ms(&self) -> Option<f64> {
+        let e = self.queue.entries().first()?;
+        let at = if e.frame.is_none() { self.wait_limit(0) } else { e.due };
+        Some(at.max(self.last_present_wall + self.present_gap_ms()))
+    }
+
+    fn polling(&self) -> bool {
+        self.seen - self.polled_at < 1000.0
+    }
+
+    fn present_gap_ms(&self) -> f64 {
+        let half_tick = if self.polling() && self.display.ready() { 0.5 * self.display.floor_ms() } else { 0.0 };
+        self.opts.min_present_interval_ms.max(half_tick)
+    }
+
+    fn least_spacing_ms(&self) -> f64 {
+        if self.polling() {
+            0.5 * self.display.floor_ms()
+        } else {
+            self.display.floor_ms()
+        }
+    }
+
+    fn spread_for(&self, n: u32, interval_ms: f64) -> f64 {
+        if !self.opts.low_latency || self.exact() || n < 2 || self.opts.spread >= 1.0 || !self.display.ready() {
+            return 1.0;
+        }
+        let spacing = self.least_spacing_ms().max(self.opts.min_present_interval_ms);
+        self.opts.spread.max(n as f64 * spacing / interval_ms).min(1.0)
+    }
+
+    fn present_due(&mut self, now: f64, on_tick: bool) -> (Option<Present>, u32) {
         let stale = self.queue.remove_stale();
         self.counters.stale += stale as u64;
         if self.opts.limit_to_display {
@@ -922,9 +997,16 @@ impl Pacer {
         let target_hz = self.presentation_target_hz();
         let capacity_hz = self.display.measure().capacity_hz;
         let selection = self.queue.select_due(now, target_hz, capacity_hz, self.opts.lateness_intervals);
-        let backlog_skip = self.backlog_skip(now, &selection);
-        let mut due = if backlog_skip { Some(1) } else { self.tick_lock(now, selection.index) };
-        if due.is_some() && now - self.last_present_wall < self.opts.min_present_interval_ms {
+        let backlog_skip = on_tick && self.backlog_skip(now, &selection);
+        // the lock holds whole ticks: a polling host shows frames between them
+        let mut due = if backlog_skip {
+            Some(1)
+        } else if on_tick && !self.polling() {
+            self.tick_lock(now, selection.index)
+        } else {
+            selection.index
+        };
+        if due.is_some() && now - self.last_present_wall < self.present_gap_ms() {
             due = None;
             self.counters.held_by_host_limit += 1;
         }
@@ -933,7 +1015,6 @@ impl Pacer {
             self.waiting = true;
             self.counters.late_waits += 1;
         }
-        self.control.decay(now, self.opts.pressure_tau_ms);
 
         let mut present = None;
         let mut dropped = 0;
@@ -988,17 +1069,7 @@ impl Pacer {
             }
             present = Some(Present { frame, due_ms: entry.due, late_ms: late, mid, fallback });
         }
-
-        let generate = self.drive_job(now);
-        if self.opts.mode == RateMode::Auto && self.control.settled(now) {
-            if let Some(d) = sample {
-                if self.display.floor_ms() < 90.0 {
-                    self.control.charge_strain(now, d, self.display.floor_ms(), &self.control_opts);
-                }
-            }
-            self.control.step(now, &self.control_opts);
-        }
-        Tick { present, generate, factor: self.factor, dropped }
+        (present, dropped)
     }
 
     /// A mid is requested `lead` before its slot, so present blits interleave with computes.
@@ -1423,19 +1494,18 @@ impl Pacer {
             // At factor 1 nothing is generated, so no generation term. No burst pad: at the display's rate
             // the lateness it would pad is the queue's own backlog, and a longer delay does not shorten it.
             let n = self.steady_factor().max(self.factor);
-            let work = if n >= 2 {
-                (1.0 - 1.0 / n as f64) * self.source.wall_ms() + self.pair_cost() + self.mid_cost()
-            } else {
-                0.0
-            };
+            let wall = self.source.wall_ms();
+            let spread = self.spread_for(n, wall);
+            let work =
+                if n >= 2 { spread * (1.0 - 1.0 / n as f64) * wall + self.pair_cost() + self.mid_cost() } else { 0.0 };
             // a late in-between is waited for until a tick before the next entry (`worth_waiting`), and a late
             // source frame goes out on the next tick: the arrival jitter needs a reserve only beyond that window
             let window = if self.display.ready() {
-                (self.source.wall_ms() / n.max(1) as f64 - self.display.floor_ms()).max(0.0)
+                (spread * wall / n.max(1) as f64 - self.least_spacing_ms()).max(0.0)
             } else {
                 0.0
             };
-            let jitter = (self.source.arrival_late_ms() - window).max(0.0);
+            let jitter = if spread < 1.0 { 0.0 } else { (self.source.arrival_late_ms() - window).max(0.0) };
             (work + self.present_cost.value() + jitter).min(max)
         } else {
             presentation_delay_ms(
@@ -1584,9 +1654,11 @@ impl Pacer {
                     }
                 }
             } else if cur.interpolate {
+                let spread = self.spread_for(n, iv.span_ms);
                 let requests = (1..n)
                     .map(|k| {
-                        let t = k as f64 / n as f64;
+                        let even = k as f64 / n as f64;
+                        let t = if spread < 1.0 { 1.0 - spread * (1.0 - even) } else { even };
                         self.request(prev.id, cur.id, t, iv.start_at + t * iv.span_ms, false, probe)
                     })
                     .collect();

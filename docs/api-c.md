@@ -220,7 +220,9 @@ for a re-time (`retime` 1, video) it is the slot of the source frame it replaces
 another thread between `fh_pacer_source_frame` and the push of that frame may ask for the new pair already: hold
 such a request until the push. After the push, `fh_pacer_pair_ready(pacer, now)` (C ABI 1.2) returns how many
 requests of the new pair are due soon (fetch them with `fh_pacer_requests` and generate them like a tick's), at once
-instead of with the next tick.
+instead of with the next tick. A host that presents at any moment (tearing, variable refresh) calls
+`fh_pacer_poll(pacer, now, &tick)` (C ABI 1.4) after each `fh_pacer_generated` and at `fh_pacer_next_due(pacer)`
+(infinity with nothing queued) and handles the result like a tick's; it keeps calling `fh_pacer_tick` every tick.
 `fh_pacer_set_options` changes options live. The C surface decides exactly what the Rust one does:
 `crates/flyhigh-capi/tests/pacer_parity.rs` replays a recorded host trace through both and compares the reports.
 

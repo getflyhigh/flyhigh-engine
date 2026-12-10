@@ -5,6 +5,26 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Added
+
+- `Pacer::poll(now)` and `Pacer::next_due_ms()` (C `fh_pacer_poll` / `fh_pacer_next_due`, C ABI 1.4; JavaScript
+  `poll` / `nextDue`, Python `poll` / `next_due`, C++ `poll` / `nextDue`): a host that can present at any moment
+  (tearing, or a variable refresh rate) polls after each generated frame and when the next one is due, and frames
+  go out then instead of on the next display tick. Ticks still measure the display.
+- `PacerOptions::spread` (C `FhPacerOptions.spread`, ABI 1.4), with `low_latency`: the share of a source interval its
+  in-betweens and the next source frame take. Below 1 the source frame is shown sooner by the rest, the in-betweens
+  move towards it in time and on screen, and a late source frame holds back only itself instead of every frame
+  keeping a reserve for the arrival jitter. Never below a tick per frame (half a tick when the host polls), so on a
+  display with no room it stays 1. Default 1, which schedules as before. A recorded 64 fps game at x2 on 240 Hz with
+  the work of a mid-range GPU (pair 0.3 ms, frame 2.6): source frames on screen 12.3 ms after their arrival on ticks,
+  10.0 polled, 6.5 polled with `spread` 0.5; in-betweens 5.4, 3.2 and 3.2; every in-between shown, no drops. The
+  other recorded game session: 12.8, 9.2 and 5.9 ms; in-betweens 5.6, 3.0 and 2.9.
+
+### Changed
+
+- `pacer::trace::replay_host` takes a `Host` (GPU time, `pair_ready`, and now a host that polls); `flyhigh-dev replay
+  --poll` replays a trace as such a host.
+
 ## [0.14.0] - 2026-12-09
 
 ### Added

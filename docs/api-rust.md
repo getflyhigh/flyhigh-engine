@@ -114,7 +114,9 @@ when a request is still worth generating (for an in-between later than its `due_
 source frame it replaces): a host that drops late requests drops them past that. A tick on another thread between
 `source_frame` and the push of that frame may ask for the new pair already: hold such a request until the push.
 After the push, `pacer.pair_ready(now)` returns the requests of the new pair that are due soon, at once instead of
-with the next tick: generate them like a tick's.
+with the next tick: generate them like a tick's. A host that presents at any moment (tearing, variable refresh) calls
+`pacer.poll(now)` after each `generated` and at `pacer.next_due_ms()` and handles the `Tick` like a tick's, still
+calling `display_tick` on every tick.
 
 `pacer.cost_sample(now, Stage::Mid, ms)` feeds measured GPU times, `mode_change` opens the settle window after a
 fullscreen change, `reset` forgets the history on a seek, `report()` says what was decided, measured and dropped and
