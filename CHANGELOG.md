@@ -27,10 +27,13 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
 
-- Factors up to 32 (`max_factor`, `RateMode::Factor`; C `max_factor` / `factor`): a 60 fps game fills a 1000 Hz
-  display at x16, 842 presents a second, a 30 fps one at x32. The default stays 8. Auto also keeps a factor within
-  what the queue holds over the delay in every mode (it did only without `limit_to_display`), so a host that raises
-  `max_factor` raises `queue_capacity` too. With the defaults every recorded trace replays as before.
+- The shipped weights are v6s: v6p fine-tuned 20k steps through the cascade (3004 new 1080p CS2 triplets cut from
+  240 fps captures, the demo the CS2 sets score on held out) for one iteration on precise motion's lifted level,
+  which precise now runs (two before): the pair at 1080p costs 1.18 -> 0.94 ms on an RTX 4090. Bench, x2, fast
+  render: precise v6s at one iteration against precise v6p at two, UVG 33.84 -> 33.87 dB (LPIPS 0.1585 -> 0.1582),
+  CS2 60 fps 32.06 -> 32.20 (0.1160 -> 0.1123), CS2 30 fps 29.64 -> 29.68, compressed video equal, synthetic
+  35.45 -> 35.30 (LPIPS better); without precise motion v6s against v6p: UVG +0.07, CS2 +0.14 / +0.04, synthetic
+  +0.15, anime equal. The 0.14.0 release archives carry v6p.
 - Static protection holds a HUD that changes in place: counters, timers, health bars (report 011). Their pixels
   never stayed unchanged for `static_frames` pairs and moved with the picture behind them. An 8 x 8 tile whose pixels
   keep standing while the picture moves is now screen-locked, and a pixel unchanged in the pair within 24 px of such a
@@ -53,20 +56,13 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   within rounding (71.7 dB on a 1080p frame).
 - `pacer::trace::replay_host` takes a `Host` (GPU time, `pair_ready`, and now a host that polls); `flyhigh-dev replay
   --poll` replays a trace as such a host.
+- Factors up to 32 (`max_factor`, `RateMode::Factor`; C `max_factor` / `factor`): a 60 fps game fills a 1000 Hz
+  display at x16, 842 presents a second, a 30 fps one at x32. The default stays 8. Auto also keeps a factor within
+  what the queue holds over the delay in every mode (it did only without `limit_to_display`), so a host that raises
+  `max_factor` raises `queue_capacity` too. With the defaults every recorded trace replays as before.
 
 ### Fixed
 
-- The edges of a pan doubled and smeared (report 010). There a band is visible in one source only, but the render
-  blended in the other source too, sampled beyond the frame as a repeat of its edge column, and the network's motion
-  near the border fell short. A source sampled beyond the frame now gets no weight, and motion and visibility are
-  read four quarter cells in from the border. The report's 1920 x 1080 pan of 24 px, PSNR in the 8 px at each side:
-  network at 848 x 480 21.6 / 21.2 -> 23.9 / 27.4 dB, at full size 30.2 / 25.9 -> 35.3 / 33.8. On the bench sets
-  the frame as a whole is unchanged: UVG 33.42 = 33.42, synthetic +0.20 dB, anime +0.09, CS2 at 30 fps -0.06 dB
-  with LPIPS 0.1588 -> 0.1585, compressed video within 0.01.
-- A display faster than 500 Hz was taken for an unmeasured one, so 60 Hz, and Auto generated nothing on 540 or
-  1000 Hz (report 012). Tick gaps from 0.5 ms count, a service interval from 0.9 ms is a display, and 480, 500, 540,
-  600, 750 and 1000 Hz are nominal rates. A 60 fps game in Auto with `low_latency`: 540 Hz 60 -> 421 presents a
-  second, 1000 Hz 60 -> 421.
 - With `low_latency` the delay climbed while a game or a desktop was at rest and took seconds to come down after it.
   A rest sends a frame now and then (a blinking cursor, a clock), which the Pacer took for a 2 fps source and sized
   the delay for: 0.25 ms more per frame up to `delay_max_ms`, 0.25 ms less per frame once play resumed. A source
@@ -78,6 +74,17 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `Session::pair_timed` (C `fh_session_pair_timed`, Python `pair_timed`) did not make its pair the session's pair: a
   `mid` or `mid_timed` right after it on a new session failed with "pair two input slots first", and on an older one
   generated from the pair before. `pair_timed_begin` already did.
+- A display faster than 500 Hz was taken for an unmeasured one, so 60 Hz, and Auto generated nothing on 540 or
+  1000 Hz (report 012). Tick gaps from 0.5 ms count, a service interval from 0.9 ms is a display, and 480, 500, 540,
+  600, 750 and 1000 Hz are nominal rates. A 60 fps game in Auto with `low_latency`: 540 Hz 60 -> 421 presents a
+  second, 1000 Hz 60 -> 421.
+- The edges of a pan doubled and smeared (report 010). There a band is visible in one source only, but the render
+  blended in the other source too, sampled beyond the frame as a repeat of its edge column, and the network's motion
+  near the border fell short. A source sampled beyond the frame now gets no weight, and motion and visibility are
+  read four quarter cells in from the border. The report's 1920 x 1080 pan of 24 px, PSNR in the 8 px at each side:
+  network at 848 x 480 21.6 / 21.2 -> 23.9 / 27.4 dB, at full size 30.2 / 25.9 -> 35.3 / 33.8. On the bench sets
+  the frame as a whole is unchanged: UVG 33.42 = 33.42, synthetic +0.20 dB, anime +0.09, CS2 at 30 fps -0.06 dB
+  with LPIPS 0.1588 -> 0.1585, compressed video within 0.01.
 
 ## [0.14.0] - 2026-12-09
 
