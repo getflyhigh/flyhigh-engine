@@ -42,6 +42,14 @@ beyond what a late in-between can wait. On a
 60 fps stream to a 240 Hz display that is 18 ms from a source frame's arrival to the screen instead of 61 (replayed with
 the work charged, no drops in Auto); 30 fps sources come out at about 31 ms, one interval being 33.
 
+On Windows a game's own frames also hold the in-betweens back: the GPU works through the game's queue first. A host
+for games raises its process to `set_gpu_priority(GpuPriority::Realtime)` (C `fh_set_gpu_priority(1)`, Python
+`set_gpu_priority("realtime")`, C++ `fh::setGpuPriority(fh::GpuPriority::Realtime)`) and the engine's work goes
+first; the game loses no more GPU time than before, only later. It applies to the whole process, so a host that renders
+heavy work of its own makes that realtime too. On an RTX 4060 Ti with another process saturating the GPU, a 1080p pair
+and in-between took 18.3 ms from submission to done at the normal priority (8.3 with the GPU to itself), 18.0 at the
+scheduler's high class and 8.4 at realtime. Elsewhere the call does nothing and returns false.
+
 ## Presenting and pacing
 
 The Pacer does this for you: feed it the display ticks, the source frames with their timestamps and kinds, and the

@@ -21,6 +21,7 @@ pub mod vulkan_interop;
 #[cfg(not(target_arch = "wasm32"))]
 pub use gpu::device::list_adapters;
 pub use gpu::pipeline::{make_pipe, shader_f32};
+pub use gpu::priority::{set_gpu_priority, GpuPriority};
 pub use gpu::readback::{map_read, queue_done, MapWait, QueueWait};
 pub use gpu::timing::TimedRun;
 pub use gpu::Gpu;

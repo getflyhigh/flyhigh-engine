@@ -35,7 +35,7 @@ class FlyHighError(RuntimeError):
 
 
 # The C ABI this module is written for (FH_ABI_MAJOR / FH_ABI_MINOR in flyhigh.h).
-ABI_MAJOR, ABI_MINOR = 1, 3
+ABI_MAJOR, ABI_MINOR = 1, 4
 
 # The C structs, field for field as in flyhigh.h.
 
@@ -116,6 +116,13 @@ def library_path() -> str:
 _lib = None
 
 
+def set_gpu_priority(priority: str = "realtime") -> bool:
+    """The GPU scheduling priority of the whole process, "normal" or "realtime" (ahead of a game's frames). False where
+    the platform has no such control (only Windows has)."""
+    code = {"normal": 0, "realtime": 1}[priority]
+    return _check(_load().fh_set_gpu_priority(code)) == 1
+
+
 def _load():
     global _lib
     if _lib is not None:
@@ -137,6 +144,7 @@ def _load():
         return fn
 
     f("fh_last_error", c_char_p)
+    f("fh_set_gpu_priority", c_int, c_uint32)
     f("fh_engine_options_init", c_int, POINTER(EngineOptions), c_size_t)
     f("fh_engine_create", c_void_p, POINTER(EngineOptions))
     f("fh_engine_destroy", None, c_void_p)

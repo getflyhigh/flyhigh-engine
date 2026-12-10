@@ -5,6 +5,14 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Added
+
+- `set_gpu_priority(GpuPriority::Realtime)` (C `fh_set_gpu_priority`, C ABI 1.4; Python `set_gpu_priority`, C++
+  `fh::setGpuPriority`): on Windows the process's GPU work goes ahead of other processes', a game's frames included.
+  RTX 4060 Ti, another process saturating the GPU, a 1080p pair and in-between from submission to done: 18.3 ms at
+  the normal priority (8.3 with the GPU to itself), 18.0 at the scheduler's high class, 8.4 at realtime, which needs
+  no administrator rights. Elsewhere it does nothing and says so.
+
 ### Changed
 
 - A long plan reaches the GPU while the CPU still records it: its first 24 steps are submitted at once, the rest
