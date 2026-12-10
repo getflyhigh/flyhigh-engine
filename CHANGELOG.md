@@ -56,6 +56,13 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- The edges of a pan doubled and smeared (report 010). There a band is visible in one source only, but the render
+  blended in the other source too, sampled beyond the frame as a repeat of its edge column, and the network's motion
+  near the border fell short. A source sampled beyond the frame now gets no weight, and motion and visibility are
+  read four quarter cells in from the border. The report's 1920 x 1080 pan of 24 px, PSNR in the 8 px at each side:
+  network at 848 x 480 21.6 / 21.2 -> 23.9 / 27.4 dB, at full size 30.2 / 25.9 -> 35.3 / 33.8. On the bench sets
+  the frame as a whole is unchanged: UVG 33.42 = 33.42, synthetic +0.20 dB, anime +0.09, CS2 at 30 fps -0.06 dB
+  with LPIPS 0.1588 -> 0.1585, compressed video within 0.01.
 - A display faster than 500 Hz was taken for an unmeasured one, so 60 Hz, and Auto generated nothing on 540 or
   1000 Hz (report 012). Tick gaps from 0.5 ms count, a service interval from 0.9 ms is a display, and 480, 500, 540,
   600, 750 and 1000 Hz are nominal rates. A 60 fps game in Auto with `low_latency`: 540 Hz 60 -> 421 presents a

@@ -436,7 +436,9 @@ data (`models/graph.json`, see [docs/model-format.md](docs/model-format.md)); th
 5. **FiLM(t)**: a tiny MLP turns t into a modulation of the hidden state; flow and visibility are moved to time t.
 6. **Convex upsample** to 1/4, a **refine** head at 1/4 that predicts a residual.
 7. **Render** at full resolution: warp A and B with the upsampled flow (bicubic or bilinear sampling), blend by
-   visibility, add the residual.
+   visibility, add the residual. At the frame's border a pan shows a band in one source only: a source sampled
+   beyond the frame gets no weight there (and the residual none), and motion and visibility are read four quarter
+   cells in from the border, where the network's own are unreliable.
 
 Frames enter in BGR order (the training order), padded to multiples of 32 by edge replication.
 
