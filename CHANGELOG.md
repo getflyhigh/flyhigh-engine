@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-10
+
 ### Added
 
 - `set_gpu_priority(GpuPriority::Realtime)` (C `fh_set_gpu_priority`, C ABI 1.4; Python `set_gpu_priority`, C++
