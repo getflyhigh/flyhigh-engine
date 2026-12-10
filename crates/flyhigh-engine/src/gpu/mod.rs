@@ -7,6 +7,7 @@ pub mod exec;
 pub mod memory;
 pub mod pipeline;
 pub(crate) mod pool;
+pub mod priority;
 pub mod readback;
 pub mod timing;
 

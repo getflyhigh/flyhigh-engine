@@ -221,6 +221,8 @@ another thread between `fh_pacer_source_frame` and the push of that frame may as
 such a request until the push. After the push, `fh_pacer_pair_ready(pacer, now)` (C ABI 1.2) returns how many
 requests of the new pair are due soon (fetch them with `fh_pacer_requests` and generate them like a tick's), at once
 instead of with the next tick.
+`fh_set_gpu_priority(1)` (C ABI 1.4) puts the whole process's GPU work ahead of other processes' on Windows (1 set,
+0 elsewhere): see [integration.md](integration.md).
 `fh_pacer_set_options` changes options live. The C surface decides exactly what the Rust one does:
 `crates/flyhigh-capi/tests/pacer_parity.rs` replays a recorded host trace through both and compares the reports.
 

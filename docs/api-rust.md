@@ -116,6 +116,9 @@ source frame it replaces): a host that drops late requests drops them past that.
 After the push, `pacer.pair_ready(now)` returns the requests of the new pair that are due soon, at once instead of
 with the next tick: generate them like a tick's.
 
+`flyhigh_engine::set_gpu_priority(GpuPriority::Realtime)` puts the whole process's GPU work ahead of other
+processes' on Windows (`Ok(false)` elsewhere): see [integration.md](integration.md).
+
 `pacer.cost_sample(now, Stage::Mid, ms)` feeds measured GPU times, `mode_change` opens the settle window after a
 fullscreen change, `reset` forgets the history on a seek, `report()` says what was decided, measured and dropped and
 why; `record(host)` makes the pacer record every call from then on as a `trace v1` (`trace()`, `stop_recording()`)
