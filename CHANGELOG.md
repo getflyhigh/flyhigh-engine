@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-10
+
 ### Fixed
 
 - Precise motion runs two iterations on the lifted level again, now with the v6s weights. The one iteration of 0.15.0
