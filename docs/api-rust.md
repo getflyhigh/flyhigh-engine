@@ -118,6 +118,9 @@ with the next tick: generate them like a tick's. A host that presents at any mom
 `pacer.poll(now)` after each `generated` and at `pacer.next_due_ms()` and handles the `Tick` like a tick's, still
 calling `display_tick` on every tick.
 
+`flyhigh_engine::set_gpu_priority(GpuPriority::Realtime)` puts the whole process's GPU work ahead of other
+processes' on Windows (`Ok(false)` elsewhere): see [integration.md](integration.md).
+
 `pacer.cost_sample(now, Stage::Mid, ms)` feeds measured GPU times, `mode_change` opens the settle window after a
 fullscreen change, `reset` forgets the history on a seek, `report()` says what was decided, measured and dropped and
 why; `record(host)` makes the pacer record every call from then on as a `trace v1` (`trace()`, `stop_recording()`)

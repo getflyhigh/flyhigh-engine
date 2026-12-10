@@ -9,7 +9,8 @@ pub struct Args {
     pub w: u32,
     /// frame height
     pub h: u32,
-    /// internal network size as WxH (default: the 480-line rung above 960 px)
+    /// internal network size as WxH (default: the 480-line rung above 960 px; with --precise, the size a session
+    /// with precise motion picks)
     #[arg(long, value_parser = parse_size)]
     pub internal: Option<(u32, u32)>,
     /// fast render: sample the sources straight into the output
@@ -18,6 +19,12 @@ pub struct Args {
     /// with --fast: the t-dependent network once per pair
     #[arg(long)]
     pub linear: bool,
+    /// precise motion (the cascade)
+    #[arg(long)]
+    pub precise: bool,
+    /// repair level (0 none, 1, 2 with the GMHS stage); default the engine's
+    #[arg(long)]
+    pub repair: Option<u32>,
     /// static protection on
     #[arg(long = "static")]
     pub keep_static: bool,
@@ -40,6 +47,13 @@ pub fn run(cmd: Args) -> Result<()> {
     o.fast_render = cmd.fast;
     o.keep_static = cmd.keep_static;
     o.linear_t = cmd.linear;
+    o.precise = cmd.precise;
+    if cmd.precise && cmd.internal.is_none() {
+        (o.iw, o.ih) = flyhigh_engine::options::precise_internal(w, h);
+    }
+    if let Some(r) = cmd.repair {
+        o.repair = r;
+    }
     let blob = Blob::load(&model_dir())?;
     let graph: Value = serde_json::from_slice(&std::fs::read(model_dir().join("graph.json"))?)?;
     let ops: Vec<Value> = graph["ops"].as_array().unwrap().clone();
@@ -136,6 +150,20 @@ pub fn run(cmd: Args) -> Result<()> {
     } else {
         gpu.gpu_time_ms_n(&s.mid_steps(&gpu, 0, &g.outs[0].1), 30)
     };
+    if let Some(path) = std::env::var_os("FH_PLAN_DUMP") {
+        let ps = s.pair_steps_views(&gpu, (0, &g.ins[0].1), (1, &g.ins[1].1));
+        let mid = &s.plan_mid;
+        std::fs::write(
+            path,
+            format!(
+                "# pair
+{}# mid
+{}",
+                plan_dump(&ps),
+                plan_dump(mid)
+            ),
+        )?;
+    }
     if std::env::var_os("FH_PROFILE").is_some() {
         let steps = if s.is_fast() {
             s.mid_steps_fast(&gpu, (0, &g.ins[0].1), (1, &g.ins[1].1), (0, &g.outs[0].1))
@@ -151,7 +179,7 @@ pub fn run(cmd: Args) -> Result<()> {
         let ps = s.pair_steps_views(&gpu, (0, &g.ins[0].1), (1, &g.ins[1].1));
         let prof = gpu.profile_plan(&ps);
         let tot: f64 = prof.iter().map(|x| x.1).sum();
-        for (k, ms) in prof.iter().take(14) {
+        for (k, ms) in prof.iter().take(24) {
             println!("    {:<14} {:>6.3} ms  {:>5.1}%", k, ms, 100.0 * ms / tot);
         }
     }

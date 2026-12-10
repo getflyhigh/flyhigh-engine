@@ -7,6 +7,11 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Added
 
+- `set_gpu_priority(GpuPriority::Realtime)` (C `fh_set_gpu_priority`, C ABI 1.4; Python `set_gpu_priority`, C++
+  `fh::setGpuPriority`): on Windows the process's GPU work goes ahead of other processes', a game's frames included.
+  RTX 4060 Ti, another process saturating the GPU, a 1080p pair and in-between from submission to done: 18.3 ms at
+  the normal priority (8.3 with the GPU to itself), 18.0 at the scheduler's high class, 8.4 at realtime, which needs
+  no administrator rights. Elsewhere it does nothing and says so.
 - `Pacer::poll(now)` and `Pacer::next_due_ms()` (C `fh_pacer_poll` / `fh_pacer_next_due`, C ABI 1.4; JavaScript
   `poll` / `nextDue`, Python `poll` / `next_due`, C++ `poll` / `nextDue`): a host that can present at any moment
   (tearing, or a variable refresh rate) polls after each generated frame and when the next one is due, and frames
@@ -22,8 +27,31 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
 
+- A long plan reaches the GPU while the CPU still records it: its first 24 steps are submitted at once, the rest
+  after (about 1.5 us of recording a step). 1080p x2 on an RTX 4090, wall time per source frame from the push to
+  the GPU idle: 2.19 -> 1.99 ms with precise motion, 1.29 -> 1.12 ms on the fast render. Frames are unchanged.
+- The GMHS stage costs less than half of what it did, with the same frames: the fit keeps its 36 sums in registers
+  and reduces them four at a time (9 tree reductions per pass instead of 36), its solve sums the workgroup partials
+  on 36 threads instead of 4, and each box filter thread makes four neighbouring outputs from one pass over their
+  joint window (each output still adds its taps in order). The pair stage with precise motion at 1080p on an RTX
+  4090: 1.35 -> 1.15 ms of GPU time.
+- A new autotune candidate for the tensor-core direct convolution, `direct2` (`fdirect32k2`): two subgroups a
+  workgroup, each running half the K loop, their sums added in the epilogue. On the small layers of precise motion
+  it keeps twice the subgroups in flight and is about 10 % faster (155 -> 48 channels at 176 x 100: 0.106 -> 0.093
+  ms on an RTX 4090; four subgroups were slower again). The pair with precise motion at 1080p: 1.15 -> 1.11 ms, the
+  mid network 0.39 -> 0.37 ms. Its sums add in another order, so its frames differ from the one-subgroup kernel's
+  within rounding (71.7 dB on a 1080p frame).
 - `pacer::trace::replay_host` takes a `Host` (GPU time, `pair_ready`, and now a host that polls); `flyhigh-dev replay
   --poll` replays a trace as such a host.
+
+### Fixed
+
+- Precise motion at an internal size of 856 x 480 (the default rung of 1080p and above, when a host sets it with
+  `precise_motion`) failed to build: a pooled level of 27 x 45 made a tensor of an odd count of f16 elements, and a
+  storage binding must be a whole number of 4-byte words. Tensor buffers are rounded up to one.
+- `Session::pair_timed` (C `fh_session_pair_timed`, Python `pair_timed`) did not make its pair the session's pair: a
+  `mid` or `mid_timed` right after it on a new session failed with "pair two input slots first", and on an older one
+  generated from the pair before. `pair_timed_begin` already did.
 
 ## [0.14.0] - 2026-12-09
 

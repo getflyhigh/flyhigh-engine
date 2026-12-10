@@ -165,6 +165,8 @@ impl Gpu {
         }
     }
     pub fn alloc_raw(&self, size: u64) -> Rc<Buffer> {
+        // an odd count of f16 elements: a storage binding is a whole number of 4-byte words
+        let size = size.next_multiple_of(4);
         if let Some(free) = self.arena.borrow_mut().as_mut().filter(|_| self.fresh_bytes.get() != Some(size)) {
             // smallest released buffer that fits (exact size first); kernels address `n` elements, not the buffer size
             if let Some(i) = free.iter().position(|b| b.size() == size).or_else(|| {
@@ -209,6 +211,7 @@ impl Gpu {
     }
 
     fn create_tensor(&self, size: u64, kind: Kind) -> Rc<Buffer> {
+        let size = size.next_multiple_of(4);
         self.alloc_bytes.set(self.alloc_bytes.get() + size);
         let raw = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fh_tensor"),
@@ -249,5 +252,23 @@ impl Gpu {
         if let Some(free) = self.arena.borrow_mut().as_mut() {
             free.push(b);
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use crate::{Engine, EngineOptions, Tensor};
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn an_odd_count_of_f16_elements_binds_as_storage() {
+        let engine = Engine::new(&EngineOptions::default()).unwrap();
+        let gpu = engine.gpu();
+        // pooled by 2: 27 x 45 = 1215 elements, 2430 bytes in f16, as precise motion makes at 856 x 480
+        let x = Tensor { buf: gpu.alloc(54 * 90), c: 1, h: 54, w: 90, c0: 0, scale: 1.0 };
+        let (y, steps) = gpu.avgpool(&x, 2);
+        assert_eq!(y.buf.size() % 4, 0);
+        gpu.replay(&steps);
+        gpu.wait();
     }
 }

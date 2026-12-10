@@ -223,6 +223,8 @@ requests of the new pair are due soon (fetch them with `fh_pacer_requests` and g
 instead of with the next tick. A host that presents at any moment (tearing, variable refresh) calls
 `fh_pacer_poll(pacer, now, &tick)` (C ABI 1.4) after each `fh_pacer_generated` and at `fh_pacer_next_due(pacer)`
 (infinity with nothing queued) and handles the result like a tick's; it keeps calling `fh_pacer_tick` every tick.
+`fh_set_gpu_priority(1)` (C ABI 1.4) puts the whole process's GPU work ahead of other processes' on Windows (1 set,
+0 elsewhere): see [integration.md](integration.md).
 `fh_pacer_set_options` changes options live. The C surface decides exactly what the Rust one does:
 `crates/flyhigh-capi/tests/pacer_parity.rs` replays a recorded host trace through both and compares the reports.
 

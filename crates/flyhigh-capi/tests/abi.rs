@@ -1,8 +1,8 @@
 // What the sized option structs promise a host built against another version of the library. No GPU needed.
 use flyhigh::{
     fh_abi_version, fh_last_error, fh_pacer_create, fh_pacer_options_default, fh_pacer_options_init,
-    fh_session_options_init, FhEngineOptions, FhOptions, FhPacerOptions, FhSessionOptions, FhStreamOptions,
-    FhWarpOptions,
+    fh_session_options_init, fh_set_gpu_priority, FhEngineOptions, FhOptions, FhPacerOptions, FhSessionOptions,
+    FhStreamOptions, FhWarpOptions,
 };
 use std::ffi::{c_char, CStr};
 use std::mem::{offset_of, size_of};
@@ -71,4 +71,12 @@ fn no_options_struct_ends_in_padding() {
     ends_at!(FhPacerOptions, spread, f64);
     ends_at!(FhOptions, linear_t, u32);
     ends_at!(FhWarpOptions, lock_still_rel, f32);
+}
+
+#[test]
+fn the_gpu_priority_is_set_on_windows_and_refused_when_unknown() {
+    assert_eq!(fh_set_gpu_priority(0), if cfg!(windows) { 1 } else { 0 });
+    assert_eq!(fh_set_gpu_priority(7), -1);
+    let message = unsafe { CStr::from_ptr(fh_last_error()) }.to_string_lossy().into_owned();
+    assert!(message.contains("unknown GPU priority 7"), "{message}");
 }

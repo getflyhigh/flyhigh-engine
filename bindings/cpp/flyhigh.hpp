@@ -64,6 +64,14 @@ inline T options(F init, const char* what, A... a) {
 }
 }  // namespace detail
 
+enum class GpuPriority : uint32_t { Normal = 0, Realtime = 1 };
+
+/// The GPU scheduling priority of the whole process; `Realtime` goes ahead of a game's frames. False where the platform
+/// has no such control (only Windows has).
+inline bool setGpuPriority(GpuPriority priority) {
+    return detail::check(fh_set_gpu_priority(static_cast<uint32_t>(priority)), "fh_set_gpu_priority") == 1;
+}
+
 template <typename T, void (*Destroy)(T*)>
 class Handle {
 public:

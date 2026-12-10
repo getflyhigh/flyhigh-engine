@@ -104,6 +104,29 @@ pub unsafe extern "C" fn fh_abi_version(major: *mut u32, minor: *mut u32) {
     })
 }
 
+/// The GPU scheduling priority of the whole process (`set_gpu_priority`): 0 normal, 1 realtime. Returns 1 when set,
+/// 0 where the platform has no such control (only Windows has), -1 on error.
+#[no_mangle]
+pub extern "C" fn fh_set_gpu_priority(priority: u32) -> i32 {
+    guard(-1, || {
+        let p = match priority {
+            0 => flyhigh_engine::GpuPriority::Normal,
+            1 => flyhigh_engine::GpuPriority::Realtime,
+            other => {
+                set_err(format!("unknown GPU priority {other} (0 normal, 1 realtime)"));
+                return -1;
+            }
+        };
+        match flyhigh_engine::set_gpu_priority(p) {
+            Ok(set) => set as i32,
+            Err(e) => {
+                set_err(e);
+                -1
+            }
+        }
+    })
+}
+
 // Every `Fh*Options` struct starts with `size: u32`, the bytes of the host's build of it. Fields are only appended, and a
 // new one starts at or after the old struct's end (explicit padding where alignment would put it in the old tail
 // padding), so an older host's struct is a prefix of this one and the fields it does not know keep their defaults.

@@ -29,6 +29,9 @@ extern "C" {
 #define FH_ABI_MAJOR 1
 #define FH_ABI_MINOR 4
 void         fh_abi_version(uint32_t* major, uint32_t* minor);
+/* ABI 1.4: the GPU scheduling priority of the whole process, 0 normal, 1 realtime (ahead of a game's frames). 1 set,
+ * 0 where the platform has no such control (only Windows has), -1 error */
+int          fh_set_gpu_priority(uint32_t priority);
 
 typedef struct FhEngine FhEngine;
 typedef struct FhModel FhModel;

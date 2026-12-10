@@ -49,6 +49,14 @@ and a source frame that comes late holds back only itself instead of every frame
 64 fps game at x2 on 240 Hz, with the work of a mid-range GPU: source frames 12.3 ms after their arrival on ticks,
 10.0 polled, 6.5 polled with `spread` 0.5; in-betweens 5.4, 3.2 and 3.2; all of them shown.
 
+On Windows a game's own frames also hold the in-betweens back: the GPU works through the game's queue first. A host
+for games raises its process to `set_gpu_priority(GpuPriority::Realtime)` (C `fh_set_gpu_priority(1)`, Python
+`set_gpu_priority("realtime")`, C++ `fh::setGpuPriority(fh::GpuPriority::Realtime)`) and the engine's work goes
+first; the game loses no more GPU time than before, only later. It applies to the whole process, so a host that renders
+heavy work of its own makes that realtime too. On an RTX 4060 Ti with another process saturating the GPU, a 1080p pair
+and in-between took 18.3 ms from submission to done at the normal priority (8.3 with the GPU to itself), 18.0 at the
+scheduler's high class and 8.4 at realtime. Elsewhere the call does nothing and returns false.
+
 ## Presenting and pacing
 
 The Pacer does this for you: feed it the display ticks, the source frames with their timestamps and kinds, and the

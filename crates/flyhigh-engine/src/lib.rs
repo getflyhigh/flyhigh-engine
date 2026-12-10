@@ -21,6 +21,7 @@ pub mod vulkan_interop;
 #[cfg(not(target_arch = "wasm32"))]
 pub use gpu::device::list_adapters;
 pub use gpu::pipeline::{make_pipe, shader_f32};
+pub use gpu::priority::{set_gpu_priority, GpuPriority};
 pub use gpu::readback::{map_read, queue_done, MapWait, QueueWait};
 pub use gpu::timing::TimedRun;
 pub use gpu::Gpu;
@@ -31,8 +32,8 @@ pub use net::session::Session as PlanSession;
 pub use net::session_ext::SessionExt;
 pub use ops::conv::autotune::{autotune, ConvOp, ConvShape, TuneRequest};
 pub use ops::conv::candidates::{
-    cand_list, cand_name, CAND_DIRECT, CAND_DIRECT64, CAND_NAMES, CAND_TC, CAND_TILED, CAND_TILED16, CAND_TILED8,
-    CAND_TILED88, CAND_TILED8P, CAND_TILEDM32, CAND_TILEDN8,
+    cand_list, cand_name, CAND_DIRECT, CAND_DIRECT2, CAND_DIRECT64, CAND_NAMES, CAND_TC, CAND_TILED, CAND_TILED16,
+    CAND_TILED8, CAND_TILED88, CAND_TILED8P, CAND_TILEDM32, CAND_TILEDN8,
 };
 pub use ops::conv::kernels::{ConvArgs, TiledOpts};
 pub use ops::conv::tune_cache::{format_tune, parse_tune, tune_table_from, TuneKey, TuneTable};
