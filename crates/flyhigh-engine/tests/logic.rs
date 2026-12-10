@@ -1,7 +1,8 @@
 use flyhigh_engine::gen_tex::{cadence_retime, Retime};
 use flyhigh_engine::gmhs::PairStats;
 use flyhigh_engine::{
-    cand_list, shader_f32, CAND_DIRECT, CAND_TC, CAND_TILED, CAND_TILED16, CAND_TILED8, CAND_TILED88, CAND_TILEDN8,
+    cand_list, shader_f32, CAND_DIRECT, CAND_DIRECT2, CAND_TC, CAND_TILED, CAND_TILED16, CAND_TILED8, CAND_TILED88,
+    CAND_TILEDN8,
 };
 use std::collections::VecDeque;
 
@@ -52,9 +53,9 @@ fn narrow_candidates_for_a_small_conv() {
 #[test]
 fn tensor_core_candidates_need_the_feature_and_direct_needs_its_shape() {
     let tc = cand_list(true, 64, 60, 108, false);
-    assert!(has(&tc, CAND_TC) && !has(&tc, CAND_DIRECT));
+    assert!(has(&tc, CAND_TC) && !has(&tc, CAND_DIRECT) && !has(&tc, CAND_DIRECT2));
     let direct = cand_list(true, 64, 60, 112, true);
-    assert!(has(&direct, CAND_TC) && has(&direct, CAND_DIRECT));
+    assert!(has(&direct, CAND_TC) && has(&direct, CAND_DIRECT) && has(&direct, CAND_DIRECT2));
     assert!(has(&tc, CAND_TILED), "the portable kernels stay in the race");
 }
 

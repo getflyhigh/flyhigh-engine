@@ -4,8 +4,8 @@ use crate::gpu::memory::Buffer;
 use crate::model::graph::count_uses;
 use crate::{
     build, cand_list, cand_name, Blob, BuildCtx, ConvArgs, Gpu, OpOutput, Tensor, TiledOpts, TuneTable, CAND_DIRECT,
-    CAND_DIRECT64, CAND_TC, CAND_TILED, CAND_TILED16, CAND_TILED8, CAND_TILED88, CAND_TILED8P, CAND_TILEDM32,
-    CAND_TILEDN8,
+    CAND_DIRECT2, CAND_DIRECT64, CAND_TC, CAND_TILED, CAND_TILED16, CAND_TILED8, CAND_TILED88, CAND_TILED8P,
+    CAND_TILEDM32, CAND_TILEDN8,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -34,11 +34,15 @@ impl<'a> BuildCtx<'a> {
         let g = self.gpu;
         let ks = (cand >> 4) as u32;
         let kid = cand & 15;
-        if kid == CAND_DIRECT || kid == CAND_DIRECT64 || kid == CAND_TC {
+        if matches!(kid, CAND_DIRECT | CAND_DIRECT2 | CAND_DIRECT64 | CAND_TC) {
             let (y, mut steps) = match kid {
                 CAND_DIRECT => {
                     let (bb, kp, np, cinp) = self.bbuf_tap(wname, cin, cout);
                     g.conv_direct(&ConvArgs { x, weights: &bb, bias, slope, cin, cout, kp, np, cinp, stride })
+                }
+                CAND_DIRECT2 => {
+                    let (bb, kp, np, cinp) = self.bbuf_tap(wname, cin, cout);
+                    g.conv_direct2(&ConvArgs { x, weights: &bb, bias, slope, cin, cout, kp, np, cinp, stride })
                 }
                 CAND_DIRECT64 => {
                     let (bb, kp, np, cinp) = self.bbuf_tap(wname, cin, cout);
