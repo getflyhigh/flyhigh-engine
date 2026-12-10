@@ -144,7 +144,7 @@ pub struct PacerOptions {
     /// For games and anything driven by a mouse: the presentation delay is the least that still lets the in-betweens
     /// be generated ((1 - 1/N) of a source interval at factor N, plus the measured pair and frame cost and the arrival
     /// jitter beyond what a late in-between can wait) instead of the video window (`delay_floor_ms`). Auto and a fixed
-    /// factor only; the exact modes keep their own delay.
+    /// factor only; the exact modes keep their own delay. A source slower than 10 fps leaves the delay where it is.
     #[option(values = "on, off", c = "low_latency (0, 1)")]
     pub low_latency: bool,
     /// With `low_latency`: the share of a source interval its in-betweens and the next source frame take (1 = even).
@@ -350,6 +350,8 @@ const MOTION_CEILING_MS: f64 = 3000.0;
 const BACKLOG_QUIET_MS: f64 = 500.0;
 /// With `low_latency` the delay outweighs one visible skip.
 const BACKLOG_FORCE_MS: f64 = 2000.0;
+/// With `low_latency` a source slower than 10 fps is at rest (a blinking cursor, a clock), not a rate to wait for.
+const REST_INTERVAL_MS: f64 = 100.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counters {
@@ -1496,6 +1498,9 @@ impl Pacer {
     }
 
     fn update_delay(&mut self, exact: bool, wall_pair: f64) {
+        if self.opts.low_latency && !exact && self.source.wall_ms() > REST_INTERVAL_MS {
+            return;
+        }
         let burst_pad = ((self.late_avg - 4.0) * 2.0).max((self.late_tail_ms - 8.0) * 2.0).clamp(0.0, 60.0);
         let lookahead = if self.opts.lookahead { wall_pair.min(120.0) } else { 0.0 };
         let measured_mid = self.mid_cost.value();

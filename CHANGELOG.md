@@ -46,6 +46,11 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- With `low_latency` the delay climbed while a game or a desktop was at rest and took seconds to come down after it.
+  A rest sends a frame now and then (a blinking cursor, a clock), which the Pacer took for a 2 fps source and sized
+  the delay for: 0.25 ms more per frame up to `delay_max_ms`, 0.25 ms less per frame once play resumed. A source
+  slower than 10 fps now leaves the delay where it is. A 60 fps game after 60 s of a frame every 500 ms: 48 -> 19 ms
+  0.1 s after it resumes, after 300 s 168 -> 19 (19 without a rest).
 - Precise motion at an internal size of 856 x 480 (the default rung of 1080p and above, when a host sets it with
   `precise_motion`) failed to build: a pooled level of 27 x 45 made a tensor of an odd count of f16 elements, and a
   storage binding must be a whole number of 4-byte words. Tensor buffers are rounded up to one.
