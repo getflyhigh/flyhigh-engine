@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-11
+
 ### Added
 
 - D3D11 textures and fences on the DX12 backend too, not only on Vulkan: `interop::d3d11_shared_texture` /
@@ -15,11 +17,10 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
 
-- Static protection costs what it protects rather than the whole frame, with the same frames bit for bit. The sources
-  are compared once per pair and the search for motion around a pixel runs only near a change; the tile count is part
-  of the age pass, the lock looks at the tiles around once per tile, and the render's tile maxima no longer read every
-  age. 1080p pair on an RTX 4090 with static protection on a still picture: 0.686 -> 0.528 ms on the fast render,
-  1.263 -> 0.741 ms on the exact one; a moving picture within 0.02 ms, with about a fifth less memory traffic.
+- Static protection costs what it protects rather than the whole frame, with the same frames bit for bit: the sources
+  are compared once per pair and the search for motion around a pixel runs only near a change. On a still picture a
+  pair costs about a quarter less with the fast render and about 40 % less with the exact one; a moving picture
+  costs the same as before.
 
 ### Fixed
 
