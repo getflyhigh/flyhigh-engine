@@ -84,7 +84,7 @@ class PacerOptions(Structure):
                 ("recovery_after_ms", c_double), ("stall_window_ms", c_double), ("stall_rate_limit", c_double),
                 ("settle_ms", c_double), ("motion_adaptive", c_uint32), ("min_present_interval_ms", c_double),
                 ("playback_rate", c_double), ("mid_cost_seed_ms", c_double), ("pair_cost_seed_ms", c_double),
-                ("gpu_timestamps", c_uint32), ("low_latency", c_uint32)]
+                ("gpu_timestamps", c_uint32), ("low_latency", c_uint32), ("spread", c_double)]
 
 
 class _SourceFrame(Structure):
@@ -199,6 +199,8 @@ def _load():
     f("fh_pacer_destroy", None, c_void_p)
     f("fh_pacer_set_options", c_int, c_void_p, c_double, POINTER(PacerOptions))
     f("fh_pacer_tick", c_int, c_void_p, c_double, POINTER(_Tick))
+    f("fh_pacer_poll", c_int, c_void_p, c_double, POINTER(_Tick))
+    f("fh_pacer_next_due", c_double, c_void_p)
     f("fh_pacer_source_frame", c_int, c_void_p, c_double, POINTER(_SourceFrame))
     f("fh_pacer_requests", c_int, c_void_p, POINTER(_Request), c_size_t)
     f("fh_pacer_generated", c_int, c_void_p, c_double, c_uint64, c_uint32)
@@ -685,6 +687,18 @@ class Pacer:
         t = _Tick()
         _check(_load().fh_pacer_tick(self._h, now_ms, byref(t)))
         return Tick(t, self._requests(t.requests) if t.requests else [])
+
+    def poll(self, now_ms: float) -> Tick:
+        """Between ticks, for a host that presents at any moment: what is due now. Poll after generated and at
+        next_due, and keep calling tick every tick."""
+        t = _Tick()
+        _check(_load().fh_pacer_poll(self._h, now_ms, byref(t)))
+        return Tick(t, self._requests(t.requests) if t.requests else [])
+
+    def next_due(self) -> Optional[float]:
+        """When to poll next unless a frame is generated before (host ms, may be past); None with nothing queued."""
+        d = _load().fh_pacer_next_due(self._h)
+        return None if d == float("inf") else d
 
     def source_frame(self, now_ms: float, slot: int, pts_ms: float, kind: str = "motion", motion: Optional[float] = None,
                      skipped: int = 0) -> list:

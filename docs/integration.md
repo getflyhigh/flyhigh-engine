@@ -42,6 +42,13 @@ beyond what a late in-between can wait. On a
 60 fps stream to a 240 Hz display that is 18 ms from a source frame's arrival to the screen instead of 61 (replayed with
 the work charged, no drops in Auto); 30 fps sources come out at about 31 ms, one interval being 33.
 
+Two more steps trade for it. A host that presents at any moment polls the Pacer (below), so frames go out when due
+instead of on the next tick. `spread` below 1 shows the source frame sooner by the rest of its interval: the
+in-betweens move towards it in time and on screen alike, so the motion keeps its speed, the frames are held unevenly,
+and a source frame that comes late holds back only itself instead of every frame waiting for the jitter. A recorded
+64 fps game at x2 on 240 Hz, with the work of a mid-range GPU: source frames 12.3 ms after their arrival on ticks,
+10.0 polled, 6.5 polled with `spread` 0.5; in-betweens 5.4, 3.2 and 3.2; all of them shown.
+
 On Windows a game's own frames also hold the in-betweens back: the GPU works through the game's queue first. A host
 for games raises its process to `set_gpu_priority(GpuPriority::Realtime)` (C `fh_set_gpu_priority(1)`, Python
 `set_gpu_priority("realtime")`, C++ `fh::setGpuPriority(fh::GpuPriority::Realtime)`) and the engine's work goes
@@ -65,6 +72,9 @@ measured GPU costs; present what it says and generate what it asks for ([ARCHITE
 - Call `pacer.pair_ready(now)` right after the push and generate what it returns: the requests of the new pair that
   are due soon come out then instead of with the next display tick. With `low_latency` the in-betweens reach the
   screen 1 to 2 ms sooner (a tick at 240 Hz is 4.2 ms, and the generation has to wait for it otherwise).
+- A host that can present between ticks (tearing, or a variable refresh rate) calls `pacer.poll(now)` after each
+  `generated` and at `pacer.next_due_ms()`, presents what it returns and generates what it asks for, and keeps
+  calling `display_tick` on every tick: the ticks measure the display. Polled frames stay half a tick apart or more.
 
 A host that paces itself follows the same rules:
 

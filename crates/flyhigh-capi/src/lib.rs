@@ -416,5 +416,10 @@ mod tests {
         host.size = std::mem::offset_of!(FhPacerOptions, low_latency) as u32;
         let read = unsafe { options_read(&host, defaults) }.unwrap();
         assert_eq!((read.factor, read.low_latency), (3, defaults.low_latency));
+
+        host.spread = 0.5;
+        host.size = std::mem::offset_of!(FhPacerOptions, spread) as u32;
+        let read = unsafe { options_read(&host, defaults) }.unwrap();
+        assert_eq!((read.low_latency, read.spread), (1, defaults.spread));
     }
 }

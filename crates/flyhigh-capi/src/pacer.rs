@@ -2,7 +2,7 @@
 //! and the requests of the last call copied into the caller's array. Times are the host's milliseconds. Single-threaded
 //! use per handle; a failed call returns -1 or null and `fh_last_error` has the message.
 use crate::{guard, options_init, options_read, set_err};
-use flyhigh_engine::pacer::{Frame, IntervalKind, Pacer, PacerOptions, RateMode, Request, SourceFrame, Stage};
+use flyhigh_engine::pacer::{Frame, IntervalKind, Pacer, PacerOptions, RateMode, Request, SourceFrame, Stage, Tick};
 use std::ffi::c_char;
 
 /// Options for `fh_pacer_create`; start from `fh_pacer_options_init(&o, sizeof o)`. `mode` 0 auto, 1 a fixed `factor`
@@ -42,6 +42,7 @@ pub struct FhPacerOptions {
     pub pair_cost_seed_ms: f64,
     pub gpu_timestamps: u32,
     pub low_latency: u32,
+    pub spread: f64,
 }
 
 impl FhPacerOptions {
@@ -84,6 +85,7 @@ impl FhPacerOptions {
             pair_cost_seed_ms: o.pair_cost_seed_ms,
             gpu_timestamps: o.gpu_timestamps as u32,
             low_latency: o.low_latency as u32,
+            spread: o.spread,
         }
     }
 
@@ -124,6 +126,7 @@ impl FhPacerOptions {
             pair_cost_seed_ms: self.pair_cost_seed_ms,
             gpu_timestamps: self.gpu_timestamps != 0,
             low_latency: self.low_latency != 0,
+            spread: self.spread,
         })
     }
 }
@@ -173,6 +176,30 @@ pub struct FhTick {
 pub struct FhPacer {
     pacer: Pacer,
     last: Vec<Request>,
+}
+
+impl FhPacer {
+    fn keep(&mut self, tick: Tick) -> FhTick {
+        let (frame_kind, frame_id) = match tick.present.map(|pr| pr.frame) {
+            Some(Frame::Source(id)) => (0, id),
+            Some(Frame::Output(id)) => (1, id),
+            None => (0, 0),
+        };
+        let pr = tick.present;
+        self.last = tick.generate;
+        FhTick {
+            has_present: pr.is_some() as u32,
+            frame_kind,
+            frame_id,
+            due_ms: pr.map_or(0.0, |x| x.due_ms),
+            late_ms: pr.map_or(0.0, |x| x.late_ms),
+            mid: pr.is_some_and(|x| x.mid) as u32,
+            fallback: pr.is_some_and(|x| x.fallback) as u32,
+            factor: tick.factor,
+            dropped: tick.dropped,
+            requests: self.last.len() as u32,
+        }
+    }
 }
 
 fn req(r: &Request) -> FhRequest {
@@ -274,28 +301,39 @@ pub unsafe extern "C" fn fh_pacer_tick(p: *mut FhPacer, now: f64, out: *mut FhTi
         }
         let p = unsafe { &mut *p };
         let tick = p.pacer.display_tick(now);
-        let (frame_kind, frame_id) = match tick.present.map(|pr| pr.frame) {
-            Some(Frame::Source(id)) => (0, id),
-            Some(Frame::Output(id)) => (1, id),
-            None => (0, 0),
-        };
-        let pr = tick.present;
-        p.last = tick.generate;
-        unsafe {
-            *out = FhTick {
-                has_present: pr.is_some() as u32,
-                frame_kind,
-                frame_id,
-                due_ms: pr.map_or(0.0, |x| x.due_ms),
-                late_ms: pr.map_or(0.0, |x| x.late_ms),
-                mid: pr.is_some_and(|x| x.mid) as u32,
-                fallback: pr.is_some_and(|x| x.fallback) as u32,
-                factor: tick.factor,
-                dropped: tick.dropped,
-                requests: p.last.len() as u32,
-            };
-        }
+        unsafe { *out = p.keep(tick) };
         0
+    })
+}
+
+/// Between display ticks, for a host that presents at any moment (`Pacer::poll`): fills `out` like `fh_pacer_tick`.
+/// # Safety
+/// `p` is a live handle; `out` points to a writable `FhTick`.
+#[no_mangle]
+pub unsafe extern "C" fn fh_pacer_poll(p: *mut FhPacer, now: f64, out: *mut FhTick) -> i32 {
+    guard(-1, || {
+        if p.is_null() || out.is_null() {
+            set_err("null argument");
+            return -1;
+        }
+        let p = unsafe { &mut *p };
+        let tick = p.pacer.poll(now);
+        unsafe { *out = p.keep(tick) };
+        0
+    })
+}
+
+/// When a polling host polls next (`Pacer::next_due_ms`); infinity with nothing queued, NaN on error.
+/// # Safety
+/// `p` is null or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn fh_pacer_next_due(p: *const FhPacer) -> f64 {
+    guard(f64::NAN, || {
+        if p.is_null() {
+            set_err("null argument");
+            return f64::NAN;
+        }
+        unsafe { &*p }.pacer.next_due_ms().unwrap_or(f64::INFINITY)
     })
 }
 

@@ -21,6 +21,7 @@ fn options_round_trip_through_the_c_struct() {
             min_present_interval_ms: 7.0,
             ..PacerOptions::default()
         },
+        PacerOptions { low_latency: true, spread: 0.5, ..PacerOptions::default() },
     ] {
         assert_eq!(FhPacerOptions::from_rust(&o).to_rust().unwrap(), o);
     }
@@ -60,6 +61,18 @@ fn a_recorded_trace_through_the_c_api_matches_the_rust_pacer() {
         }
     };
     let (mut presents, mut c_presents) = (0u64, 0u64);
+    let blank = FhTick {
+        has_present: 0,
+        frame_kind: 0,
+        frame_id: 0,
+        due_ms: 0.0,
+        late_ms: 0.0,
+        mid: 0,
+        fallback: 0,
+        factor: 0,
+        dropped: 0,
+        requests: 0,
+    };
     for e in &trace.events {
         match *e {
             TraceEvent::Options { t, ref options } => {
@@ -74,19 +87,22 @@ fn a_recorded_trace_through_the_c_api_matches_the_rust_pacer() {
                     rust_out += 1;
                     rust.generated(t, r.id, Frame::Output(rust_out));
                 }
-                let mut out = FhTick {
-                    has_present: 0,
-                    frame_kind: 0,
-                    frame_id: 0,
-                    due_ms: 0.0,
-                    late_ms: 0.0,
-                    mid: 0,
-                    fallback: 0,
-                    factor: 0,
-                    dropped: 0,
-                    requests: 0,
-                };
+                let mut out = blank;
                 assert_eq!(unsafe { fh_pacer_tick(c, t, &mut out) }, 0);
+                c_presents += out.has_present as u64;
+                generate_c(t, out.requests as i32);
+                let due = unsafe { flyhigh::fh_pacer_next_due(c) };
+                assert_eq!(rust.next_due_ms().unwrap_or(f64::INFINITY), due);
+            }
+            TraceEvent::Poll { t } => {
+                let tick = rust.poll(t);
+                presents += tick.present.is_some() as u64;
+                for r in tick.generate {
+                    rust_out += 1;
+                    rust.generated(t, r.id, Frame::Output(rust_out));
+                }
+                let mut out = blank;
+                assert_eq!(unsafe { flyhigh::fh_pacer_poll(c, t, &mut out) }, 0);
                 c_presents += out.has_present as u64;
                 generate_c(t, out.requests as i32);
             }

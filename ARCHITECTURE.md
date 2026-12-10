@@ -248,7 +248,11 @@ Inside, in the order a tick runs:
    come against the schedule clock) less the window a late in-between can still wait (1/N of an interval less a
    tick, see the queue), with no floor and no burst pad (at the display's rate the lateness it would pad is the
    queue's own backlog, which a longer delay does not shorten); at the steady factor 1 nothing is generated and the
-   target is the present cost and the jitter beyond an interval less a tick. It rises and falls 0.25 ms per frame, so the jitter it
+   target is the present cost and the jitter beyond an interval less a tick. `spread` s below 1 puts the in-betweens
+   at 1 - s (1 - k / N) of the interval, due at that share of it, so the target's interval term is s (1 - 1/N) x
+   interval; s never goes below N ticks (half ticks for a polling host) over the interval, and while it is below 1
+   the target keeps no jitter reserve: a late in-between is waited for an even spacing past the next entry's slot,
+   and that entry follows it. It rises and falls 0.25 ms per frame, so the jitter it
    follows does not squeeze the timeline, and the schedule clock is never later than the frame's arrival: a frame is
    not held back for smoothing.
 5. **Presentation queue** (`queue.rs`). Bounded (24), ordered by due time; one presentation per tick; the oldest entry
@@ -257,7 +261,8 @@ Inside, in the order a tick runs:
    requested mid that is not there in time is waited for while the entry after it is not due yet
    (`late_waits`): shown late it keeps the motion, where its anchor would drop it (at x2 the anchor is the next
    source frame, early); ready only on the tick that entry is due, it still goes first. Later than that it shows its
-   anchor (`fallback`). The tick lock: a frame due a whole number n of ticks (2 to 8) after the one before it is not
+   anchor (`fallback`). A host that presents at any moment calls `poll` between the ticks: what is due then goes out
+   then, half a tick or more after the last present, without the tick lock; `next_due_ms` says when. The tick lock: a frame due a whole number n of ticks (2 to 8) after the one before it is not
    presented sooner than n ticks after that one was, so due-time jitter crossing a tick boundary no longer leaves one
    picture up three ticks and the next one. Not for entries due more than a tenth of a tick faster than n ticks (64
    fps at x2 on 240 Hz), which each held to n ticks would fall further behind, and a frame over half a tick late goes

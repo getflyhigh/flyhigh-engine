@@ -88,6 +88,19 @@ impl FhPacer {
         to_js(&self.pacer.display_tick(now))
     }
 
+    /// Between ticks, for a host that presents at any moment: what is due now, shaped like `tick`. Poll after
+    /// `generated` and at `nextDue`, and keep calling `tick` every tick.
+    pub fn poll(&mut self, now: f64) -> Result<JsValue, JsValue> {
+        to_js(&self.pacer.poll(now))
+    }
+
+    /// When to poll next unless a frame is generated before (the clock of `tick`, may be past); undefined with nothing
+    /// queued.
+    #[wasm_bindgen(js_name = nextDue)]
+    pub fn next_due(&self) -> Option<f64> {
+        self.pacer.next_due_ms()
+    }
+
     /// `frame`: `{ id, ptsMs, kind: 'motion' | 'cut' | 'hold', motion, skipped }`. Returns the requests to generate
     /// before the pair changes.
     #[wasm_bindgen(js_name = sourceFrame)]

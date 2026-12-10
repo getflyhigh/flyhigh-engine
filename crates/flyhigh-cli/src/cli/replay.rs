@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::Args as ClapArgs;
-use flyhigh_engine::pacer::trace::{replay_host, Compute, Trace};
+use flyhigh_engine::pacer::trace::{replay_host, Compute, Host, Trace};
 use flyhigh_engine::pacer::PacerOptions;
 use std::path::PathBuf;
 
@@ -23,6 +23,9 @@ pub struct Args {
     /// Stand in for a host that calls `pair_ready` after every source frame (a trace recorded without it)
     #[arg(long)]
     pub pair_ready: bool,
+    /// Stand in for a host that presents between ticks: `poll` when a frame is generated and when the next one is due
+    #[arg(long)]
+    pub poll: bool,
 }
 
 pub fn run(a: Args) -> Result<()> {
@@ -37,7 +40,7 @@ pub fn run(a: Args) -> Result<()> {
     };
     let compute = (a.pair_ms.is_some() || a.mid_ms.is_some())
         .then(|| Compute { pair_ms: a.pair_ms.unwrap_or(0.0), mid_ms: a.mid_ms.unwrap_or(0.0) });
-    let r = replay_host(&trace, &opts, compute, a.pair_ready)?;
+    let r = replay_host(&trace, &opts, Host { compute, pair_ready: a.pair_ready, poll: a.poll })?;
     if a.json {
         println!("{}", serde_json::to_string_pretty(&r)?);
         return Ok(());

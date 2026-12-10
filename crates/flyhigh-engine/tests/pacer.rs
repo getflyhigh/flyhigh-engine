@@ -47,6 +47,10 @@ fn a_recording_pacer_writes_the_trace_its_replay_reproduces() {
         }
         let tick = live.display_tick(t);
         drive(&mut live, t, tick.generate);
+        if i % 7 == 0 {
+            let tick = live.poll(t + 2.0);
+            drive(&mut live, t + 2.0, tick.generate);
+        }
     }
     let trace = live.stop_recording().expect("recording");
     assert_eq!(trace.options.as_ref(), Some(&opts));
@@ -213,6 +217,8 @@ fn options_validate_and_round_trip() {
     assert_eq!(o.validate().unwrap_err().field, "display_headroom");
     o = PacerOptions { mode: RateMode::Factor(9), ..PacerOptions::default() };
     assert_eq!(o.validate().unwrap_err().field, "mode");
+    o = PacerOptions { spread: 0.2, ..PacerOptions::default() };
+    assert_eq!(o.validate().unwrap_err().field, "spread");
     let text = serde_json::to_string(&PacerOptions::default()).unwrap();
     let back: PacerOptions = serde_json::from_str(&text).unwrap();
     assert_eq!(back, PacerOptions::default());
@@ -877,8 +883,8 @@ fn shown_sources(trace: &Trace, opts: &PacerOptions) -> (Vec<u32>, f64, flyhigh_
     };
     for e in &trace.events {
         match *e {
-            TraceEvent::Tick { t } => {
-                let tick = p.display_tick(t);
+            TraceEvent::Tick { t } | TraceEvent::Poll { t } => {
+                let tick = if matches!(e, TraceEvent::Poll { .. }) { p.poll(t) } else { p.display_tick(t) };
                 if let Some(present) = tick.present {
                     if let Frame::Source(id) = present.frame {
                         shown.push(id);
@@ -1090,8 +1096,8 @@ fn source_waits(trace: &Trace, opts: &PacerOptions) -> Vec<(f64, f64)> {
     let mut outputs = 0;
     for e in &trace.events {
         match *e {
-            TraceEvent::Tick { t } => {
-                let tick = p.display_tick(t);
+            TraceEvent::Tick { t } | TraceEvent::Poll { t } => {
+                let tick = if matches!(e, TraceEvent::Poll { .. }) { p.poll(t) } else { p.display_tick(t) };
                 if let Some(Frame::Source(id)) = tick.present.map(|present| present.frame) {
                     if let Some(at) = arrived.remove(&id) {
                         waits.push((at, t - at));
@@ -1385,14 +1391,14 @@ fn the_tick_lock_does_not_let_an_even_stream_fall_behind() {
 
 #[test]
 fn pair_ready_starts_the_in_betweens_with_their_pair() {
-    use flyhigh_engine::pacer::trace::{replay_host, Compute};
+    use flyhigh_engine::pacer::trace::{replay_host, Compute, Host};
     // a 64 fps game at x2 on 240 Hz, its frames evened out by the host; the work charged as a mid-range GPU does it
     let trace = recorded("game-capture-even-64fps-x2-low-latency");
     let opts = trace.options.clone().expect("the host recorded its options");
     assert!(opts.low_latency && !opts.lookahead);
     let compute = Some(Compute { pair_ms: 0.3, mid_ms: 2.6 });
-    let at_tick = replay_host(&trace, &opts, compute, false).unwrap();
-    let at_pair = replay_host(&trace, &opts, compute, true).unwrap();
+    let at_tick = replay_host(&trace, &opts, Host { compute, ..Host::default() }).unwrap();
+    let at_pair = replay_host(&trace, &opts, Host { compute, pair_ready: true, ..Host::default() }).unwrap();
     let (c, m) = (&at_pair.report.counters, &at_pair.mid_latency);
     eprintln!(
         "in-betweens {:.1} ms after their later frame with pair_ready, {:.1} at the next tick; {} of {} shown",
@@ -1402,4 +1408,80 @@ fn pair_ready_starts_the_in_betweens_with_their_pair() {
     assert_eq!(c.late_fallbacks, 0, "and every in-between is still shown");
     assert!(c.presented_mids + 2 >= c.requests);
     assert!(at_pair.latency.mean_ms <= at_tick.latency.mean_ms + 0.2, "the source frames are no later");
+}
+
+fn in_between_phases(trace: &Trace, opts: &PacerOptions) -> Vec<f32> {
+    let mut p = Pacer::new(opts).unwrap();
+    let (mut outputs, mut phases) = (0u32, Vec::new());
+    for e in &trace.events {
+        let reqs = match *e {
+            TraceEvent::Tick { t } => p.display_tick(t).generate,
+            TraceEvent::Source { t, id, pts, kind, motion, skipped } => {
+                let mut reqs = p.source_frame(t, SourceFrame { id, pts_ms: pts, kind, motion, skipped });
+                reqs.extend(p.pair_ready(t));
+                reqs
+            }
+            TraceEvent::Cost { t, stage, ms } => {
+                p.cost_sample(t, stage, ms);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+        for r in reqs {
+            if e.t() > 2000.0 {
+                phases.push(r.t);
+            }
+            outputs += 1;
+            p.generated(e.t(), r.id, Frame::Output(outputs));
+        }
+    }
+    phases
+}
+
+#[test]
+fn a_spread_moves_the_in_between_towards_its_frame_where_the_display_has_room() {
+    let opts = |spread| PacerOptions { low_latency: true, max_factor: 2, spread, ..PacerOptions::default() };
+    let roomy = synth(6000.0, 64.0, 1.0, 0.5, |_| 1000.0 / 240.0);
+    let even = in_between_phases(&roomy, &opts(1.0));
+    assert!(even.len() > 200 && even.iter().all(|t| *t == 0.5), "evenly spread by default");
+    // the in-between keeps a whole tick before its frame
+    let a_tick_before = 1.0 - (1000.0 / 240.0) / (1000.0 / 64.0);
+    let spread = in_between_phases(&roomy, &opts(0.5));
+    assert!(spread.len() > 200);
+    assert!(spread.iter().all(|t| (*t as f64 - a_tick_before).abs() < 0.01), "{:?}", &spread[..8]);
+    let full = synth(6000.0, 60.0, 1.0, 0.5, |_| 1000.0 / 120.0);
+    let phases = in_between_phases(&full, &opts(0.5));
+    assert!(phases.len() > 200 && phases.iter().all(|t| (*t - 0.5).abs() < 0.01), "no room at the display's rate");
+}
+
+#[test]
+fn a_polling_host_and_a_spread_show_a_game_frame_sooner() {
+    use flyhigh_engine::pacer::trace::{replay_host, Compute, Host};
+    for name in ["game-capture-even-64fps-x2-low-latency", "game-capture-64fps-x2-low-latency"] {
+        let trace = recorded(name);
+        let opts = trace.options.clone().expect("the host recorded its options");
+        let host = Host { compute: Some(Compute { pair_ms: 0.3, mid_ms: 2.6 }), pair_ready: true, poll: false };
+        let ticks = replay_host(&trace, &opts, host).unwrap();
+        let polled = replay_host(&trace, &opts, Host { poll: true, ..host }).unwrap();
+        let spread = PacerOptions { spread: 0.5, ..opts.clone() };
+        let both = replay_host(&trace, &spread, Host { poll: true, ..host }).unwrap();
+        let no_pair_ready = replay_host(&trace, &spread, Host { poll: true, pair_ready: false, ..host }).unwrap();
+        eprintln!(
+            "{name}: source frames {:.1} / {:.1} / {:.1} ms, in-betweens {:.1} / {:.1} / {:.1} (ticks / poll / spread 0.5)",
+            ticks.latency.mean_ms,
+            polled.latency.mean_ms,
+            both.latency.mean_ms,
+            ticks.mid_latency.mean_ms,
+            polled.mid_latency.mean_ms,
+            both.mid_latency.mean_ms
+        );
+        assert!(polled.latency.mean_ms < ticks.latency.mean_ms - 1.5, "{name}: shown when due, not on the next tick");
+        assert!(polled.mid_latency.mean_ms < ticks.mid_latency.mean_ms - 1.5);
+        assert!(both.latency.mean_ms < ticks.latency.mean_ms - 4.5, "{name}: sooner by the rest of the interval");
+        for r in [&polled, &both, &no_pair_ready] {
+            let c = &r.report.counters;
+            assert_eq!((c.late_fallbacks, c.drops, c.stale), (0, 0, 0), "{name}");
+            assert!(c.presented_mids + 2 >= c.requests, "{name}: {} of {} shown", c.presented_mids, c.requests);
+        }
+    }
 }
