@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-10
+
 ### Fixed
 
 - With `low_latency`, a `spread` below 1 on a display without room for it (x4 from 60 fps on 240 Hz) dropped more
