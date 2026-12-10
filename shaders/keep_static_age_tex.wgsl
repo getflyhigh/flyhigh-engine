@@ -8,6 +8,9 @@ struct P { w: u32, h: u32, wp: u32, hp: u32, thr: f32, min_age: f32, use_mask: u
 // protection mask (option protection_mask): 1 = never interpolate, read as age 255; zeros when use_mask is 0
 @group(0) @binding(4) var<storage, read> mask: array<f16>;
 @group(0) @binding(5) var<storage, read_write> state: array<f16>;   // [2][hp][wp], then a lock per 8 x 8 tile
+@group(0) @binding(6) var<storage, read> near: array<f16>;   // keep_static_near.wgsl
+@group(0) @binding(7) var<storage, read> pix: array<f16>;   // keep_static_change_tex.wgsl, 1 = changed
+@group(0) @binding(8) var<storage, read_write> own: array<f16>;   // per 8 x 8 tile, its largest age (age_tiles.wgsl)
 
 // state: [0] unchanged pairs + 256 x those with change around (up to VERIFIED, max 767, exact in f16), [1] the run
 const R: i32 = 1;
@@ -31,6 +34,18 @@ fn decide(o: u32, plane: u32, still: bool, moved: bool, same: bool) -> f16 {
     state[plane + o] = f16(run);
     return f16(select(-run, raw, seen >= VERIFIED));
 }
+// a screen-locked tile (a HUD): TILE_MIN pixels unchanged in this pair that stood while the picture moved for two pairs
+// or more gain a step of lock, fewer lose LOCK_DROP; keep_static_lock.wgsl reads the locks
+const TILE_MIN: u32 = 12u;
+const LOCK_MAX: f32 = 7.0;
+const LOCK_DROP: f32 = 2.0;
+var<workgroup> standing: atomic<u32>;
+var<workgroup> amax: atomic<u32>;
+fn lock_tile(tile: u32, planes: u32) {
+    let at = planes * p.hp * p.wp + tile;
+    let l = f32(state[at]);
+    state[at] = f16(select(max(l - LOCK_DROP, 0.0), min(l + 1.0, LOCK_MAX), atomicLoad(&standing) >= TILE_MIN));
+}
 fn spread(t: vec2<i32>, hi: vec2<i32>) -> f32 {
     let ca = textureLoad(tex_a, t, 0).rgb;
     let cb = textureLoad(tex_b, t, 0).rgb;
@@ -43,29 +58,50 @@ fn spread(t: vec2<i32>, hi: vec2<i32>) -> f32 {
     } }
     return m;
 }
-fn change(t: vec2<i32>) -> f32 {
-    let d = abs(textureLoad(tex_a, t, 0).rgb - textureLoad(tex_b, t, 0).rgb);
-    return max(d.r, max(d.g, d.b));
+fn changed(t: vec2<i32>) -> bool {
+    return f32(pix[u32(t.y) * p.w + u32(t.x)]) > 0.5;
 }
 
+// a workgroup is one 8 x 8 tile
 @compute @workgroup_size(8, 8, 1)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= p.wp || gid.y >= p.hp) { return; }
+fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>,
+        @builtin(local_invocation_index) li: u32) {
+    if (li == 0u) {
+        atomicStore(&standing, 0u);
+        atomicStore(&amax, 0u);
+    }
+    workgroupBarrier();
+    if (gid.x < p.wp && gid.y < p.hp) { age(gid); }
+    workgroupBarrier();
+    if (li == 0u) {
+        let tile = wid.y * ((p.wp + 7u) / 8u) + wid.x;
+        lock_tile(tile, 2u);
+        own[tile] = f16(f32(i32(atomicLoad(&amax))) - 256.0);
+    }
+}
+
+fn age(gid: vec3<u32>) {
     let t = vec2<i32>(i32(min(gid.x, p.w - 1u)), i32(min(gid.y, p.h - 1u)));
     let hi = vec2<i32>(i32(p.w) - 1, i32(p.h) - 1);
     let o = gid.y * p.wp + gid.x;
-    let same = change(t) < p.thr;
+    let same = !changed(t);
     var still = false;
     if (same) { still = spread(t, hi) >= FLAT; }
     var moved = false;
-    if (still) {
+    if (still && f32(near[u32(t.y / 8) * ((p.w + 7u) / 8u) + u32(t.x / 8)]) > 0.0) {
         for (var k = 0; k < 9 && !moved; k++) {
-            moved = change(clamp(t + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), hi)) >= p.thr;
+            moved = changed(clamp(t + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), hi));
         }
         for (var k = 0; k < 32 && !moved; k++) {
-            moved = change(clamp(t + DIRS[k / 4] * FAR[k % 4], vec2<i32>(0), hi)) >= p.thr;
+            moved = changed(clamp(t + DIRS[k / 4] * FAR[k % 4], vec2<i32>(0), hi));
         }
     }
     let aged = decide(o, p.hp * p.wp, still, moved, same);
-    outp[o] = select(aged, f16(255.0), p.use_mask != 0u && f32(mask[o]) > 0.5);
+    let final_age = select(aged, f16(255.0), p.use_mask != 0u && f32(mask[o]) > 0.5);
+    outp[o] = final_age;
+    // ages are whole numbers in [-255, 255]
+    atomicMax(&amax, u32(i32(f32(final_age)) + 256));
+    let both = f32(state[o]);
+    let seen = floor(both / 256.0);
+    if (both - seen * 256.0 >= 1.0 && seen >= 2.0) { atomicAdd(&standing, 1u); }
 }

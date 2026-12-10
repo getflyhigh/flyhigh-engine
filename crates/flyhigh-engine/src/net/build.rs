@@ -684,29 +684,50 @@ pub(crate) fn build_network_with(
     }
     cx.static_age = static_age.clone().map(|b| (b, static_frames));
     if let (Some(age), false) = (&static_age, net.fast_render) {
+        let (tw, th) = (static_p.w.div_ceil(8), static_p.h.div_ceil(8));
+        let (changed, near) = (gpu.frame_state((tw * th) as usize), gpu.frame_state((tw * th) as usize));
+        let pix = gpu.frame_state((static_p.w * static_p.h) as usize);
+        let own = gpu.frame_state((wp.div_ceil(8) * hp.div_ceil(8)) as usize);
+        let tile_groups = workgroups_2d(static_p.w, static_p.h, 1);
+        plan.push(gpu.compute_step_ex(
+            "keep_static_change",
+            &[&a.buf, &b.buf],
+            bytemuck::bytes_of(&static_p),
+            &changed,
+            &[&pix],
+            tile_groups,
+        ));
+        let near_p = [tw, th, 0, 0];
+        let near_groups = workgroups_2d(tw, th, 1);
+        plan.push(gpu.compute_step("keep_static_near", &[&changed], bytemuck::cast_slice(&near_p), &near, near_groups));
         plan.push(gpu.compute_step_ex(
             "keep_static_age",
             &[&a.buf, &b.buf],
             bytemuck::bytes_of(&static_p),
             age,
-            &[mask.as_deref().unwrap_or(&gpu.zero), static_state.as_deref().expect("state beside the age")],
+            &[
+                mask.as_deref().unwrap_or(&gpu.zero),
+                static_state.as_deref().expect("state beside the age"),
+                &near,
+                &pix,
+                &own,
+            ],
             workgroups_2d(wp, hp, 1),
         ));
         let state = static_state.as_deref().expect("state beside the age");
         let lock_p = StaticParams { planes, ..static_p };
-        let groups = (tile_locks.div_ceil(64), 1, 1);
-        plan.push(gpu.compute_step("keep_static_tiles", &[], bytemuck::bytes_of(&lock_p), state, groups));
-        plan.push(gpu.compute_step(
+        plan.push(gpu.compute_step_ex(
             "keep_static_lock",
             &[state],
             bytemuck::bytes_of(&lock_p),
             age,
+            &[&own],
             workgroups_2d(wp, hp, 1),
         ));
         let (th, tw) = (hp / 8, wp / 8);
         let tiles = gpu.frame_state((th * tw) as usize);
         let p = [wp, hp, wp, tw, th, 0, 0, 0];
-        plan.push(gpu.compute_step("age_tiles", &[age], bytemuck::cast_slice(&p), &tiles, workgroups_2d(tw, th, 1)));
+        plan.push(gpu.compute_step("age_tiles", &[&own], bytemuck::cast_slice(&p), &tiles, workgroups_2d(tw, th, 1)));
         cx.age_tiles = Some(tiles);
     }
     // fast render: tex_down fills the inputs from the source textures, so a / b are never used

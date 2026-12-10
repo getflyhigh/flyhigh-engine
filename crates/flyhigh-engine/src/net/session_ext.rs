@@ -9,6 +9,7 @@ use crate::{
 use bytemuck::{Pod, Zeroable};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 // slot texture steps are cached by slot index: each is a uniform buffer and a bind group (browser GC churn)
 pub struct SessionExt {
@@ -34,11 +35,16 @@ pub struct SessionExt {
     fast: Option<(wgpu::Sampler, f32, f32)>, // fast render: sampler, flow scale x / y
     fast_steps: std::cell::RefCell<FastRenderCache>, // (slot A, slot B, out) -> render_tex
     age_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>, // fast render + static: (slot A, slot B) -> age pass
+    change_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>, // the same -> keep_static_change_tex
+    tile_change: std::cell::RefCell<Option<TileChange>>,
     carry: Option<CarriedPair>,
     tile_step: std::cell::RefCell<Option<Step>>,
-    lock_steps: std::cell::RefCell<Option<[Step; 2]>>,
+    lock_steps: std::cell::RefCell<Option<[Step; 1]>>,
 }
 type FastRenderCache = HashMap<(usize, usize, usize), (Step, Buffer, RenderTexParams)>;
+/// Static protection on the fast path: changed pixels and tiles, tiles near a change, the pass that dilates them, and
+/// every tile's largest age.
+type TileChange = (Rc<Buffer>, Rc<Buffer>, Rc<Buffer>, Step, Rc<Buffer>);
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct RenderTexParams {
@@ -154,6 +160,8 @@ impl SessionExt {
             fast,
             fast_steps: Default::default(),
             age_steps: Default::default(),
+            change_steps: Default::default(),
+            tile_change: Default::default(),
             carry: resources.carry.take(),
             tile_step: Default::default(),
             lock_steps: Default::default(),
@@ -323,6 +331,7 @@ impl SessionExt {
         self.out_steps.borrow_mut().clear();
         self.fast_steps.borrow_mut().clear();
         self.age_steps.borrow_mut().clear();
+        self.change_steps.borrow_mut().clear();
     }
     fn tex_in_cached(&self, gpu: &Gpu, slot: usize, view: &wgpu::TextureView, is_b: bool) -> Step {
         let mut c = self.in_steps.borrow_mut();
@@ -440,7 +449,14 @@ impl SessionExt {
         let counts = |st: &&Step| {
             matches!(
                 st,
-                Step::Compute { pipe: "keep_static_age" | "keep_static_tiles" | "keep_static_lock" | "age_tiles", .. }
+                Step::Compute {
+                    pipe: "keep_static_change"
+                        | "keep_static_near"
+                        | "keep_static_age"
+                        | "keep_static_lock"
+                        | "age_tiles",
+                    ..
+                }
             )
         };
         if self.plan_pair.iter().any(|st| counts(&st)) {
@@ -457,6 +473,61 @@ impl SessionExt {
     }
     fn age_step(&self, gpu: &Gpu, a: (usize, &wgpu::TextureView), b: (usize, &wgpu::TextureView), s: &mut Vec<Step>) {
         let Some(age) = self.env.get("fast:age") else { return };
+        let (tw, th) = (self.w.div_ceil(8), self.h.div_ceil(8));
+        let mut tile_change = self.tile_change.borrow_mut();
+        let (pix, changed, near, near_step, own) = &*tile_change.get_or_insert_with(|| {
+            let (changed, near) = (gpu.frame_state((tw * th) as usize), gpu.frame_state((tw * th) as usize));
+            let pix = gpu.frame_state((self.w * self.h) as usize);
+            let p = [tw, th, 0, 0];
+            let step = gpu.compute_step(
+                "keep_static_near",
+                &[&changed],
+                bytemuck::cast_slice(&p),
+                &near,
+                workgroups_2d(tw, th, 1),
+            );
+            let own = gpu.frame_state((self.wp.div_ceil(8) * self.hp.div_ceil(8)) as usize);
+            (pix, changed, near, step, own)
+        });
+        let mut cs = self.change_steps.borrow_mut();
+        let change = cs.entry((a.0, b.0)).or_insert_with(|| {
+            let p = StaticParams::new(&self.net, self.w, self.h, self.wp, self.hp);
+            let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("fh_change_params"),
+                contents: bytemuck::bytes_of(&p),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &gpu.pipeline("keep_static_change_tex").get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
+                    wgpu::BindGroupEntry { binding: 2, resource: changed.binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: pb.binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: pix.binding() },
+                ],
+            });
+            Step::Compute {
+                pipe: "keep_static_change_tex",
+                bg,
+                groups: workgroups_2d(self.w, self.h, 1),
+                meta: meta(
+                    vec![
+                        Binding::Texture(self.w, self.h),
+                        Binding::Texture(self.w, self.h),
+                        Binding::Buffer(changed.size()),
+                        Binding::Params,
+                        Binding::Buffer(pix.size()),
+                    ],
+                    bytemuck::bytes_of(&p),
+                    [&**changed, &pb, &**pix],
+                    None,
+                ),
+            }
+        });
+        s.push(clone_step(change));
+        s.push(clone_step(near_step));
         let mut c = self.age_steps.borrow_mut();
         let step = c.entry((a.0, b.0)).or_insert_with(|| {
             let p = StaticParams::new(&self.net, self.w, self.h, self.wp, self.hp);
@@ -477,6 +548,9 @@ impl SessionExt {
                     wgpu::BindGroupEntry { binding: 3, resource: pb.binding() },
                     wgpu::BindGroupEntry { binding: 4, resource: mask.binding() },
                     wgpu::BindGroupEntry { binding: 5, resource: state.binding() },
+                    wgpu::BindGroupEntry { binding: 6, resource: near.binding() },
+                    wgpu::BindGroupEntry { binding: 7, resource: pix.binding() },
+                    wgpu::BindGroupEntry { binding: 8, resource: own.binding() },
                 ],
             });
             Step::Compute {
@@ -491,9 +565,12 @@ impl SessionExt {
                         Binding::Params,
                         Binding::Buffer(mask.size()),
                         Binding::Buffer(state.size()),
+                        Binding::Buffer(near.size()),
+                        Binding::Buffer(pix.size()),
+                        Binding::Buffer(own.size()),
                     ],
                     bytemuck::bytes_of(&p),
-                    [&*age.buf, &**mask, &**state, &pb],
+                    [&*age.buf, &**mask, &**state, &**near, &**pix, &**own, &pb],
                     None,
                 ),
             }
@@ -503,12 +580,8 @@ impl SessionExt {
         let steps = lock.get_or_insert_with(|| {
             let p = StaticParams { planes: 2, ..StaticParams::new(&self.net, self.w, self.h, self.wp, self.hp) };
             let state = &self.env["static:state"].buf;
-            let tiles = self.wp.div_ceil(8) * self.hp.div_ceil(8);
             let lock = workgroups_2d(self.wp, self.hp, 1);
-            [
-                gpu.compute_step("keep_static_tiles", &[], bytemuck::bytes_of(&p), state, (tiles.div_ceil(64), 1, 1)),
-                gpu.compute_step("keep_static_lock", &[state], bytemuck::bytes_of(&p), &age.buf, lock),
-            ]
+            [gpu.compute_step_ex("keep_static_lock", &[state], bytemuck::bytes_of(&p), &age.buf, &[own], lock)]
         });
         s.extend(steps.iter().map(clone_step));
         if let Some(tiles) = self.env.get("fast:tiles") {
@@ -516,7 +589,7 @@ impl SessionExt {
             s.push(clone_step(c.get_or_insert_with(|| {
                 let p = [self.w, self.h, self.wp, tiles.w, tiles.h, 0, 0, 0];
                 let groups = workgroups_2d(tiles.w, tiles.h, 1);
-                gpu.compute_step("age_tiles", &[&age.buf], bytemuck::cast_slice(&p), &tiles.buf, groups)
+                gpu.compute_step("age_tiles", &[own], bytemuck::cast_slice(&p), &tiles.buf, groups)
             })));
         }
     }

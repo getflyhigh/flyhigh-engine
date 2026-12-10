@@ -511,13 +511,19 @@ host's protection mask (`protection_mask`, `write_mask`) enters the same age pas
 without the automatic detection (`shaders/keep_static*.wgsl`).
 
 A HUD also changes in place: a counter, a timer, a health bar. Its pixels never stay unchanged long enough to age,
-and a digit that has just lit up has no history at all. After the age pass a tile pass (`keep_static_tiles.wgsl`)
-counts, per 8 x 8 tile, the pixels unchanged in this pair that stood while the picture moved for two pairs or more. A
-tile with 12 or more of them gains a step of lock (up to 7), otherwise loses two; from 4 it is screen-locked. A
-coincidence on a moving picture does not repeat, so panned line art builds no lock. The lock pass
-(`keep_static_lock.wgsl`) then holds every pixel that is unchanged in this pair within three tiles of a locked one,
-so a counter's new digit is held from its first still pair. The pair in which the digit changes is still rendered by
-the network. The count is a pass of its own because a workgroup count inside the age pass crashed lavapipe.
+and a digit that has just lit up has no history at all. Each workgroup of the age pass is one 8 x 8 tile and counts
+the pixels unchanged in this pair that stood while the picture moved for two pairs or more. A tile with 12 or more of
+them gains a step of lock (up to 7), otherwise loses two; from 4 it is screen-locked. A coincidence on a moving
+picture does not repeat, so panned line art builds no lock. The lock pass (`keep_static_lock.wgsl`) then holds every
+pixel that is unchanged in this pair within three tiles of a locked one, so a counter's new digit is held from its
+first still pair. The pair in which the digit changes is still rendered by the network.
+
+The cost follows what is protected rather than the frame. A first pass (`keep_static_change*.wgsl`) compares the two
+sources once and marks the changed pixels and 8 x 8 tiles; `keep_static_near.wgsl` marks the tiles within four tiles of
+a change. The age pass reads the marks instead of the sources and looks for motion around a pixel (at most 32 px, so
+within four tiles) only where a tile near it changed: on a still picture that search was most of the cost. The lock
+pass looks at the tiles around once per tile, and every tile's largest age comes from the age and lock passes, so the
+render's tile maxima (`age_tiles.wgsl`) read 3 x 3 tiles instead of every age. The frames are the same bit for bit.
 
 ## Camera warp
 
