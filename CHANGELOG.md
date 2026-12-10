@@ -5,6 +5,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `Session::pair_timed` (C `fh_session_pair_timed`, Python `pair_timed`) did not make its pair the session's pair: a
+  `mid` or `mid_timed` right after it on a new session failed with "pair two input slots first", and on an older one
+  generated from the pair before. `pair_timed_begin` already did.
+
 ## [0.14.0] - 2026-12-09
 
 ### Added

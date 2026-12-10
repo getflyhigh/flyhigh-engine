@@ -564,7 +564,10 @@ impl Session {
     pub fn pair_timed(&self, a: usize, b: usize) -> Result<Option<f64>> {
         self.check_in(a)?;
         self.check_in(b)?;
-        Ok(self.gpu.timestamps.then(|| self.gpu.gpu_time_ms_n(&self.pair_steps(a, b), 3)))
+        let ms = self.gpu.timestamps.then(|| self.gpu.gpu_time_ms_n(&self.pair_steps(a, b), 3));
+        self.pair.set(Some((a, b)));
+        self.half_done.set(false);
+        Ok(ms)
     }
 
     /// GPU time of one more generated frame of the last pair in ms (timestamp queries; None without them).
