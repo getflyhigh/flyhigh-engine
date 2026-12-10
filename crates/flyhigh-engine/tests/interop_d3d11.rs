@@ -201,6 +201,7 @@ fn setup(backend: wgpu::Backends) -> Option<(Engine, D3d)> {
         eprintln!("skipped: {} cannot import D3D11 textures", engine.info().name);
         return None;
     }
+    eprintln!("engine on {} ({:?})", engine.info().name, engine.gpu().adapter.get_info().backend);
     let Some(d3d) = D3d::new(&engine.gpu().adapter.get_info()) else {
         eprintln!("skipped: no D3D11 device on {}", engine.info().name);
         return None;
@@ -226,12 +227,14 @@ fn dx12_a_d3d11_texture_feeds_the_engine_without_a_copy() {
 
 fn feeds(backend: wgpu::Backends) {
     let Some((engine, d3d)) = setup(backend) else { return };
+    eprintln!("D3D11 device made");
     let (_keep_a, ha) = d3d.shared(&frame(0.0));
     let (_keep_b, hb) = d3d.shared(&frame(8.0));
     let desc = SharedTexture::rgba8(W, H);
     // SAFETY: both handles are live shared rgba8 textures of this size, kept alive by `_keep_a` and `_keep_b`
     let (ta, tb) = unsafe { (d3d11_shared_texture(&engine, ha, &desc), d3d11_shared_texture(&engine, hb, &desc)) };
     let (ta, tb) = (ta.expect("import a"), tb.expect("import b"));
+    eprintln!("textures imported");
     assert_eq!((ta.width(), ta.height(), ta.format()), (W, H, wgpu::TextureFormat::Rgba8Unorm));
 
     let model = model();
@@ -241,6 +244,7 @@ fn feeds(backend: wgpu::Backends) {
     let out = s.add_output();
     s.pair(a, b).unwrap();
     s.mid(0.5, out).unwrap();
+    eprintln!("generated");
     let got = s.read_rgba(out).unwrap().block(engine.gpu()).unwrap();
     let (f0, f1, mid) = (frame(0.0), frame(8.0), frame(4.0));
     let (to_mid, to_f0, to_f1) = (mae(&got, &mid), mae(&got, &f0), mae(&got, &f1));
