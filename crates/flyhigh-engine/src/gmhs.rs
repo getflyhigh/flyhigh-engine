@@ -137,6 +137,15 @@ pub const PIPES: [(&str, &str, &str); 10] = [
 /// difference = element motion against the global motion in network px, `[3]` luma, `[4]` luma^2), all box-filtered.
 /// Carried in the graph env as a `Tensor` named "gm_maps" (c = 5, h = hc, w = wc, scale = `s` = network px per
 /// half-frame px); the network size is env["A"].
+/// Dispatch size of `gm_box.wgsl`: each thread makes 4 outputs along the filtered axis.
+fn box_h_groups(w: u32, h: u32, c: u32) -> (u32, u32, u32) {
+    workgroups_2d(w.div_ceil(4), h, c)
+}
+
+fn box_v_groups(w: u32, h: u32, c: u32) -> (u32, u32, u32) {
+    workgroups_2d(w, h.div_ceil(4), c)
+}
+
 pub fn maps_of(sess: &SessionExt) -> Option<(Tensor, u32, u32)> {
     let m = sess.env.get("gm_maps")?.clone();
     let a = sess.env.get("A")?;
@@ -196,8 +205,8 @@ pub fn gm_steps(
     ));
     for (r, c) in [(r_blk, 5u32), (r_dwin, 3u32)] {
         let p = BoxP { c, h: hc, w: wc, r };
-        st.push(gpu.compute_step("gm_box_h", &[&maps], bytemuck::bytes_of(&p), &tmp, workgroups_2d(wc, hc, c)));
-        st.push(gpu.compute_step("gm_box_v", &[&tmp], bytemuck::bytes_of(&p), &maps, workgroups_2d(wc, hc, c)));
+        st.push(gpu.compute_step("gm_box_h", &[&maps], bytemuck::bytes_of(&p), &tmp, box_h_groups(wc, hc, c)));
+        st.push(gpu.compute_step("gm_box_v", &[&tmp], bytemuck::bytes_of(&p), &maps, box_v_groups(wc, hc, c)));
     }
     let p = SelP { h8, w8, hc, wc, eps: 0.0, dmin, tex: 0.015, _a: 0 };
     st.push(gpu.compute_step(
@@ -377,14 +386,14 @@ pub fn composite_frame(
                     &[&sc.mask_a],
                     bytemuck::bytes_of(&bp(r1)),
                     &sc.mask_b,
-                    workgroups_2d(m.w, m.h, 1),
+                    box_h_groups(m.w, m.h, 1),
                 ),
                 gpu.compute_step(
                     "gm_box_v",
                     &[&sc.mask_b],
                     bytemuck::bytes_of(&bp(r1)),
                     &sc.mask_a,
-                    workgroups_2d(m.w, m.h, 1),
+                    box_v_groups(m.w, m.h, 1),
                 ),
                 gpu.compute_step("gm_mask", &[&sc.mask_a], bytemuck::bytes_of(&mp(1, 0.3)), &sc.mask_b, g1),
                 gpu.compute_step(
@@ -392,14 +401,14 @@ pub fn composite_frame(
                     &[&sc.mask_b],
                     bytemuck::bytes_of(&bp(r2)),
                     &sc.mask_a,
-                    workgroups_2d(m.w, m.h, 1),
+                    box_h_groups(m.w, m.h, 1),
                 ),
                 gpu.compute_step(
                     "gm_box_v",
                     &[&sc.mask_a],
                     bytemuck::bytes_of(&bp(r2)),
                     &sc.mask_b,
-                    workgroups_2d(m.w, m.h, 1),
+                    box_v_groups(m.w, m.h, 1),
                 ),
             ]
         }));
@@ -410,14 +419,14 @@ pub fn composite_frame(
         let (r1, r2) = (((12.0 * spx).round() as u32).max(1), ((10.0 * spx).round() as u32).max(1));
         let mp = |mode: u32, ch: u32, thr: f32| MaskP { n, ch, mode, _a: 0, thr, _b: 0, _c: 0, _d: 0 };
         let bp = |r: u32| BoxP { c: 1, h: m.h, w: m.w, r };
-        let (g1, g2) = ((n.div_ceil(256), 1, 1), workgroups_2d(m.w, m.h, 1));
+        let (g1, gh, gv) = ((n.div_ceil(256), 1, 1), box_h_groups(m.w, m.h, 1), box_v_groups(m.w, m.h, 1));
         vec![
             gpu.compute_step("gm_mask", &[&m.buf], bytemuck::bytes_of(&mp(0, 0, TRUST_COST)), &sc.trust_a, g1),
-            gpu.compute_step("gm_box_h", &[&sc.trust_a], bytemuck::bytes_of(&bp(r1)), &sc.trust_b, g2),
-            gpu.compute_step("gm_box_v", &[&sc.trust_b], bytemuck::bytes_of(&bp(r1)), &sc.trust_a, g2),
+            gpu.compute_step("gm_box_h", &[&sc.trust_a], bytemuck::bytes_of(&bp(r1)), &sc.trust_b, gh),
+            gpu.compute_step("gm_box_v", &[&sc.trust_b], bytemuck::bytes_of(&bp(r1)), &sc.trust_a, gv),
             gpu.compute_step("gm_mask", &[&sc.trust_a], bytemuck::bytes_of(&mp(1, 0, 0.02)), &sc.trust_b, g1),
-            gpu.compute_step("gm_box_h", &[&sc.trust_b], bytemuck::bytes_of(&bp(r2)), &sc.trust_a, g2),
-            gpu.compute_step("gm_box_v", &[&sc.trust_a], bytemuck::bytes_of(&bp(r2)), &sc.trust_b, g2),
+            gpu.compute_step("gm_box_h", &[&sc.trust_b], bytemuck::bytes_of(&bp(r2)), &sc.trust_a, gh),
+            gpu.compute_step("gm_box_v", &[&sc.trust_a], bytemuck::bytes_of(&bp(r2)), &sc.trust_b, gv),
             gpu.compute_step(
                 "gm_trust",
                 &[&sc.mask_b, &sc.trust_b],

@@ -11,8 +11,9 @@ pub const CAND_TILEDN8: u8 = 6; // portable FMA, 128 px x 8 ch tile (cout <= 16)
 pub const CAND_TILED88: u8 = 7; // portable FMA, 8x8 register block, 128 px x 64 ch / 128 thr (cout > 32)
 pub const CAND_TILEDM32: u8 = 8; // portable FMA, 4x4 block, 32 px x 64 ch / 128 thr (cout > 32)
 pub const CAND_TILED8P: u8 = 9; // tiled8 with register prefetch of the next K-step (software pipelining)
-pub const CAND_NAMES: [&str; 10] =
-    ["direct", "tc", "tiled", "tiled8", "direct64", "tiled16", "tiledn8", "tiled88", "tiledm32", "tiled8p"];
+pub const CAND_DIRECT2: u8 = 10; // direct with the K loop split between two subgroups (fdirect32k2)
+pub const CAND_NAMES: [&str; 11] =
+    ["direct", "tc", "tiled", "tiled8", "direct64", "tiled16", "tiledn8", "tiled88", "tiledm32", "tiled8p", "direct2"];
 pub fn cand_name(c: u8) -> String {
     let ks = c >> 4;
     if ks == 0 {
@@ -24,7 +25,7 @@ pub fn cand_name(c: u8) -> String {
 // FH_TRY_ALL=1 adds direct64, tiledm32 and tiled8p, which the default candidates beat
 pub fn cand_list(coop: bool, cout: u32, hout: u32, wout: u32, direct_ok: bool) -> Vec<u8> {
     let try_all = std::env::var_os("FH_TRY_ALL").is_some() || std::env::var_os("FH_TRY_DIRECT64").is_some();
-    let mut cands: Vec<u8> = vec![CAND_DIRECT, CAND_DIRECT64, CAND_TC];
+    let mut cands: Vec<u8> = vec![CAND_DIRECT, CAND_DIRECT2, CAND_DIRECT64, CAND_TC];
     for k in [CAND_TILED, CAND_TILED8, CAND_TILED16, CAND_TILEDN8, CAND_TILED88, CAND_TILEDM32, CAND_TILED8P] {
         cands.push(k);
         let (tm, tn) = if cout <= 32 {
@@ -57,7 +58,7 @@ pub fn cand_list(coop: bool, cout: u32, hout: u32, wout: u32, direct_ok: bool) -
         .into_iter()
         .filter(|&cand| {
             let kid = cand & 15;
-            if (kid == CAND_DIRECT || kid == CAND_DIRECT64) && !direct_ok {
+            if (kid == CAND_DIRECT || kid == CAND_DIRECT2 || kid == CAND_DIRECT64) && !direct_ok {
                 return false;
             }
             if (kid == CAND_DIRECT64 || kid == CAND_TILEDM32 || kid == CAND_TILED8P) && !try_all {
