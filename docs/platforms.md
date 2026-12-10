@@ -5,8 +5,10 @@ self-tests and the full-graph parity against the PyTorch golden of the shipped m
 below were measured there. Anything else is listed as what it is.
 
 Rig for the hand measurements: Windows 11, NVIDIA GeForce RTX 4060 Ti, 240 Hz display; Vulkan driver 610.88, D3D12
-driver 32.0.16.1088; the shipped model (FlyHighFG, step 110000), 1280 x 720 frames at the 856 x 480 rung, repair 1.
-Parity: the v6p golden (`fixtures/v6p`, K 2, t 0.5), flow L1 in network pixels and render PSNR against torch.
+driver 32.0.16.1088; the model shipped then (FlyHighFG v6p, step 110000), 1280 x 720 frames at the 856 x 480 rung, repair 1.
+Parity: the v6p golden (`fixtures/v6p`, K 2, t 0.5), flow L1 in network pixels and render PSNR against torch. The
+shipped v6s (step 130000) against its own golden (`fixtures/v6s`) on an RTX 4090, Vulkan, 2026-12-10: flow 0.0016 px,
+72.60 dB with cooperative matrices, 72.55 dB on the portable kernels.
 
 ## Native backends (wgpu)
 

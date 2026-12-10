@@ -16,7 +16,7 @@ licensed CC BY-NC 4.0 (`models/WEIGHTS_LICENSE.md`).
 
 ```json
 {
-  "meta": { "model": "FlyHighFG", "format_version": 1, "train_step": 110000, "render_sampling": "bicubic", ... },
+  "meta": { "model": "FlyHighFG", "format_version": 1, "train_step": 130000, "render_sampling": "bicubic", ... },
   "tensors": { "enc.e1.0.weight": { "shape": [36, 3, 3, 3], "offset": 0, "dtype": "f16" }, ... }
 }
 ```

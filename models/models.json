@@ -6,7 +6,7 @@
       "dir": ".",
       "name": "FlyHighFG",
       "task": "interpolation",
-      "train_step": 110000,
+      "train_step": 130000,
       "params": 775811,
       "k_range": [1, 3],
       "default_k": 2,
@@ -14,8 +14,15 @@
       "dtype": "f16",
       "files": ["graph.json", "flyhighfg.json", "flyhighfg.bin"],
       "weights_license": "CC-BY-NC-4.0",
-      "parity_fixture": "fixtures/v6p",
+      "parity_fixture": "fixtures/v6s",
       "shipped": true
+    },
+    {
+      "id": "flyhighfg-v6p",
+      "name": "FlyHighFG v6p",
+      "task": "interpolation",
+      "note": "shipped through 0.14.0 (its release archives carry it); v6s is v6p fine-tuned 20k steps for one iteration on precise motion's lifted level",
+      "shipped": false
     },
     {
       "id": "flyhighfg-v5",

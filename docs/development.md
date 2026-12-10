@@ -43,7 +43,7 @@ Read only by the CLI tools and the kernel builders; library hosts set options th
 | Variable | Effect |
 |---|---|
 | `FH_MODEL_DIR=<dir>` | model to load (`graph.json`, `flyhighfg.json`, `flyhighfg.bin`) |
-| `FH_FIXTURES=<dir>` | parity golden for the loaded model (default: the shipped model's, `parity_fixture` in `models/models.json`, today `fixtures/v6p`) |
+| `FH_FIXTURES=<dir>` | parity golden for the loaded model (default: the shipped model's, `parity_fixture` in `models/models.json`, today `fixtures/v6s`) |
 | `FH_BACKEND=vulkan\|dx12\|metal\|gl` | `EngineOptions::backend` |
 | `FH_PRECISION=f16\|f32` | `EngineOptions::precision` |
 | `FH_ADAPTER=<selector>` | `EngineOptions::adapter` |
@@ -66,11 +66,11 @@ Read only by the CLI tools and the kernel builders; library hosts set options th
 
 ## Parity fixtures
 
-The kernel fixtures (`fixtures/kernels/`) and the full-graph golden dumps (`fixtures/v5/`, `fixtures/v6p/`) are produced by
+The kernel fixtures (`fixtures/kernels/`) and the full-graph golden dumps (`fixtures/v5/`, `fixtures/v6p/`, `fixtures/v6s/`) are produced by
 the export scripts of the research repo and are not in git; without them the self-tests print SKIPPED. Each golden
 belongs to one checkpoint: run it with the matching model, e.g. with a local copy of the v5 model in `models_v5/`,
 `FH_MODEL_DIR=models_v5 FH_FIXTURES=fixtures/v5 flyhigh-dev` (73 dB render PSNR on both kernel paths).
-The shipped model checks with `FH_FIXTURES=fixtures/v6p flyhigh-dev` (72 dB). A golden records its render
+The shipped model checks with `FH_FIXTURES=fixtures/v6s flyhigh-dev`. A golden records its render
 sampler in `parity.json` (`render_sampling`, absent = bilinear) and the parity test renders with that sampler; dump one with
 `python runtime/gen_parity_fixture.py <fixture> <K> <checkpoint> <bilinear|bicubic>` in the research repo.
 
