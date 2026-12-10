@@ -1485,3 +1485,53 @@ fn a_polling_host_and_a_spread_show_a_game_frame_sooner() {
         }
     }
 }
+
+fn rest_trace(rest_s: f64, idle_ms: f64, after_s: f64) -> Trace {
+    let frame = 1000.0 / 60.0;
+    let (rest_end, end) = (3000.0 + rest_s * 1000.0, 3000.0 + (rest_s + after_s) * 1000.0);
+    let mut sources = Vec::new();
+    let mut t = 0.0;
+    while t < end {
+        sources.push(t);
+        t += if (3000.0..rest_end).contains(&t) { idle_ms } else { frame };
+    }
+    let mut events = Vec::new();
+    for (n, pts) in sources.into_iter().enumerate() {
+        let t = pts + 6.0;
+        events.push(TraceEvent::Source {
+            t,
+            id: n as u32,
+            pts,
+            kind: IntervalKind::Motion,
+            motion: Some(0.5),
+            skipped: 0,
+        });
+        events.push(TraceEvent::Cost { t: t + 0.5, stage: Stage::Pair, ms: 0.4 });
+        events.push(TraceEvent::PairReady { t: t + 0.6 });
+    }
+    let mut tick = 0.0;
+    while tick < end + 50.0 {
+        events.push(TraceEvent::Tick { t: tick });
+        tick += 1000.0 / 240.0;
+    }
+    events.sort_by(|a, b| a.t().total_cmp(&b.t()));
+    Trace { version: 1, host: "synthetic: a game at rest".into(), notes: String::new(), options: None, events }
+}
+
+#[test]
+fn low_latency_comes_back_from_a_rest_with_the_delay_it_had() {
+    use flyhigh_engine::pacer::trace::{replay_with, Compute};
+    let opts = PacerOptions { low_latency: true, max_factor: 2, ..PacerOptions::default() };
+    let compute = Some(Compute { pair_ms: 0.4, mid_ms: 2.0 });
+    let busy = replay_with(&rest_trace(0.0, 500.0, 0.5), &opts, compute).unwrap().report.delay_ms;
+    for (rest_s, idle_ms) in [(60.0, 500.0), (300.0, 500.0), (300.0, 1000.0)] {
+        let back = replay_with(&rest_trace(rest_s, idle_ms, 0.1), &opts, compute).unwrap().report.delay_ms;
+        eprintln!(
+            "{rest_s} s at a frame every {idle_ms} ms, then 0.1 s of play: delay {back:.1} ms ({busy:.1} without)"
+        );
+        assert!(
+            back < busy + 2.0,
+            "a blinking cursor is not a 2 fps source: {back:.1} ms after the rest, {busy:.1} without"
+        );
+    }
+}

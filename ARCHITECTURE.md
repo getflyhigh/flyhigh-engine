@@ -252,7 +252,8 @@ Inside, in the order a tick runs:
    at 1 - s (1 - k / N) of the interval, due at that share of it, so the target's interval term is s (1 - 1/N) x
    interval; s never goes below N ticks (half ticks for a polling host) over the interval, and while it is below 1
    the target keeps no jitter reserve: a late in-between is waited for an even spacing past the next entry's slot,
-   and that entry follows it. It rises and falls 0.25 ms per frame, so the jitter it
+   and that entry follows it. A source slower than 10 fps is at rest (a blinking cursor), and the delay holds. It
+   rises and falls 0.25 ms per frame, so the jitter it
    follows does not squeeze the timeline, and the schedule clock is never later than the frame's arrival: a frame is
    not held back for smoothing.
 5. **Presentation queue** (`queue.rs`). Bounded (24), ordered by due time; one presentation per tick; the oldest entry
