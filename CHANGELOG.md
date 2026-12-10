@@ -5,6 +5,23 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- A long plan reaches the GPU while the CPU still records it: its first 24 steps are submitted at once, the rest
+  after (about 1.5 us of recording a step). 1080p x2 on an RTX 4090, wall time per source frame from the push to
+  the GPU idle: 2.19 -> 1.99 ms with precise motion, 1.29 -> 1.12 ms on the fast render. Frames are unchanged.
+- The GMHS stage costs less than half of what it did, with the same frames: the fit keeps its 36 sums in registers
+  and reduces them four at a time (9 tree reductions per pass instead of 36), its solve sums the workgroup partials
+  on 36 threads instead of 4, and each box filter thread makes four neighbouring outputs from one pass over their
+  joint window (each output still adds its taps in order). The pair stage with precise motion at 1080p on an RTX
+  4090: 1.35 -> 1.15 ms of GPU time.
+- A new autotune candidate for the tensor-core direct convolution, `direct2` (`fdirect32k2`): two subgroups a
+  workgroup, each running half the K loop, their sums added in the epilogue. On the small layers of precise motion
+  it keeps twice the subgroups in flight and is about 10 % faster (155 -> 48 channels at 176 x 100: 0.106 -> 0.093
+  ms on an RTX 4090; four subgroups were slower again). The pair with precise motion at 1080p: 1.15 -> 1.11 ms, the
+  mid network 0.39 -> 0.37 ms. Its sums add in another order, so its frames differ from the one-subgroup kernel's
+  within rounding (71.7 dB on a 1080p frame).
+
 ### Fixed
 
 - Precise motion at an internal size of 856 x 480 (the default rung of 1080p and above, when a host sets it with
