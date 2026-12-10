@@ -261,13 +261,13 @@ pub fn precise_internal(w: u32, h: u32) -> (u32, u32) {
     let rh = ((h as f64 * s / 32.0).round() as u32 * 32).max(64);
     (rw.min(w), rh.min(h))
 }
-/// Pyramid levels and fine iterations of the pair stage: for precise motion two levels, one iteration on the lifted
-/// one (the shipped weights are trained for it), else the plain graph. FH_CASCADE=<levels> and FH_CASCADE_K=<fine
-/// iterations per level, coarse to fine, comma separated> override both for comparisons.
+/// Pyramid levels and fine iterations of the pair stage: two levels with two iterations for precise motion, else the
+/// plain graph. FH_CASCADE=<levels> and FH_CASCADE_K=<fine iterations per level, coarse to fine, comma separated>
+/// override both for comparisons.
 pub fn cascade_for(precise: bool) -> (u32, [u32; 3]) {
     match std::env::var_os("FH_CASCADE") {
         Some(_) => cascade_default(),
-        None => (if precise { 2 } else { 0 }, [1; 3]),
+        None => (if precise { 2 } else { 0 }, [2; 3]),
     }
 }
 /// The comparison override of `cascade_for`.

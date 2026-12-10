@@ -5,6 +5,15 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Precise motion runs two iterations on the lifted level again, now with the v6s weights. The one iteration of 0.15.0
+  lost on game footage with a HUD: recorded CS2 sessions with a 30 fps source 31.42 -> 31.15 dB against v6p at two,
+  all recorded game sessions 30.74 -> 30.54. v6s at two against v6p at two, x2, fast render: UVG 33.84 -> 34.01 dB
+  (LPIPS 0.1585 -> 0.1565), CS2 60 fps 32.06 -> 32.34 (0.1160 -> 0.1097), CS2 30 fps 29.64 -> 29.78, recorded game
+  sessions 30.74 -> 30.75 (0.1423 -> 0.1402), synthetic 35.45 -> 35.68, compressed video +0.09. The pair at 1080p
+  costs as in 0.14.0 again (1.18 ms on an RTX 4090).
+
 ## [0.15.0] - 2026-12-10
 
 ### Added
