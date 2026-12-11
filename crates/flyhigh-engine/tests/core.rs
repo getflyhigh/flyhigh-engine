@@ -107,7 +107,7 @@ fn engine_model_session_generate_an_inbetween() {
     let mut s = Session::new(&e, &m, &SessionOptions::new(W, H)).unwrap();
     check_inbetween(&e, &mut s);
     let r = s.report();
-    assert_eq!((r.width, r.height, r.inputs, r.outputs, r.k), (W, H, 2, 1, 1));
+    assert_eq!((r.width, r.height, r.inputs, r.outputs, r.k), (W, H, 2, 1, 2), "k auto runs two passes in a session");
     assert!(r.pair_steps > 10 && r.mid_steps > 3, "{r:?}");
     let er = e.report();
     assert!(er.kernels_compiled > 10 && er.tensor_bytes > 0, "{er:?}");

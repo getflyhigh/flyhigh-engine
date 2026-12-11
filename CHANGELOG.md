@@ -7,6 +7,14 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
 
+- `k` 0 is auto and the default: a stream times the plain pair stage with two refinement passes at its warm-up and
+  keeps them when the pair fits `precise_budget_ms`, else runs one; a session runs two. Two passes follow motion
+  closer, at about a quarter more GPU time for the plain pair. Under `precise_motion` auto the steps continue below
+  precise motion: three refinements, two, then the plain stage with two passes and one. A host that sets `k` keeps
+  it. C: `k = 0` and the new default from ABI 1.7.
+- Periodic-structure repair is off by default (`repair` 0): it changed next to nothing on recorded games, video and
+  drawn fences for about a tenth of the pair's GPU time. Drawn content can still ask for 1 or 2.
+
 - Precise motion refines the motion three times on its 800-line picture instead of twice: small moving objects and
   their edges follow the motion closer, at a sixth more GPU time for the pair. `precise_motion` auto steps down to two
   refinements before it gives precise motion up, so a GPU that fitted precise motion before keeps it; the stream report

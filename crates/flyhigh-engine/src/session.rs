@@ -80,8 +80,10 @@ pub struct SessionOptions {
         c = "internal_w, internal_h (0, 0 = automatic)"
     )]
     pub internal: Internal,
-    /// Refinement passes of the fine flow. More passes cost GPU time for a small gain on hard motion.
-    #[option(values = "1 to 3")]
+    /// Refinement passes of the fine flow. More passes cost GPU time and follow motion closer. 0, auto: a Stream times
+    /// two passes at its warm-up and keeps them when the pair fits `precise_budget_ms`, else runs one; a Session runs
+    /// two (on precise motion, one on its coarse level).
+    #[option(default = "0 (auto)", values = "0 = auto, 1 to 3")]
     pub k: u32,
     /// Periodic-structure repair of the flow (fences, railings, window grids under a camera pan), once per source pair.
     /// 1 = safe: only switches where the motion clearly jumped by a period. 2 = aggressive: better on drawn content,
@@ -138,8 +140,8 @@ pub struct SessionOptions {
     /// pair stage. The environment variable `FH_PRECISE` (1 or auto) sets the default.
     #[option(default = "off", values = "on, off, auto", c = "precise_motion (0 off, 1 on, 2 auto)")]
     pub precise_motion: PreciseMotion,
-    /// With `precise_motion` auto: the most GPU time a precise pair may take, in milliseconds, for a Stream to keep it.
-    /// Measured with GPU timestamps; a device without them runs the plain pair stage.
+    /// With `precise_motion` auto or `k` auto: the most GPU time a pair may take, in milliseconds, for a Stream to keep
+    /// the more precise stage. Measured with GPU timestamps; a device without them runs the cheapest one.
     #[option(default = "4", values = "> 0")]
     pub precise_budget_ms: f64,
     /// Kernel choices from an earlier autotune on this device at this size (the text of a `TuneTable`); without one
@@ -154,7 +156,7 @@ impl SessionOptions {
             width,
             height,
             internal: Internal::Auto,
-            k: 1,
+            k: 0,
             repair: crate::DEFAULT_REPAIR,
             render: RenderSampling::Model,
             static_protection: Some(StaticProtection::default()),
@@ -167,6 +169,37 @@ impl SessionOptions {
             precise_budget_ms: crate::DEFAULT_PRECISE_BUDGET_MS,
             tune: None,
         }
+    }
+
+    /// The refinement passes `k` stands for: auto runs two, or one on the coarse level of precise motion.
+    pub fn resolved_k(&self) -> u32 {
+        match self.k {
+            0 if self.precise() => 1,
+            0 => 2,
+            k => k,
+        }
+    }
+
+    /// The pair stages a Stream may run, the most precise first: precise motion with three and with two refinements
+    /// under `precise_motion` auto, then the plain stage with two passes and one under `k` auto.
+    pub(crate) fn tiers(&self) -> Vec<TexOptions> {
+        let mut tiers = Vec::new();
+        if self.precise() {
+            let t = self.tex_options();
+            if self.precise_motion != PreciseMotion::Auto {
+                return vec![t];
+            }
+            tiers.push(TexOptions { precise_iterations: 3, ..t.clone() });
+            tiers.push(TexOptions { precise_iterations: 2, ..t });
+        }
+        let plain = SessionOptions { precise_motion: PreciseMotion::Off, ..self.clone() }.tex_options();
+        if self.k == 0 {
+            tiers.push(TexOptions { k: 2, ..plain.clone() });
+            tiers.push(TexOptions { k: 1, ..plain });
+        } else {
+            tiers.push(plain);
+        }
+        tiers
     }
 
     /// precise motion is in effect for these options (`precise_motion` on a frame above 1280 px)
@@ -188,8 +221,8 @@ impl SessionOptions {
         if self.width < 64 || self.height < 64 {
             return err("width", format!("frame size {}x{} is below 64x64", self.width, self.height));
         }
-        if !(1..=3).contains(&self.k) {
-            return err("k", format!("{} is not 1..=3", self.k));
+        if self.k > 3 {
+            return err("k", format!("{} is not 0 (auto) or 1..=3", self.k));
         }
         if self.repair > 2 {
             return err("repair", format!("{} is not 0..=2", self.repair));
@@ -245,7 +278,7 @@ impl SessionOptions {
         TexOptions {
             w: self.width,
             h: self.height,
-            k: self.k,
+            k: self.resolved_k(),
             iw,
             ih,
             mode: TexMode::Realtime,
@@ -316,7 +349,7 @@ impl Session {
             model.ops(),
             opts.width,
             opts.height,
-            opts.k,
+            opts.resolved_k(),
             iw,
             ih,
             opts.tune.as_ref(),
@@ -647,7 +680,7 @@ impl Session {
             height: self.opts.height,
             internal_width: self.internal.0,
             internal_height: self.internal.1,
-            k: self.opts.k,
+            k: self.opts.resolved_k(),
             repair: self.ext.net.repair,
             render: if self.ext.net.cubic { "bicubic" } else { "bilinear" },
             fast_render: self.ext.is_fast(),

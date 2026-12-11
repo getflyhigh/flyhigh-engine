@@ -11,7 +11,7 @@ use crate::gpu::readback::Readback;
 use crate::gpu::Release;
 use crate::options::Options;
 use crate::warp::{CameraWarp, WarpOptions, WarpReport};
-use crate::{Blob, Engine, Gpu, Model, PreciseMotion, SessionOptions, Step, TimedRun, TuneTable};
+use crate::{Blob, Engine, Gpu, Model, SessionOptions, Step, TimedRun, TuneTable};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -199,11 +199,11 @@ pub struct StreamReport {
     pub precise_iterations: u32,
 }
 
-/// What `PreciseMotion::Auto` needs until the warm-up has measured the precise pair: the plain generator to build
-/// instead, and the host's mask to write into it.
-struct PreciseAuto {
+/// What the auto settings (`precise_motion`, `k`) need until the warm-up has timed the pair: the cheaper stages to
+/// step down to, cheapest last, and the host's mask to write into a rebuilt generator.
+struct AutoTiers {
     model: Model,
-    plain: TexOptions,
+    rest: VecDeque<TexOptions>,
     tune: Option<TuneTable>,
     budget_ms: f64,
     mask: std::cell::RefCell<Option<Vec<u8>>>,
@@ -224,7 +224,7 @@ pub struct Stream {
     in_pts: HashMap<usize, f64>,
     out_pts: HashMap<usize, f64>,
     interval: Option<Interval>,
-    precise_auto: Option<PreciseAuto>,
+    auto_tiers: Option<AutoTiers>,
     precise_pair_ms: Option<f64>,
     _release: Release,
 }
@@ -291,7 +291,7 @@ impl Stream {
             in_pts: HashMap::new(),
             out_pts: HashMap::new(),
             interval: None,
-            precise_auto: None,
+            auto_tiers: None,
             precise_pair_ms: None,
             _release: Release::new(gpu),
         })
@@ -300,13 +300,13 @@ impl Stream {
     /// The Stream of `model` on `engine` with the session options (ARCHITECTURE.md) (the mode fields come from `opts`).
     pub fn open(engine: &Engine, model: &Model, session: &SessionOptions, opts: &StreamOptions) -> Result<Stream> {
         session.validate()?;
-        let mut stream =
-            Stream::new(engine.gpu(), model.blob(), model.ops(), session.tex_options(), opts, session.tune.as_ref())?;
-        if session.precise_motion == PreciseMotion::Auto && session.precise() {
-            let plain = SessionOptions { precise_motion: PreciseMotion::Off, ..session.clone() };
-            stream.precise_auto = Some(PreciseAuto {
+        let mut tiers: VecDeque<TexOptions> = session.tiers().into();
+        let first = tiers.pop_front().expect("a session has a pair stage");
+        let mut stream = Stream::new(engine.gpu(), model.blob(), model.ops(), first, opts, session.tune.as_ref())?;
+        if !tiers.is_empty() {
+            stream.auto_tiers = Some(AutoTiers {
                 model: model.clone(),
-                plain: stream_tex(plain.tex_options(), opts),
+                rest: tiers.into_iter().map(|t| stream_tex(t, opts)).collect(),
                 tune: session.tune.clone(),
                 budget_ms: session.precise_budget_ms,
                 mask: std::cell::RefCell::new(None),
@@ -426,7 +426,7 @@ impl Stream {
     /// and leaves them out of its shift search, from the next source frame.
     pub fn write_mask(&self, gpu: &Gpu, mask: &[u8]) -> Result<()> {
         self.gen.write_mask(gpu, mask)?;
-        if let Some(auto) = &self.precise_auto {
+        if let Some(auto) = &self.auto_tiers {
             *auto.mask.borrow_mut() = Some(mask.to_vec());
         }
         let blocks = crate::warp::host_blocks(self.gen.opts.w, self.gen.opts.h, mask);
@@ -634,7 +634,7 @@ impl Stream {
     pub fn warm_up(&mut self, gpu: &Gpu) -> Result<()> {
         self.warm_up_runs(gpu)?;
         #[cfg(not(target_arch = "wasm32"))]
-        if self.precise_auto.is_some() {
+        if self.auto_tiers.is_some() {
             return pollster::block_on(self.settle_precise(gpu));
         }
         self.reset();
@@ -657,7 +657,7 @@ impl Stream {
     /// `Gpu::gpu_time_ms_async` gives it), after warm-up pushes when the stream holds none; None when there is nothing
     /// to settle.
     pub fn precise_probe(&mut self, gpu: &Gpu) -> Result<Option<Vec<Step>>> {
-        if self.precise_auto.is_none() {
+        if self.auto_tiers.is_none() {
             return Ok(None);
         }
         if self.gen.frames_held() < 2 {
@@ -666,20 +666,23 @@ impl Stream {
         Ok(self.gen.last_pair_steps(gpu))
     }
 
-    /// Settles `precise_motion` auto with the GPU time of the precise pair, `ms` (NaN when the device cannot measure).
-    /// Within the budget precise motion stays. Over it, two iterations on the lifted level replace three and are timed
-    /// again (`precise_probe` has their pair); past that, or with nothing measured, the plain pair stage.
+    /// Settles the auto settings with the GPU time of the pair, `ms` (NaN when the device cannot measure). Within the
+    /// budget the stage stays. Over it, the next cheaper stage is built and timed again (`precise_probe` has its pair):
+    /// precise motion with two refinements after three, then the plain stage with two passes and with one. The cheapest
+    /// stage stays untimed, and a device that cannot measure goes there at once.
     pub fn precise_settle(&mut self, gpu: &Gpu, ms: f64) -> Result<()> {
-        let Some(auto) = self.precise_auto.take() else { return Ok(()) };
+        let Some(mut auto) = self.auto_tiers.take() else { return Ok(()) };
         self.precise_pair_ms = Some(ms);
-        // NaN, no timestamps to measure with, does not fit either
+        // NaN does not fit either
         if ms <= auto.budget_ms {
             self.reset();
             return Ok(());
         }
-        let fewer = ms.is_finite() && self.gen.opts.precise_iterations > 2;
-        let tex =
-            if fewer { TexOptions { precise_iterations: 2, ..self.gen.opts.clone() } } else { auto.plain.clone() };
+        let next = if ms.is_finite() { auto.rest.pop_front() } else { auto.rest.pop_back() };
+        let Some(tex) = next else {
+            self.reset();
+            return Ok(());
+        };
         let mut gen = GenTex::new(gpu, auto.model.blob(), auto.model.ops(), tex, auto.tune.as_ref())?;
         gen.take_slots(&mut self.gen);
         if let Some(mask) = auto.mask.borrow().as_deref() {
@@ -687,8 +690,8 @@ impl Stream {
         }
         self.gen = gen;
         self.warm_up_runs(gpu)?;
-        if fewer {
-            self.precise_auto = Some(auto);
+        if ms.is_finite() && !auto.rest.is_empty() {
+            self.auto_tiers = Some(auto);
         } else {
             self.reset();
         }

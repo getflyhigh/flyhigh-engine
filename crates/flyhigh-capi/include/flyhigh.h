@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define FH_ABI_MAJOR 1
-#define FH_ABI_MINOR 6
+#define FH_ABI_MINOR 7
 void         fh_abi_version(uint32_t* major, uint32_t* minor);
 /* ABI 1.4: the GPU scheduling priority of the whole process, 0 normal, 1 realtime (ahead of a game's frames). 1 set,
  * 0 where the platform has no such control (only Windows has), -1 error */
@@ -77,8 +77,9 @@ typedef struct FhSessionOptions {
     uint32_t size;              /* sizeof the struct as the host built it: fh_session_options_init sets it */
     uint32_t width, height;     /* frame size (>= 64 x 64) */
     uint32_t internal_w, internal_h;   /* network resolution; 0,0 = automatic (480-line rung above 960 px, else the frame) */
-    uint32_t k;                 /* fine-flow iterations 1..3 (default 1) */
-    uint32_t repair;            /* periodic-structure repair: 0 off, 1 safe (default), 2 aggressive (drawn content) */
+    uint32_t k;                 /* fine-flow iterations 1..3; 0 = auto (default, ABI 1.7): a stream times 2 and keeps them
+                                   within precise_budget_ms, else 1 */
+    uint32_t repair;            /* periodic-structure repair: 0 off (default from ABI 1.7), 1 safe, 2 aggressive (drawn content) */
     uint32_t render;            /* 0 = the model's sampler (default), 1 = bilinear, 2 = bicubic */
     uint32_t keep_static;       /* 1 = static protection: pixels unchanged for static_frames frames (HUD, logos) are kept */
     uint32_t static_frames;     /* unchanged source frames before a pixel is protected (default 8) */
@@ -92,7 +93,7 @@ typedef struct FhSessionOptions {
     uint32_t precise_motion;    /* 1 = above 1280 px, motion on 400 lines refined on 800 (more GPU time per pair); 2 = auto
                                    (ABI 1.6): a stream keeps it when its pair fits precise_budget_ms, measured at fh_stream_warm_up (refined twice
                                    instead of three times when only that fits) */
-    double   precise_budget_ms; /* precise_motion 2: the most GPU ms a precise pair may take (0 = the default, 4; ABI 1.6) */
+    double   precise_budget_ms; /* precise_motion 2 or k 0: the most GPU ms a pair may take (0 = the default, 4; ABI 1.6) */
 } FhSessionOptions;
 
 int          fh_session_options_init(FhSessionOptions* out, size_t size, uint32_t width, uint32_t height);

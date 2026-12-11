@@ -77,9 +77,10 @@ natively) to see the once-per-pair linear-path setup and the frame render separa
 mids, and classifications. Details:
 [ARCHITECTURE.md](../ARCHITECTURE.md).
 
-`SessionOptions { precise_motion: PreciseMotion::Auto, precise_budget_ms, .. }`: `stream.warm_up(gpu)` times the
-precise pair and keeps precise motion when it fits the budget, else rebuilds the generator with the plain pair stage
-(slots, imported textures and the mask stay); `report().precise_motion` and `precise_pair_ms` say which and why. In a
+`SessionOptions { precise_motion: PreciseMotion::Auto, k: 0, precise_budget_ms, .. }` (`k` 0, auto, is the default):
+`stream.warm_up(gpu)` times the pair and steps down until it fits the budget: precise motion with three refinements,
+then two, then the plain stage with two passes, then one (slots, imported textures and the mask stay);
+`report().precise_motion`, `precise_iterations`, `k` and `precise_pair_ms` say which and why. In a
 browser, where the GPU time comes back asynchronously, `precise_probe` gives the steps to time and `precise_settle`
 takes the result (`settle_precise().await` does both).
 

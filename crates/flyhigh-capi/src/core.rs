@@ -60,7 +60,8 @@ impl FhEngineOptions {
 }
 
 /// Options for `fh_session_create`; start from `fh_session_options_init(&o, sizeof o, w, h)`. `internal_w/h` 0, 0 =
-/// automatic (the 480-line rung above 960 px, else the frame), the frame size = the frame; `k` 1..3; `repair` 0..2;
+/// automatic (the 480-line rung above 960 px, else the frame), the frame size = the frame; `k` 1..3, 0 = auto;
+/// `repair` 0..2;
 /// `render` 0 = the model's sampler, 1 bilinear, 2 bicubic; `keep_static` 1 = static protection with `static_frames`
 /// (default 8) and `static_tolerance` (default 4); `fast_render` 1 = render from the source textures; `linear_t` 1 =
 /// with fast_render, the t-dependent network once per pair; `keep_maps` 1 = keep the repair maps (the Stream's

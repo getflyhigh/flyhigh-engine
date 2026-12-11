@@ -176,26 +176,39 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
     assert_eq!(r.precise_iterations, if e.gpu.timestamps { 3 } else { 0 }, "with three iterations");
 
     // the steps, with the pair times given instead of measured
+    let stage = |s: &Stream| (s.report().precise_motion, s.report().precise_iterations, s.report().k);
     let mut s = open(4.0);
+    assert_eq!(stage(&s), (true, 3, 1), "three refinements first");
     assert!(s.precise_probe(&e.gpu).unwrap().is_some());
     s.precise_settle(&e.gpu, 9.0).unwrap();
-    assert_eq!(
-        (s.report().precise_motion, s.report().precise_iterations),
-        (true, 2),
-        "over the budget: two iterations"
-    );
+    assert_eq!(stage(&s), (true, 2, 1), "over the budget: two refinements");
     assert!(s.precise_probe(&e.gpu).unwrap().is_some(), "timed again");
     s.precise_settle(&e.gpu, 5.0).unwrap();
-    assert_eq!((s.report().precise_motion, s.report().precise_iterations), (false, 0), "still over: the plain stage");
+    assert_eq!(stage(&s), (false, 0, 2), "still over: the plain stage with two passes");
+    assert!(s.precise_probe(&e.gpu).unwrap().is_some(), "timed again");
+    s.precise_settle(&e.gpu, 4.5).unwrap();
+    assert_eq!(stage(&s), (false, 0, 1), "and with one, the cheapest, untimed");
     assert!(s.precise_probe(&e.gpu).unwrap().is_none(), "settled");
     let mut s = open(4.0);
     assert!(s.precise_probe(&e.gpu).unwrap().is_some());
     s.precise_settle(&e.gpu, 3.0).unwrap();
-    assert_eq!(s.report().precise_iterations, 3, "a pair within the budget keeps three");
+    assert_eq!(stage(&s), (true, 3, 1), "a pair within the budget keeps three");
     let mut s = open(4.0);
     assert!(s.precise_probe(&e.gpu).unwrap().is_some());
     s.precise_settle(&e.gpu, f64::NAN).unwrap();
-    assert!(!s.report().precise_motion, "nothing measured: the plain stage at once");
+    assert_eq!(stage(&s), (false, 0, 1), "nothing measured: the cheapest stage at once");
+
+    // k auto alone, on a frame precise motion does not apply to
+    let plain = |k| {
+        let session = SessionOptions { k, fast_render: true, linear_t: true, ..SessionOptions::new(W, H) };
+        Stream::open(&core, &model, &session, &StreamOptions::default()).unwrap()
+    };
+    let mut s = plain(0);
+    assert_eq!(stage(&s), (false, 0, 2), "two passes first");
+    assert!(s.precise_probe(&e.gpu).unwrap().is_some());
+    s.precise_settle(&e.gpu, 9.0).unwrap();
+    assert_eq!(stage(&s), (false, 0, 1), "one over the budget");
+    assert_eq!(stage(&plain(3)), (false, 0, 3), "a k the host gives stays");
 }
 
 #[test]

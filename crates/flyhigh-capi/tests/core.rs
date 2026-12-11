@@ -22,7 +22,7 @@ fn last_error() -> String {
 #[test]
 fn session_options_round_trip_through_the_c_struct() {
     let d = fh_session_options_default(1920, 1080);
-    assert_eq!((d.width, d.height, d.internal_w, d.internal_h, d.k, d.repair, d.render), (1920, 1080, 0, 0, 1, 1, 0));
+    assert_eq!((d.width, d.height, d.internal_w, d.internal_h, d.k, d.repair, d.render), (1920, 1080, 0, 0, 0, 0, 0));
     assert_eq!(unsafe { d.to_rust() }.unwrap(), SessionOptions::new(1920, 1080));
     for o in [
         SessionOptions { internal: Internal::Frame, k: 2, ..SessionOptions::new(640, 480) },

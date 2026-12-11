@@ -315,10 +315,11 @@ pub const DEFAULT_STATIC_FRAMES: u32 = 8;
 /// Default `precise_budget_ms`: a quarter of a 60 fps source interval, which a mid-range GPU's precise pair at 1080p
 /// and 1440p fits, with static protection, and an integrated GPU's does not.
 pub const DEFAULT_PRECISE_BUDGET_MS: f64 = 4.0;
-/// The library-wide default repair level (safe: natural video and games unchanged, fixes fences / window grids).
-pub const DEFAULT_REPAIR: u32 = 1;
+/// The library-wide default repair level: off. On recorded games, video and drawn fences the periodic repair changed
+/// next to nothing for about a tenth of the pair's GPU time; drawn content can still ask for 1 or 2.
+pub const DEFAULT_REPAIR: u32 = 0;
 impl NetOpts {
-    /// defaults for a model: repair 1, no kept maps, the checkpoint's render sampler
+    /// defaults for a model: repair `DEFAULT_REPAIR`, no kept maps, the checkpoint's render sampler
     pub fn new(blob: &Blob) -> NetOpts {
         NetOpts {
             repair: DEFAULT_REPAIR,
@@ -388,7 +389,7 @@ mod tests {
             }
         }
         let session = &groups[1].options;
-        assert_eq!(session.iter().find(|o| o.name == "k").map(|o| o.default.as_str()), Some("1"));
+        assert_eq!(session.iter().find(|o| o.name == "k").map(|o| o.default.as_str()), Some("0 (auto)"));
         assert_eq!(
             session.iter().find(|o| o.name == "static_protection").map(|o| o.default.as_str()),
             Some("frames 8, tolerance 4")

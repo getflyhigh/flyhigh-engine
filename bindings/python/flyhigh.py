@@ -35,7 +35,7 @@ class FlyHighError(RuntimeError):
 
 
 # The C ABI this module is written for (FH_ABI_MAJOR / FH_ABI_MINOR in flyhigh.h).
-ABI_MAJOR, ABI_MINOR = 1, 6
+ABI_MAJOR, ABI_MINOR = 1, 7
 
 # The C structs, field for field as in flyhigh.h.
 
@@ -357,7 +357,8 @@ class Model:
         self.close()
 
 
-def _session_options(width: int, height: int, internal=None, k: int = 1, repair: int = 1, render: str = "model",
+def _session_options(width: int, height: int, internal=None, k: Optional[int] = None, repair: Optional[int] = None,
+                     render: str = "model",
                      static_protection=None, fast_render: bool = False, linear_t: bool = False, keep_maps: bool = False,
                      protection_mask: bool = False, nearest_source: Optional[bool] = None,
                      precise_motion=None, precise_budget_ms: Optional[float] = None,
@@ -367,8 +368,10 @@ def _session_options(width: int, height: int, internal=None, k: int = 1, repair:
         o.internal_w, o.internal_h = width, height
     elif internal not in (None, "auto"):
         o.internal_w, o.internal_h = int(internal[0]), int(internal[1])
-    o.k = k
-    o.repair = repair
+    if k is not None:
+        o.k = k
+    if repair is not None:
+        o.repair = repair
     o.render = _RENDER[render]
     if static_protection is False:
         o.keep_static = 0
@@ -394,7 +397,7 @@ def _session_options(width: int, height: int, internal=None, k: int = 1, repair:
 
 class Session:
     """The plans of a model for one frame size: Session(engine, model, width, height, internal="auto"|"frame"|(w, h),
-    k=1, repair=1, render="model"|"bilinear"|"bicubic", static_protection=None|True|False|{"frames", "tolerance"},
+    k=None (0 = auto), repair=None, render="model"|"bilinear"|"bicubic", static_protection=None|True|False|{"frames", "tolerance"},
     fast_render=False, linear_t=False, keep_maps=False, protection_mask=False, nearest_source=None,
     precise_motion=None|True|False|"auto", precise_budget_ms=None, tune=None); None keeps the library's default (FH_NEAR /
     FH_PRECISE in the environment)."""

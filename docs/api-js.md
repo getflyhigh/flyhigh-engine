@@ -75,7 +75,7 @@ a host feeds the Pacer's `costSample`, and the way to measure the engine in a pa
 const stream = engine.stream(model, { width, height, fastRender: true, linearT: true },
                              { mode: 'realtime', inputs: 12, outputs: 8 });
 stream.warmUp(); await device.queue.onSubmittedWorkDone();
-// with preciseMotion: 'auto' (and preciseBudgetMs): keep precise motion when its pair fits the budget
+// with preciseMotion: 'auto' or k: 0 (the default), and preciseBudgetMs: the most precise stage whose pair fits
 await stream.settlePrecise(); await device.queue.onSubmittedWorkDone();
 // per video frame (requestVideoFrameCallback):
 const slot = stream.nextInput(slotsStillShown);                     // the ring slot to write into

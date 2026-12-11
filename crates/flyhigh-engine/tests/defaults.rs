@@ -31,11 +31,11 @@ fn generator_defaults() {
     assert!(o.keep_static && o.tex_options().keep_static && TexOptions::new(64, 64).keep_static);
     assert_eq!(Options::new(800, 600).internal, None);
     let t = o.tex_options();
-    assert_eq!((t.w, t.h, t.iw, t.ih, t.k, t.repair), (1920, 1080, 856, 480, 1, 1));
+    assert_eq!((t.w, t.h, t.iw, t.ih, t.k, t.repair), (1920, 1080, 856, 480, 1, DEFAULT_REPAIR));
     let n = TexOptions::new(1920, 1080);
     assert_eq!(
         (n.iw, n.ih, n.k, n.repair, n.mode, n.cadence, n.cubic),
-        (856, 480, 1, 1, TexMode::Realtime, false, None)
+        (856, 480, 1, DEFAULT_REPAIR, TexMode::Realtime, false, None)
     );
 }
 
