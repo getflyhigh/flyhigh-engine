@@ -27,6 +27,9 @@ pub const VIDEO_RATE_MATCH_TOLERANCE: f64 = 0.005;
 const WINDOW: usize = 32;
 const TRANSITION_TOLERANCE: f64 = 0.12;
 const TRANSITION_SAMPLES: u32 = 4;
+/// The span of the window a rate change is judged on: a capture's steps on the display's ticks swing a quarter
+/// around the rate, and four to a side by chance looked like a change; over this span they cancel.
+const TRANSITION_SPAN_MS: f64 = 250.0;
 const FAST_SIGNAL_WINDOW: usize = 4;
 
 /// A step between two frames that can be a frame interval: not two frames handed over at once, not below 2 fps.
@@ -84,6 +87,15 @@ pub fn estimate_source_cadence(samples: &[f64], fallback_interval_ms: f64) -> Ca
         && ((raw_hz - previous_nominal) / previous_nominal).abs() <= VIDEO_RATE_HOLD_TOLERANCE;
     let source_hz = if hold { previous_nominal } else { measured_hz };
     CadenceEstimate { interval_ms: 1000.0 / source_hz, source_hz, raw_hz, sample_count: valid.len() }
+}
+
+/// The mean without the extremes: a sixth from each end once there are five or more.
+fn trimmed_mean(values: impl Iterator<Item = f64>) -> f64 {
+    let mut v: Vec<f64> = values.collect();
+    v.sort_by(f64::total_cmp);
+    let trim = if v.len() >= 5 { (v.len() / 6).max(1) } else { 0 };
+    let kept = &v[trim..v.len() - trim];
+    kept.iter().sum::<f64>() / kept.len() as f64
 }
 
 /// A target at or below the decoded rate is a decimation job, not frame generation.
@@ -171,7 +183,6 @@ pub fn update_unique_interval(interval_ms: f64, sample_ms: f64, minimum_ms: f64)
 
 #[derive(Default, Debug, Clone, Copy)]
 struct Transition {
-    interval_ms: f64,
     samples: u32,
     direction: i8,
 }
@@ -190,6 +201,8 @@ pub struct SourceEstimator {
     /// How far the schedule clock moved on the last frame: the interval its in-betweens are spread over.
     sched_step_ms: Option<f64>,
     raw: std::collections::VecDeque<f64>,
+    /// The latest intervals over `TRANSITION_SPAN_MS`.
+    recent: std::collections::VecDeque<f64>,
     /// The last two seconds of (arrival, timestamp step): how fast frames really come against their timestamps.
     steps: std::collections::VecDeque<(f64, f64)>,
     playback_rate: f64,
@@ -215,6 +228,7 @@ impl SourceEstimator {
             sched_t: None,
             sched_step_ms: None,
             raw: std::collections::VecDeque::new(),
+            recent: std::collections::VecDeque::new(),
             steps: std::collections::VecDeque::new(),
             playback_rate: 1.0,
         }
@@ -241,20 +255,33 @@ impl SourceEstimator {
         }
         let mut accepted = sample_ms;
         let mut transitioned = false;
+        self.recent.push_back(sample_ms);
+        let mut span: f64 = self.recent.iter().sum();
+        while self.recent.len() > 1 && span - self.recent[0] >= TRANSITION_SPAN_MS {
+            span -= self.recent.pop_front().expect("more than one interval");
+        }
+        let recent_ms = trimmed_mean(self.recent.iter().copied());
         // outliers stay in the window while undecided: dropping them biases short / long pairs to the long half
         let outside =
-            self.samples.len() >= 8 && ((sample_ms - self.decoded_ms) / self.decoded_ms).abs() > TRANSITION_TOLERANCE;
+            self.samples.len() >= 8 && ((recent_ms - self.decoded_ms) / self.decoded_ms).abs() > TRANSITION_TOLERANCE;
         if outside {
-            let direction = if sample_ms > self.decoded_ms { 1 } else { -1 };
+            let direction = if recent_ms > self.decoded_ms { 1 } else { -1 };
             let t = &mut self.transition;
             if t.samples > 0 && t.direction == direction {
                 t.samples += 1;
-                t.interval_ms += (sample_ms - t.interval_ms) / t.samples as f64;
             } else {
-                *t = Transition { interval_ms: sample_ms, samples: 1, direction };
+                *t = Transition { samples: 1, direction };
             }
             if t.samples >= TRANSITION_SAMPLES {
-                accepted = t.interval_ms;
+                // the newer half of the window: the older one still holds intervals from before the change
+                let mut half = 0.0;
+                let keep = self.recent.iter().rev().take_while(|d| {
+                    half += **d;
+                    half - **d < TRANSITION_SPAN_MS / 2.0
+                });
+                let keep: Vec<f64> = keep.copied().collect();
+                self.recent = keep.iter().rev().copied().collect();
+                accepted = trimmed_mean(keep.into_iter());
                 self.samples.clear();
                 self.decoded_ms = accepted;
                 self.transition = Transition::default();

@@ -970,13 +970,14 @@ fn sources_of(trace: &Trace) -> Vec<u32> {
 
 #[test]
 fn recorded_desktop_capture_shows_every_frame_through_its_rate_changes() {
-    // frames 16 ms apart with two or three 4 ms apart in between: the decoded cadence changes seven times
+    // frames 16 ms apart with two or three 4 ms apart in between: judged on single steps the cadence changed seven
+    // times, on the window's mean it settles once the drag starts
     let trace = recorded("desktop-drag-low-latency");
     let opts = trace.options.clone().expect("the host recorded its options");
     assert!(opts.low_latency && !opts.lookahead);
     let (shown, longest, report) = shown_sources(&trace, &opts);
     let c = &report.counters;
-    assert_eq!(c.rate_transitions, 7, "{c:?}");
+    assert!(c.rate_transitions <= 2, "{c:?}");
     assert_eq!((c.drops, c.stale, c.evicted, c.discarded), (0, 0, 0, 0), "{c:?}");
     let sources = sources_of(&trace);
     let newest = *shown.last().expect("frames were shown");
@@ -984,6 +985,18 @@ fn recorded_desktop_capture_shows_every_frame_through_its_rate_changes() {
     assert_eq!(shown, due, "every frame that arrived is shown, in order");
     assert!(sources.len() - due.len() <= 8, "the tail still waits in the queue: {} of {}", due.len(), sources.len());
     assert!(longest < 21.0, "no frame stays up longer than the source's own 17 ms gaps: {longest}");
+}
+
+#[test]
+fn a_captured_video_keeps_one_source_rate_through_the_display_ticks() {
+    // steps of 4, 8, 12, 17 and 21 ms on the 240 Hz ticks around a 13 ms average: judged on single steps the rate
+    // changed fourteen times in ten seconds, each time moving the output grid and dropping planned in-betweens
+    let trace = recorded("video-capture-60fps-x8-low-latency");
+    let opts = trace.options.clone().expect("the host recorded its options");
+    let (_, _, report) = shown_sources(&trace, &opts);
+    let c = &report.counters;
+    assert!(c.rate_transitions <= 2, "{c:?}");
+    assert_eq!((c.drops, c.stale, c.evicted), (0, 0, 0), "{c:?}");
 }
 
 /// A source at `first_fps` for two seconds, then at `second_fps` for two, on a 240 Hz display.

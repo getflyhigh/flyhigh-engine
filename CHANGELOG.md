@@ -5,6 +5,14 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- The Pacer judges a change of the source rate on the trimmed mean of the last quarter second of frame intervals,
+  not on runs of single intervals. A capture whose frames arrive on a 240 Hz display's ticks, 4 to 21 ms apart around
+  13 ms, read as a rate change every second or so, and every change moved the output grid and dropped the planned
+  in-betweens. A recorded capture of a 60 fps video now changes rate twice in ten seconds instead of fourteen times,
+  a dragged window twice instead of seven times; video sources keep their cadence as before.
+
 ## [0.17.0] - 2026-12-11
 
 ### Added
