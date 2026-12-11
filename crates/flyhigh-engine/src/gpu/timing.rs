@@ -10,6 +10,7 @@ use std::task::{Context, Poll, Waker};
 
 const TIMING_SLOTS: usize = 4;
 const TIMING_BYTES: u64 = 32;
+const MAX_BUDGET_BATCHES: usize = 64;
 
 pub(crate) struct TimingPool {
     queries: Option<wgpu::QuerySet>,
@@ -178,6 +179,88 @@ impl Gpu {
         }
         best
     }
+    /// The GPU time of `plan` for a test against `budget_ms`: batches of `batch` runs submitted back to back until the
+    /// best run fits the budget or, after `ramp_ms` of GPU time, a batch improves it by less than 2 %; the best run,
+    /// NaN when the device cannot time. A GPU that idled runs at lower clocks for a few hundred milliseconds of load,
+    /// several times slower, and a time within the budget there only shrinks once they are up.
+    pub async fn gpu_time_for_budget_ms_async(&self, plan: &[Step], batch: usize, budget_ms: f64, ramp_ms: f64) -> f64 {
+        let (mut best, mut spent) = (f64::INFINITY, 0.0);
+        for _ in 0..MAX_BUDGET_BATCHES {
+            let Some(runs) = self.time_batch(plan, batch.max(1)).await else { return f64::NAN };
+            spent += runs.iter().sum::<f64>();
+            let b = runs.iter().copied().fold(f64::INFINITY, f64::min);
+            let improved = b < best * 0.98;
+            best = best.min(b);
+            if best <= budget_ms || (spent >= ramp_ms && !improved) {
+                break;
+            }
+        }
+        best
+    }
+
+    /// The GPU times of `n` runs of `plan` in one submit, the runs without a time left out; None when the device
+    /// cannot time or no run has a time.
+    async fn time_batch(&self, plan: &[Step], n: usize) -> Option<Vec<f64>> {
+        if !self.timestamps {
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        if self.defer_timing_resolve() {
+            let runs: Vec<f64> = (0..n)
+                .filter_map(|_| self.begin_timed(plan).and_then(|r| r.block_parts(self)).map(|p| p.total_ms))
+                .collect();
+            return (!runs.is_empty()).then_some(runs);
+        }
+        let bytes = 16 * n as u64;
+        let qs = self.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None,
+            ty: wgpu::QueryType::Timestamp,
+            count: 2 * n as u32,
+        });
+        let resolve = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: bytes,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let stage = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        for i in 0..n as u32 {
+            if self.ts_inside {
+                enc.write_timestamp(&qs, 2 * i);
+                self.encode_plan(&mut enc, plan);
+                enc.write_timestamp(&qs, 2 * i + 1);
+            } else {
+                self.encode_plan_query_range(&mut enc, plan, Some((&qs, 2 * i)));
+            }
+        }
+        enc.resolve_query_set(&qs, 0..2 * n as u32, &resolve, 0);
+        enc.copy_buffer_to_buffer(&resolve, 0, &stage, 0, bytes);
+        self.queue.submit(Some(enc.finish()));
+        let fut = map_read(&stage);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok();
+        fut.await.ok()?;
+        let period = self.queue.get_timestamp_period() as f64;
+        let runs: Vec<f64> = {
+            let data = stage.slice(..).get_mapped_range().unwrap();
+            let ts: &[u64] = bytemuck::cast_slice(&data);
+            ts.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|t| t[1].wrapping_sub(t[0]) as f64 * period / 1e6)
+                .filter(|&ms| ms > 0.0)
+                .collect()
+        };
+        stage.unmap();
+        (!runs.is_empty()).then_some(runs)
+    }
+
     // submits now: an async export would submit in a microtask, after the host's next submit
     pub fn begin_timed(&self, plan: &[Step]) -> Option<TimedRun> {
         self.begin_timed_parts(&[], plan)

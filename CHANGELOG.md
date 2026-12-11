@@ -5,7 +5,18 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Added
+
+- `Gpu::gpu_time_for_budget_ms_async`, `Stream::probe_budget_ms` and `PRECISE_PROBE_RAMP_MS`: the timing the auto
+  settings use, for a host that drives `precise_probe` and `precise_settle` itself.
+
 ### Fixed
+
+- `k` auto and `precise_motion` auto timed the pair stage with five single runs, a readback between each. A GPU that
+  had idled ran them at its lower clocks, several times slower, so a stream opened after a pause (a game starting, a
+  setting changed) often kept one pass, or gave precise motion up, on a GPU with room for them. The warm-up now
+  submits runs back to back until one fits the budget or, for the first stage, until about 400 ms of GPU time has
+  raised the clocks; a first stage over the budget adds up to that much to the warm-up.
 
 - The browser module's `autotune` passed `k` as given, so with `k` auto, the default since 0.18.0, it tuned a network
   without refinement passes. It tunes the passes the session runs.

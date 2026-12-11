@@ -191,7 +191,8 @@ pub struct StreamReport {
     /// Precise motion in effect: on, or auto that kept it.
     #[serde(default)]
     pub precise_motion: bool,
-    /// The precise pair's GPU time last measured at the warm-up under `precise_motion` auto; NaN without timestamps.
+    /// The pair stage's GPU time the auto settings decided on at the warm-up: its best run, taken as soon as one fit
+    /// the budget (on clocks that may still have been coming up) or after the load raised them; NaN without timestamps.
     #[serde(default)]
     pub precise_pair_ms: Option<f64>,
     /// Fine iterations on the lifted level while precise motion is in effect, else 0.
@@ -229,8 +230,11 @@ pub struct Stream {
     _release: Release,
 }
 
-/// Runs of the precise pair `precise_probe` asks for: the best of them is its time.
+/// Runs of the pair `precise_probe` asks for in one batch of `Gpu::gpu_time_for_budget_ms_async`.
 pub const PRECISE_PROBE_RUNS: usize = 5;
+/// GPU time of load before the first stage over the budget is given up: a desktop GPU that idled 2 s reaches its
+/// clocks after about 300 ms of it. The stages after it find them up.
+pub const PRECISE_PROBE_RAMP_MS: f64 = 400.0;
 
 /// `tex` with the stream's mode fields.
 fn stream_tex(tex: TexOptions, opts: &StreamOptions) -> TexOptions {
@@ -646,16 +650,19 @@ impl Stream {
     /// warms that up. Ends with `reset`. Nothing to do for the other settings or once settled. `precise_probe` and
     /// `precise_settle` are its two halves, for a host that must not hold the stream while the GPU time comes back.
     pub async fn settle_precise(&mut self, gpu: &Gpu) -> Result<()> {
+        let mut ramp = PRECISE_PROBE_RAMP_MS;
         while let Some(steps) = self.precise_probe(gpu)? {
-            let ms = gpu.gpu_time_ms_async(&steps, PRECISE_PROBE_RUNS).await;
+            let budget = self.probe_budget_ms();
+            let ms = gpu.gpu_time_for_budget_ms_async(&steps, PRECISE_PROBE_RUNS, budget, ramp).await;
+            ramp = 0.0;
             self.precise_settle(gpu, ms)?;
         }
         Ok(())
     }
 
-    /// The precise pair stage to time for `precise_settle` (the best of `PRECISE_PROBE_RUNS` runs, as
-    /// `Gpu::gpu_time_ms_async` gives it), after warm-up pushes when the stream holds none; None when there is nothing
-    /// to settle.
+    /// The pair stage to time for `precise_settle` (as `Gpu::gpu_time_for_budget_ms_async` times it against
+    /// `probe_budget_ms`, with `PRECISE_PROBE_RAMP_MS` for the first stage), after warm-up pushes when the stream holds
+    /// none; None when there is nothing to settle.
     pub fn precise_probe(&mut self, gpu: &Gpu) -> Result<Option<Vec<Step>>> {
         if self.auto_tiers.is_none() {
             return Ok(None);
@@ -664,6 +671,11 @@ impl Stream {
             self.warm_up_runs(gpu)?;
         }
         Ok(self.gen.last_pair_steps(gpu))
+    }
+
+    /// The budget `precise_settle` holds the time of `precise_probe`'s pair to, 0 when nothing is left to settle.
+    pub fn probe_budget_ms(&self) -> f64 {
+        self.auto_tiers.as_ref().map_or(0.0, |a| a.budget_ms)
     }
 
     /// Settles the auto settings with the GPU time of the pair, `ms` (NaN when the device cannot measure). Within the

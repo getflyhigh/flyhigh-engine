@@ -4,7 +4,9 @@
 //! rejected. Each `FhEngine.create` makes a device.
 use crate::pacer::{from_js, from_js_snake, to_js};
 use flyhigh_engine::gpu::readback::Readback;
-use flyhigh_engine::stream::{Classification, Generated, Push, Shown, Stream, StreamOptions, PRECISE_PROBE_RUNS};
+use flyhigh_engine::stream::{
+    Classification, Generated, Push, Shown, Stream, StreamOptions, PRECISE_PROBE_RAMP_MS, PRECISE_PROBE_RUNS,
+};
 use flyhigh_engine::warp::WarpOptions;
 use flyhigh_engine::{autotune, format_tune, TimedRun, TuneRequest};
 use flyhigh_engine::{
@@ -734,10 +736,13 @@ impl FhStream {
     pub fn settle_precise(&self) -> js_sys::Promise {
         let (gpu, inner) = (self.gpu.clone(), self.inner.clone());
         future_to_promise(async move {
+            let mut ramp = PRECISE_PROBE_RAMP_MS;
             loop {
                 let steps = inner.borrow_mut().precise_probe(&gpu).map_err(err)?;
                 let Some(steps) = steps else { return Ok(JsValue::UNDEFINED) };
-                let ms = gpu.gpu_time_ms_async(&steps, PRECISE_PROBE_RUNS).await;
+                let budget = inner.borrow().probe_budget_ms();
+                let ms = gpu.gpu_time_for_budget_ms_async(&steps, PRECISE_PROBE_RUNS, budget, ramp).await;
+                ramp = 0.0;
                 inner.borrow_mut().precise_settle(&gpu, ms).map_err(err)?;
             }
         })

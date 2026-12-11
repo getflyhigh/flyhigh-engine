@@ -101,7 +101,10 @@ Precise motion by budget (ABI 1.6): `precise_motion = 2` in `FhSessionOptions` w
 refined twice instead of three times and timed again, and past that the stream is rebuilt with the plain pair stage;
 slots, imported textures and the mask stay. `k = 0` (auto, the default from ABI 1.7) does the same for the plain stage:
 two passes when they fit the budget, else one. The report's `precise_motion`, `precise_iterations`, `k` and
-`precise_pair_ms` say what it chose and why. A device without GPU timestamps runs the plain pair stage.
+`precise_pair_ms` say what it chose and why. The timing submits runs of the pair back to back until one fits the budget
+or, for the first stage, for about 400 ms of GPU time: a GPU that idled before the stream opened runs several times
+slower at its lower clocks until the load raises them. `precise_pair_ms` is the time the choice was made on, at most
+the pair's time on raised clocks when it fits. A device without GPU timestamps runs the plain pair stage.
 
 Camera warp (games): `fh_stream_mouse(st, engine, t_ms, dx, dy)` per mouse event, on the clock of `pts` (arrival
 times in host ms), `fh_stream_set_mouse_captured(st, 0 / 1)`, and at present time
