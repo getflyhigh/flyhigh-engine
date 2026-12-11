@@ -5,6 +5,17 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Added
+
+- `precise_iterations` (C `FhSessionOptions.precise_iterations`, ABI 1.8; browser `preciseIterations`): the
+  refinements of precise motion, 1 to 3, 0 = three. Under `precise_motion` auto a stream starts there and steps down,
+  so a host that remembers the stage a device kept last time skips timing the stages above it. A GPU without room for
+  three refinements no longer spends the first stage's load on every warm-up (about 0.4 s in a browser).
+
+### Fixed
+
+- The browser docs named `k` 1 and `repair` 1 as the session defaults; they are 0 (auto) and 0 since 0.18.0.
+
 ## [0.18.1] - 2026-12-11
 
 ### Added

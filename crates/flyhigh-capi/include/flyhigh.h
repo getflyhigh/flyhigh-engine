@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define FH_ABI_MAJOR 1
-#define FH_ABI_MINOR 7
+#define FH_ABI_MINOR 8
 void         fh_abi_version(uint32_t* major, uint32_t* minor);
 /* ABI 1.4: the GPU scheduling priority of the whole process, 0 normal, 1 realtime (ahead of a game's frames). 1 set,
  * 0 where the platform has no such control (only Windows has), -1 error */
@@ -94,6 +94,9 @@ typedef struct FhSessionOptions {
                                    (ABI 1.6): a stream keeps it when its pair fits precise_budget_ms, measured at fh_stream_warm_up (refined twice
                                    instead of three times when only that fits) */
     double   precise_budget_ms; /* precise_motion 2 or k 0: the most GPU ms a pair may take (0 = the default, 4; ABI 1.6) */
+    uint32_t precise_iterations; /* refinements of precise motion 1..3, 0 = three; precise_motion 2 starts there and steps
+                                    down (ABI 1.8): a host that remembers the stage a device kept skips timing the ones above */
+    uint32_t reserved;          /* 0 */
 } FhSessionOptions;
 
 int          fh_session_options_init(FhSessionOptions* out, size_t size, uint32_t width, uint32_t height);

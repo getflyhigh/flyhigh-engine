@@ -47,6 +47,7 @@ fn session_options_round_trip_through_the_c_struct() {
         SessionOptions {
             precise_motion: PreciseMotion::Auto,
             precise_budget_ms: 2.5,
+            precise_iterations: 2,
             ..SessionOptions::new(1920, 1080)
         },
     ] {

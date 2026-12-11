@@ -144,6 +144,11 @@ pub struct SessionOptions {
     /// the more precise stage. Measured with GPU timestamps; a device without them runs the cheapest one.
     #[option(default = "4", values = "> 0")]
     pub precise_budget_ms: f64,
+    /// Refinements of precise motion on the 800-line picture, 1 to 3; 0 = three. Under `precise_motion` auto a Stream
+    /// starts there and steps down: a host that remembers the stage a device kept last time starts it there and skips
+    /// timing the stages above, which a GPU without room for them pays for at every warm-up.
+    #[option(default = "0 (three)", values = "0..3", c = "precise_iterations")]
+    pub precise_iterations: u32,
     /// Kernel choices from an earlier autotune on this device at this size (the text of a `TuneTable`); without one
     /// the engine tunes at the first build, or uses the fixed routing when the autotune is off.
     #[option(default = "none", values = "an autotune table", c = "tune (text, NULL = none)")]
@@ -167,6 +172,7 @@ impl SessionOptions {
             nearest_source: crate::options::near_default(),
             precise_motion: crate::options::precise_default(),
             precise_budget_ms: crate::DEFAULT_PRECISE_BUDGET_MS,
+            precise_iterations: 0,
             tune: None,
         }
     }
@@ -180,8 +186,17 @@ impl SessionOptions {
         }
     }
 
-    /// The pair stages a Stream may run, the most precise first: precise motion with three and with two refinements
-    /// under `precise_motion` auto, then the plain stage with two passes and one under `k` auto.
+    /// The refinements `precise_iterations` stands for.
+    pub fn resolved_precise_iterations(&self) -> u32 {
+        match self.precise_iterations {
+            0 => crate::options::PRECISE_ITERATIONS,
+            n => n,
+        }
+    }
+
+    /// The pair stages a Stream may run, the most precise first: under `precise_motion` auto precise motion with
+    /// `precise_iterations` refinements and fewer down to two, then the plain stage with two passes and one under `k`
+    /// auto.
     pub(crate) fn tiers(&self) -> Vec<TexOptions> {
         let mut tiers = Vec::new();
         if self.precise() {
@@ -189,8 +204,10 @@ impl SessionOptions {
             if self.precise_motion != PreciseMotion::Auto {
                 return vec![t];
             }
-            tiers.push(TexOptions { precise_iterations: 3, ..t.clone() });
-            tiers.push(TexOptions { precise_iterations: 2, ..t });
+            let n = self.resolved_precise_iterations();
+            for iterations in (n.min(2)..=n).rev() {
+                tiers.push(TexOptions { precise_iterations: iterations, ..t.clone() });
+            }
         }
         let plain = SessionOptions { precise_motion: PreciseMotion::Off, ..self.clone() }.tex_options();
         if self.k == 0 {
@@ -245,6 +262,9 @@ impl SessionOptions {
         if !(self.precise_budget_ms > 0.0 && self.precise_budget_ms.is_finite()) {
             return err("precise_budget_ms", format!("{} is not a positive number", self.precise_budget_ms));
         }
+        if self.precise_iterations > 3 {
+            return err("precise_iterations", format!("{} is not 0 (three) or 1..=3", self.precise_iterations));
+        }
         Ok(())
     }
 
@@ -266,8 +286,8 @@ impl SessionOptions {
             decisive: crate::options::decisive_default(),
             still: crate::options::still_default() && !self.fast_render,
             near: self.nearest_source,
-            cascade: crate::options::cascade_for(self.precise(), crate::options::PRECISE_ITERATIONS).0,
-            cascade_iters: crate::options::cascade_for(self.precise(), crate::options::PRECISE_ITERATIONS).1,
+            cascade: crate::options::cascade_for(self.precise(), self.resolved_precise_iterations()).0,
+            cascade_iters: crate::options::cascade_for(self.precise(), self.resolved_precise_iterations()).1,
         }
     }
 
@@ -297,7 +317,7 @@ impl SessionOptions {
             protection_mask: self.protection_mask,
             near: self.nearest_source,
             precise: self.precise(),
-            precise_iterations: crate::options::PRECISE_ITERATIONS,
+            precise_iterations: self.resolved_precise_iterations(),
         }
     }
 }

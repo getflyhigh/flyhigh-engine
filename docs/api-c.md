@@ -104,7 +104,9 @@ two passes when they fit the budget, else one. The report's `precise_motion`, `p
 `precise_pair_ms` say what it chose and why. The timing submits runs of the pair back to back until one fits the budget
 or, for the first stage, for about 400 ms of GPU time: a GPU that idled before the stream opened runs several times
 slower at its lower clocks until the load raises them. `precise_pair_ms` is the time the choice was made on, at most
-the pair's time on raised clocks when it fits. A device without GPU timestamps runs the plain pair stage.
+the pair's time on raised clocks when it fits. `precise_iterations` (ABI 1.8; 0 = three) sets where precise motion
+starts: a host that stores the report's `precise_iterations` per device and passes it back skips timing the stages a
+GPU had no room for. A device without GPU timestamps runs the plain pair stage.
 
 Camera warp (games): `fh_stream_mouse(st, engine, t_ms, dx, dy)` per mouse event, on the clock of `pts` (arrival
 times in host ms), `fh_stream_set_mouse_captured(st, 0 / 1)`, and at present time

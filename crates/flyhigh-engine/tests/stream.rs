@@ -198,6 +198,23 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
     s.precise_settle(&e.gpu, f64::NAN).unwrap();
     assert_eq!(stage(&s), (false, 0, 1), "nothing measured: the cheapest stage at once");
 
+    // a host that remembers two refinements starts there
+    let session = SessionOptions {
+        internal: Internal::Size(704, 160),
+        fast_render: true,
+        linear_t: true,
+        precise_motion: PreciseMotion::Auto,
+        precise_iterations: 2,
+        ..SessionOptions::new(w, h)
+    };
+    let mut s =
+        Stream::open(&core, &model, &session, &StreamOptions { inputs: 0, outputs: 0, ..Default::default() }).unwrap();
+    assert_eq!(stage(&s), (true, 2, 1), "two refinements first");
+    assert!(s.precise_probe(&e.gpu).unwrap().is_some());
+    s.precise_settle(&e.gpu, 9.0).unwrap();
+    assert_eq!(stage(&s), (false, 0, 2), "over the budget: the plain stage");
+    assert!(SessionOptions { precise_iterations: 4, ..session }.validate().is_err(), "at most three");
+
     // k auto alone, on a frame precise motion does not apply to
     let plain = |k| {
         let session = SessionOptions { k, fast_render: true, linear_t: true, ..SessionOptions::new(W, H) };

@@ -183,6 +183,8 @@ struct SessionOptionsJs {
     #[serde(default)]
     precise_budget_ms: Option<f64>,
     #[serde(default)]
+    precise_iterations: Option<u32>,
+    #[serde(default)]
     tune: Option<String>,
 }
 
@@ -243,6 +245,9 @@ impl SessionOptionsJs {
         };
         if let Some(b) = self.precise_budget_ms {
             o.precise_budget_ms = b;
+        }
+        if let Some(n) = self.precise_iterations {
+            o.precise_iterations = n;
         }
         o.tune = self.tune.as_deref().filter(|t| !t.is_empty()).and_then(flyhigh_engine::tune_table_from);
         o.validate().map_err(err)?;

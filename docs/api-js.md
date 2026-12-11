@@ -47,8 +47,9 @@ for the engine's lifetime.
 
 Session options: `{ width, height, internal: 'auto' | 'frame' | [w, h], k, repair, render: 'model' | 'bilinear' |
 'bicubic', staticProtection: false | true | { frames, tolerance }, fastRender, linearT, keepMaps, protectionMask,
-nearestSource, preciseMotion, tune }`. Only `width` and `height` are required; the defaults are those of [options.md](options.md) (`internal` auto =
-the 480-line rung above 960 px, `k` 1, `repair` 1).
+nearestSource, preciseMotion, preciseBudgetMs, preciseIterations, tune }`. Only `width` and `height` are required; the
+defaults are those of [options.md](options.md) (`internal` auto = the 480-line rung above 960 px, `k` 0 = auto, `repair`
+0).
 
 ## `FhSession`: two frames in, one frame out
 
@@ -75,7 +76,8 @@ a host feeds the Pacer's `costSample`, and the way to measure the engine in a pa
 const stream = engine.stream(model, { width, height, fastRender: true, linearT: true },
                              { mode: 'realtime', inputs: 12, outputs: 8 });
 stream.warmUp(); await device.queue.onSubmittedWorkDone();
-// with preciseMotion: 'auto' or k: 0 (the default), and preciseBudgetMs: the most precise stage whose pair fits
+// with preciseMotion: 'auto' or k: 0 (the default), and preciseBudgetMs: the most precise stage whose pair fits;
+// preciseIterations: the refinements to start from, e.g. those report().precise_iterations gave on this GPU last time
 await stream.settlePrecise(); await device.queue.onSubmittedWorkDone();
 // per video frame (requestVideoFrameCallback):
 const slot = stream.nextInput(slotsStillShown);                     // the ring slot to write into

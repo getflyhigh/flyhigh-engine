@@ -78,8 +78,9 @@ mids, and classifications. Details:
 [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 `SessionOptions { precise_motion: PreciseMotion::Auto, k: 0, precise_budget_ms, .. }` (`k` 0, auto, is the default):
-`stream.warm_up(gpu)` times the pair and steps down until it fits the budget: precise motion with three refinements,
-then two, then the plain stage with two passes, then one (slots, imported textures and the mask stay);
+`stream.warm_up(gpu)` times the pair and steps down until it fits the budget: precise motion with three refinements
+(or `precise_iterations`), then two, then the plain stage with two passes, then one (slots, imported textures and the
+mask stay);
 `report().precise_motion`, `precise_iterations`, `k` and `precise_pair_ms` say which and why. The timing
 submits runs back to back until one fits the budget or, for the first stage, for `PRECISE_PROBE_RAMP_MS` of GPU time,
 so a GPU that idled is not judged by its lower clocks. In a browser, where the GPU time comes back asynchronously,
