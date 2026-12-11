@@ -44,6 +44,50 @@ pub struct PoolParams {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+pub struct FineAParams {
+    pub h: u32,
+    pub w: u32,
+    pub ia0: u32,
+    pub ib0: u32,
+    pub fa0: u32,
+    pub fb0: u32,
+    pub fs: f32,
+    pub isa: f32,
+    pub isb: f32,
+    pub ls: f32,
+    pub _b: u32,
+    pub _c: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct FineBParams {
+    pub h: u32,
+    pub w: u32,
+    pub cf: u32,
+    pub ctot: u32,
+    pub cinp: u32,
+    pub fa0: u32,
+    pub fb0: u32,
+    pub f0a: u32,
+    pub f0b: u32,
+    pub fl0: u32,
+    pub nfl: u32,
+    pub h0: u32,
+    pub nh: u32,
+    pub radius: u32,
+    pub span: u32,
+    pub _a: u32,
+    pub fs: f32,
+    pub isa: f32,
+    pub isb: f32,
+    pub fls: f32,
+    pub hs: f32,
+    pub _b: f32,
+    pub _c: f32,
+    pub _d: f32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 pub struct WarpParams {
     pub c: u32,
     pub h: u32,

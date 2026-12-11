@@ -588,3 +588,41 @@ fn video_counts_static_ages_like_realtime() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a GPU"]
+fn the_fused_fine_input_gives_the_frames_of_the_steps_it_replaces() {
+    let e = engine();
+    let gpu = &e.gpu;
+    // precise motion (the shifted input of the direct convolution) and the plain pair stage
+    for (w, h, precise) in [(1408u32, 320u32, true), (1408, 320, false), (W, H, false)] {
+        let build = |fuse: bool| {
+            crate::net::fuse::OFF.with(|off| off.set(!fuse));
+            let mut o = TexOptions::new(w, h);
+            o.fast_render = true;
+            o.linear_t = true;
+            o.precise = precise;
+            if precise {
+                (o.iw, o.ih) = (704, 160);
+            }
+            let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+            for _ in 0..3 {
+                g.add_input(gpu);
+            }
+            g.add_output(gpu);
+            g
+        };
+        let (mut fused, mut steps) = (build(true), build(false));
+        crate::net::fuse::OFF.with(|off| off.set(false));
+        let fine = |g: &GenTex| {
+            g.sess[0]
+                .plan_pair
+                .iter()
+                .filter(|s| matches!(s, Step::Compute { pipe, .. } if pipe.starts_with("fine_")))
+                .count()
+        };
+        assert!(fine(&fused) > 0 && fine(&steps) == 0, "{w}x{h}: the fusion applies, and is off when asked");
+        let (_, a, b) = worst_agreement(gpu, &mut fused, &mut steps, w, h);
+        assert!(a == b, "{w}x{h} precise {precise}: the fused input changes the frames");
+    }
+}

@@ -123,6 +123,9 @@ impl SessionExt {
             net,
             resources,
         );
+        if crate::net::fuse::enabled(gpu) {
+            crate::net::fuse::fine_input(gpu, &mut plan_pair, &plan_mid, resources.carry.as_mut().map(|c| &mut c.skip));
+        }
         if std::env::var_os("FH_NO_POOL").is_none() {
             let skip = resources.carry.as_ref().map(|c| &c.skip[..]);
             crate::gpu::pool::compact(gpu, &mut plan_pair, &mut plan_mid, skip);

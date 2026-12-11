@@ -18,6 +18,10 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
 
+- The input of the fine motion block is built by two kernels instead of eight or nine: the warps of both frames'
+  features and images, their luma, the SAD volume, the concatenation and, before a direct convolution, its shifted
+  copies. The frames are the same bit for bit. A pair with precise motion costs 3 to 6 % less, a plain pair about 2 %,
+  and the intermediate tensors are gone. `FH_NO_FUSE=1` keeps the separate steps.
 - `SessionOptions::precise_motion` is a `PreciseMotion` (`Off`, `On`, `Auto`) instead of a `bool`; the environment
   variable `FH_PRECISE` also takes `auto`.
 
