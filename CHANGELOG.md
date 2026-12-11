@@ -5,6 +5,28 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Added
+
+- `SessionOptions::refine` (C `FhSessionOptions.skip_refine` in place of `reserved`, ABI 1.9; browser `refine`, Python
+  `refine`): the residual head of the t-dependent network, on by default. Off is cheaper on slow GPUs and a little
+  softer on drawn content.
+- `flyhigh-dev texbench --auto` (the stage a Stream's warm-up keeps, `--budget`) and `--no-refine`; texbench also
+  reports the t-dependent network a pair runs once with `linear_t` and what a source frame costs at x2.
+- `FH_WIDTHS=1 flyhigh-dev microbench`: one 3x3 convolution per width and size, on the best kernel.
+
+### Changed
+
+- The auto settings time what a source frame costs at x2 (the pair stage, the t-dependent network and one frame), not
+  the pair stage alone, so a stage that fits the budget fits the GPU. `precise_budget_ms` has that meaning and
+  defaults to 6 ms (it was 4 ms for the pair stage alone). Under `k` auto a Stream steps on below one pass: one pass
+  without the residual head, then, with `internal` auto, networks on 352 and on 264 lines of a 1080p frame, for GPUs
+  that cannot afford the 480-line rung. A game host that shares the GPU sets a lower budget.
+- The fast render's bicubic sampling takes 9 bilinear samples per source instead of 16 texels: the same Keys cubic,
+  with the sampler's interpolation weights (8 fractional bits on NVIDIA), so frames are not bit-identical to 0.19.
+  Faster where texture units limit the render.
+- The fast render reads its quarter-cell maps interleaved per cell (`pack_maps`, once per t-dependent network): three
+  vector loads per corner instead of ten channel loads. Frames unchanged.
+
 ## [0.19.0] - 2026-12-11
 
 ### Added

@@ -217,7 +217,7 @@ impl SessionExt {
         let (samp, fsx, fsy) = self.fast.as_ref().expect("session built without fast_render");
         let mut c = self.fast_steps.borrow_mut();
         let step = c.entry((a.0, b.0, out.0)).or_insert_with(|| {
-            let (ftq, vtq, rt) = (&self.env["fast:ftq"], &self.env["fast:vtq"], &self.env["fast:rt"]);
+            let (ftq, vtq, maps) = (&self.env["fast:ftq"], &self.env["fast:vtq"], &self.env["fast:maps"]);
             let age = self.env.get("fast:age");
             let p = RenderTexParams {
                 w: self.w,
@@ -255,9 +255,7 @@ impl SessionExt {
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(samp) },
-                    wgpu::BindGroupEntry { binding: 3, resource: ftq.buf.binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: vtq.buf.binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: rt.buf.binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: maps.buf.binding() },
                     wgpu::BindGroupEntry { binding: 6, resource: age_buf.binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(out.1) },
                     wgpu::BindGroupEntry { binding: 8, resource: pb.binding() },
@@ -269,16 +267,14 @@ impl SessionExt {
                     Binding::Texture(self.w, self.h),
                     Binding::Texture(self.w, self.h),
                     Binding::Sampler,
-                    Binding::Buffer(ftq.buf.size()),
-                    Binding::Buffer(vtq.buf.size()),
-                    Binding::Buffer(rt.buf.size()),
+                    Binding::Buffer(maps.buf.size()),
                     Binding::Buffer(age_buf.size()),
                     Binding::Texture(self.w, self.h),
                     Binding::Params,
                     Binding::Buffer(tiles.size()),
                 ],
                 bytemuck::bytes_of(&p),
-                [&*ftq.buf, &*vtq.buf, &*rt.buf, &**age_buf, &**tiles, &pb],
+                [&*maps.buf, &**age_buf, &**tiles, &pb],
                 None,
             );
             (Step::Compute { pipe: "render_tex", bg, groups: workgroups_2d(self.w, self.h, 1), meta: m }, pb, p)

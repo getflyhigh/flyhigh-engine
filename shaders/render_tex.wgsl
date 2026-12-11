@@ -5,9 +5,8 @@ struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u3
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
-@group(0) @binding(3) var<storage, read> flow_tq: array<f16>;
-@group(0) @binding(4) var<storage, read> vis_tq: array<f16>;
-@group(0) @binding(5) var<storage, read> R_t: array<f16>;
+// pack_maps.wgsl: per quarter cell flow (4), visibility (3, 0), residual (3, 0, BGR)
+@group(0) @binding(3) var<storage, read> maps: array<vec4<f16>>;
 @group(0) @binding(6) var<storage, read> age: array<f16>;
 @group(0) @binding(7) var dst: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(8) var<uniform> pp: Par;
@@ -19,36 +18,34 @@ fn bil4(v00: f32, v01: f32, v10: f32, v11: f32, fx: f32, fy: f32) -> f32 {
     return (v00 * (1.0 - fx) + v01 * fx) * (1.0 - fy) + (v10 * (1.0 - fx) + v11 * fx) * fy;
 }
 fn q(buf_sel: u32, ch: u32, y0: u32, y1: u32, x0: u32, x1: u32, fx: f32, fy: f32) -> f32 {
-    let w = pp.wq; let plane = pp.hq * pp.wq;
-    if (buf_sel == 0u) {
-        let b = (ch + pp.f0) * plane;
-        return bil4(f32(flow_tq[b + y0 * w + x0]), f32(flow_tq[b + y0 * w + x1]), f32(flow_tq[b + y1 * w + x0]), f32(flow_tq[b + y1 * w + x1]), fx, fy);
-    } else if (buf_sel == 1u) {
-        let b = (ch + pp.v0) * plane;
-        return bil4(f32(vis_tq[b + y0 * w + x0]), f32(vis_tq[b + y0 * w + x1]), f32(vis_tq[b + y1 * w + x0]), f32(vis_tq[b + y1 * w + x1]), fx, fy);
-    }
-    let b = ch * plane;
-    return bil4(f32(R_t[b + y0 * w + x0]), f32(R_t[b + y0 * w + x1]), f32(R_t[b + y1 * w + x0]), f32(R_t[b + y1 * w + x1]), fx, fy);
+    let w = pp.wq;
+    return bil4(f32(maps[(y0 * w + x0) * 3u + buf_sel][ch]), f32(maps[(y0 * w + x1) * 3u + buf_sel][ch]),
+                f32(maps[(y1 * w + x0) * 3u + buf_sel][ch]), f32(maps[(y1 * w + x1) * 3u + buf_sel][ch]), fx, fy);
 }
 // = grid_sample bilinear, align_corners=True, border padding, at pixel indices (x, y)
 fn sample(t: texture_2d<f32>, gx: f32, gy: f32) -> vec3<f32> {
     if (pp.cubic != 0u) { return sample_cubic(t, gx, gy); }
     return textureSampleLevel(t, samp, vec2<f32>((gx + 0.5) / f32(pp.w), (gy + 0.5) / f32(pp.h)), 0.0).rgb;
 }
-// Keys cubic convolution, a = -0.75, per-tap border clamp (= grid_sample bicubic, align_corners=True, border padding)
+// Keys cubic convolution, a = -0.75, border clamp (= grid_sample bicubic, align_corners=True, border padding), from 9
+// bilinear samples instead of 16 texels: the two inner taps of each axis carry positive weights, so one bilinear
+// sample between them gives both. Texture units, not arithmetic, limit the render on GPUs with few of them; the
+// sampler's interpolation weights are coarser than f32 (8 fractional bits on NVIDIA).
 fn cub1(x: f32) -> f32 { let a = -0.75; return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0; }
 fn cub2(x: f32) -> f32 { let a = -0.75; return ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a; }
 fn cubw(t: f32) -> vec4<f32> { return vec4<f32>(cub2(t + 1.0), cub1(t), cub1(1.0 - t), cub2(2.0 - t)); }
-fn tap(t: texture_2d<f32>, x: i32, y: i32) -> vec3<f32> {
-    return textureLoad(t, vec2<i32>(clamp(x, 0, i32(pp.w) - 1), clamp(y, 0, i32(pp.h) - 1)), 0).rgb;
-}
-fn row(t: texture_2d<f32>, px: i32, y: i32, cx: vec4<f32>) -> vec3<f32> {
-    return tap(t, px - 1, y) * cx.x + tap(t, px, y) * cx.y + tap(t, px + 1, y) * cx.z + tap(t, px + 2, y) * cx.w;
+fn bi(t: texture_2d<f32>, x: f32, y: f32) -> vec3<f32> {
+    return textureSampleLevel(t, samp, vec2<f32>((x + 0.5) / f32(pp.w), (y + 0.5) / f32(pp.h)), 0.0).rgb;
 }
 fn sample_cubic(t: texture_2d<f32>, gx: f32, gy: f32) -> vec3<f32> {
-    let px = i32(floor(gx)); let py = i32(floor(gy));
-    let cx = cubw(gx - f32(px)); let cy = cubw(gy - f32(py));   // unrolled rows: no dynamic vector index
-    return row(t, px, py - 1, cx) * cy.x + row(t, px, py, cx) * cy.y + row(t, px, py + 1, cx) * cy.z + row(t, px, py + 2, cx) * cy.w;
+    let px = floor(gx); let py = floor(gy);
+    let cx = cubw(gx - px); let cy = cubw(gy - py);
+    let x = vec3<f32>(px - 1.0, px + cx.z / (cx.y + cx.z), px + 2.0); let wx = vec3<f32>(cx.x, cx.y + cx.z, cx.w);
+    let y = vec3<f32>(py - 1.0, py + cy.z / (cy.y + cy.z), py + 2.0); let wy = vec3<f32>(cy.x, cy.y + cy.z, cy.w);
+    let r0 = bi(t, x.x, y.x) * wx.x + bi(t, x.y, y.x) * wx.y + bi(t, x.z, y.x) * wx.z;
+    let r1 = bi(t, x.x, y.y) * wx.x + bi(t, x.y, y.y) * wx.y + bi(t, x.z, y.y) * wx.z;
+    let r2 = bi(t, x.x, y.z) * wx.x + bi(t, x.y, y.z) * wx.y + bi(t, x.z, y.z) * wx.z;
+    return r0 * wy.x + r1 * wy.y + r2 * wy.z;
 }
 // 1 on the frame (pixel centres 0 .. w - 1), down to 0 a pixel beyond it, where a sample repeats the edge
 fn inside(gx: f32, gy: f32) -> f32 {

@@ -76,7 +76,7 @@ a host feeds the Pacer's `costSample`, and the way to measure the engine in a pa
 const stream = engine.stream(model, { width, height, fastRender: true, linearT: true },
                              { mode: 'realtime', inputs: 12, outputs: 8 });
 stream.warmUp(); await device.queue.onSubmittedWorkDone();
-// with preciseMotion: 'auto' or k: 0 (the default), and preciseBudgetMs: the most precise stage whose pair fits;
+// with preciseMotion: 'auto' or k: 0 (the default), and preciseBudgetMs: the most precise stage a source frame at x2 fits;
 // preciseIterations: the refinements to start from, e.g. those report().precise_iterations gave on this GPU last time
 await stream.settlePrecise(); await device.queue.onSubmittedWorkDone();
 // per video frame (requestVideoFrameCallback):

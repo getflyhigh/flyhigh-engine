@@ -19,6 +19,9 @@ pub struct Args {
     /// with --fast: the t-dependent network once per pair
     #[arg(long)]
     pub linear: bool,
+    /// leave the residual head of the t-dependent network out (`refine` off)
+    #[arg(long)]
+    pub no_refine: bool,
     /// precise motion (the cascade)
     #[arg(long)]
     pub precise: bool,
@@ -37,10 +40,59 @@ pub struct Args {
     /// also print one machine-readable JSON line (tools/baseline.py)
     #[arg(long)]
     pub json: bool,
+    /// open a Stream with the auto settings (k, precise motion, internal size) and print the stage its warm-up keeps
+    #[arg(long)]
+    pub auto: bool,
+    /// with --auto: the budget in GPU ms for a source frame at x2 (default the library's)
+    #[arg(long)]
+    pub budget: Option<f64>,
+}
+
+fn auto_stage(cmd: &Args) -> Result<()> {
+    use flyhigh_engine::stream::{Stream, StreamOptions};
+    use flyhigh_engine::{Model, PreciseMotion, SessionOptions};
+    let gpu = std::rc::Rc::new(Gpu::new()?);
+    let core = flyhigh_engine::Engine::from_shared(gpu.clone());
+    let model = Model::from_dir(&model_dir())?;
+    let mut session = SessionOptions {
+        fast_render: cmd.fast,
+        linear_t: cmd.linear,
+        precise_motion: PreciseMotion::Auto,
+        ..SessionOptions::new(cmd.w, cmd.h)
+    };
+    if !cmd.keep_static {
+        session.static_protection = None;
+    }
+    if let Some(b) = cmd.budget {
+        session.precise_budget_ms = b;
+    }
+    let t0 = std::time::Instant::now();
+    let mut s = Stream::open(&core, &model, &session, &StreamOptions { inputs: 0, outputs: 0, ..Default::default() })?;
+    s.warm_up(&gpu)?;
+    let r = s.report();
+    println!(
+        "auto {}x{} budget {} ms ({}): precise {} x{} k {} refine {} internal {}x{}, measured {:?} ms, warm-up {:.0} ms",
+        cmd.w,
+        cmd.h,
+        session.precise_budget_ms,
+        gpu.name,
+        r.precise_motion,
+        r.precise_iterations,
+        r.k,
+        r.refine,
+        r.internal_width,
+        r.internal_height,
+        r.precise_pair_ms.map(|v| (v * 1000.0).round() / 1000.0),
+        t0.elapsed().as_secs_f64() * 1e3
+    );
+    Ok(())
 }
 
 pub fn run(cmd: Args) -> Result<()> {
     use flyhigh_engine::gen_tex::{GenTex, TexOptions};
+    if cmd.auto {
+        return auto_stage(&cmd);
+    }
     let (w, h) = (cmd.w, cmd.h);
     let mut o = TexOptions::new(w, h);
     if let Some((iw, ih)) = cmd.internal {
@@ -50,6 +102,7 @@ pub fn run(cmd: Args) -> Result<()> {
     o.fast_render = cmd.fast;
     o.keep_static = cmd.keep_static;
     o.linear_t = cmd.linear;
+    o.refine = !cmd.no_refine;
     o.precise = cmd.precise;
     if cmd.precise && cmd.internal.is_none() {
         (o.iw, o.ih) = flyhigh_engine::options::precise_internal(w, h);
@@ -189,8 +242,22 @@ pub fn run(cmd: Args) -> Result<()> {
             println!("    {:<14} {:>6.3} ms  {:>5.1}%", k, ms, 100.0 * ms / tot);
         }
     }
+    // with linear_t the t-dependent network runs once a pair, beside the pair stage and outside each frame's render
+    let half = if s.is_fast() && o.linear_t {
+        let full =
+            gpu.gpu_time_ms_n(&s.mid_steps_fast(&gpu, (0, &g.ins[0].1), (1, &g.ins[1].1), (0, &g.outs[0].1)), 30);
+        (full - mid).max(0.0)
+    } else {
+        0.0
+    };
     println!("texbench {}x{} internal {}x{} fast={} static={} ({}): pair {:.3} ms, generated frame {:.3} ms | 144 Hz from 30 fps: {:.0} ms of GPU per second | tensors {:.0} MB",
-             w, h, o.iw, o.ih, s.is_fast(), o.keep_static, gpu.name, pair, mid, 30.0 * pair + 144.0 * mid, tensors_mb);
+             w, h, o.iw, o.ih, s.is_fast(), o.keep_static, gpu.name, pair, mid, 30.0 * (pair + half) + 144.0 * mid, tensors_mb);
+    println!(
+        "  once a pair {:.3} ms (pair stage + t-network {:.3}); a source frame at x2 {:.3} ms",
+        pair + half,
+        half,
+        pair + half + mid
+    );
     if cmd.json {
         let class =
             format!("{}-{}", if gpu.coop { "tc" } else { "portable" }, if gpu.f32_mode { "f32" } else { "f16" });
@@ -199,7 +266,7 @@ pub fn run(cmd: Args) -> Result<()> {
             "{}",
             serde_json::json!({ "gpu": gpu.name, "backend": backend, "compiler": gpu.shader_compiler, "class": class, "w": w, "h": h, "iw": o.iw, "ih": o.ih,
                                             "fast": s.is_fast(), "linear": o.linear_t, "static": o.keep_static, "pair_ms": (pair * 1e4).round() / 1e4,
-                                            "mid_ms": (mid * 1e4).round() / 1e4, "tensors_mb": (tensors_mb * 10.0).round() / 10.0 })
+                                            "mid_ms": (mid * 1e4).round() / 1e4, "t_net_ms": (half * 1e4).round() / 1e4, "tensors_mb": (tensors_mb * 10.0).round() / 10.0 })
         );
     }
     Ok(())

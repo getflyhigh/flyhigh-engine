@@ -68,7 +68,8 @@ impl FhEngineOptions {
 /// cadence); `tune` NULL or the autotune table text; `nearest_source` 1 = the nearer source frame where the warps
 /// disagree over a region (exact render only), `precise_motion` 1 = two-level motion above 1280 px, 2 = auto: a
 /// stream keeps it when its pair fits `precise_budget_ms` (measured at `fh_stream_warm_up`; 0 = the default);
-/// `precise_iterations` 1..3 refinements of precise motion, where auto starts (0 = three); `reserved` 0.
+/// `precise_iterations` 1..3 refinements of precise motion, where auto starts (0 = three); `skip_refine` 1 leaves the
+/// residual head of the t-dependent network out (0 runs it).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FhSessionOptions {
@@ -92,7 +93,7 @@ pub struct FhSessionOptions {
     pub precise_motion: u32,
     pub precise_budget_ms: f64,
     pub precise_iterations: u32,
-    pub reserved: u32,
+    pub skip_refine: u32,
 }
 
 impl FhSessionOptions {
@@ -132,7 +133,7 @@ impl FhSessionOptions {
             },
             precise_budget_ms: o.precise_budget_ms,
             precise_iterations: o.precise_iterations,
-            reserved: 0,
+            skip_refine: u32::from(!o.refine),
         }
     }
 
@@ -175,6 +176,7 @@ impl FhSessionOptions {
             o.precise_budget_ms = self.precise_budget_ms;
         }
         o.precise_iterations = self.precise_iterations;
+        o.refine = self.skip_refine == 0;
         if !self.tune.is_null() {
             let text = unsafe { CStr::from_ptr(self.tune) }.to_string_lossy();
             o.tune = flyhigh_engine::tune_table_from(&text);

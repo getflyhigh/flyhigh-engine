@@ -850,7 +850,20 @@ pub(crate) fn build_network_with(
         }
         None => plan,
     };
-    build(&body[ms..], &mut env, tail, &mut cx);
+    let no_refine = !net.refine;
+    let kept: Vec<Value>;
+    let mid_ops: &[Value] = if no_refine {
+        kept = body[ms..].iter().filter(|o| o["cond"] != "use_refine").cloned().collect();
+        &kept
+    } else {
+        &body[ms..]
+    };
+    build(mid_ops, &mut env, tail, &mut cx);
+    if no_refine {
+        let f = env["flow_tq"].clone();
+        let n = (3 * f.h * f.w) as usize;
+        env.insert("R_t".into(), Tensor { buf: gpu.zeroed(n), c: 3, h: f.h, w: f.w, c0: 0, scale: 1.0 });
+    }
     if let (Some(op), true) = (rop, net.fast_render) {
         let ins = names(op, "in");
         let (rt, s) = gpu.mat(&env[&ins[4]]);
@@ -859,6 +872,19 @@ pub(crate) fn build_network_with(
             cx.pin(&t);
             env.insert(k.into(), t);
         }
+        let (ftq, vtq, rt) = (&env["fast:ftq"], &env["fast:vtq"], &env["fast:rt"]);
+        let cells = ftq.h * ftq.w;
+        let maps = gpu.zeroed((12 * cells) as usize);
+        let p = [ftq.h, ftq.w, ftq.c0, vtq.c0];
+        tail.push(gpu.compute_step(
+            "pack_maps",
+            &[&ftq.buf, &vtq.buf, &rt.buf],
+            bytemuck::cast_slice(&p),
+            &maps,
+            (cells.div_ceil(64), 1, 1),
+        ));
+        let maps = Tensor { buf: maps, c: 12, h: ftq.h, w: ftq.w, c0: 0, scale: 1.0 };
+        env.insert("fast:maps".into(), maps);
         if let Some(age) = &static_age {
             env.insert(
                 "fast:age".into(),

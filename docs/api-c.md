@@ -96,12 +96,15 @@ if (fh_stream_generate(st, engine, 0.5f, out) == 1) present_output(out); else pr
 returns 1 written, 0 the source frame is enough (t = 0 without re-timing, or a held frame in video mode). `fh_stream_read_rgba`, `fh_stream_warm_up`,
 `fh_stream_reset` (seek, decoder gap), `fh_stream_report_json`. Details: [ARCHITECTURE.md](../ARCHITECTURE.md).
 
-Precise motion by budget (ABI 1.6): `precise_motion = 2` in `FhSessionOptions` with `precise_budget_ms` (0 = 4 ms).
-`fh_stream_warm_up` times the precise pair and keeps precise motion when it fits the budget. Over it, the motion is
-refined twice instead of three times and timed again, and past that the stream is rebuilt with the plain pair stage;
-slots, imported textures and the mask stay. `k = 0` (auto, the default from ABI 1.7) does the same for the plain stage:
-two passes when they fit the budget, else one. The report's `precise_motion`, `precise_iterations`, `k` and
-`precise_pair_ms` say what it chose and why. The timing submits runs of the pair back to back until one fits the budget
+Precise motion by budget (ABI 1.6): `precise_motion = 2` in `FhSessionOptions` with `precise_budget_ms` (0 = 6 ms).
+`fh_stream_warm_up` times what a source frame costs at x2 (the pair stage, the t-dependent network and one frame) and
+keeps precise motion when it fits the budget. Over it, the motion is refined twice instead of three times and timed
+again, and past that the stream is rebuilt with the plain pair stage; slots, imported textures and the mask stay.
+`k = 0` (auto, the default from ABI 1.7) does the same for the plain stage: two passes when they fit the budget, else
+one, then one without the residual head (`skip_refine`, ABI 1.9) and, with `internal_w/h` 0, a network on 352 and on
+264 lines of a 1080p frame. A game host sharing the GPU passes a lower budget. The report's `precise_motion`,
+`precise_iterations`, `k`, `refine`, the internal size and `precise_pair_ms` say what it chose and why. The timing
+submits runs back to back until one fits the budget
 or, for the first stage, for about 400 ms of GPU time: a GPU that idled before the stream opened runs several times
 slower at its lower clocks until the load raises them. `precise_pair_ms` is the time the choice was made on, at most
 the pair's time on raised clocks when it fits. `precise_iterations` (ABI 1.8; 0 = three) sets where precise motion

@@ -81,8 +81,10 @@ pub struct SessionOptions {
     )]
     pub internal: Internal,
     /// Refinement passes of the fine flow. More passes cost GPU time and follow motion closer. 0, auto: a Stream times
-    /// two passes at its warm-up and keeps them when the pair fits `precise_budget_ms`, else runs one; a Session runs
-    /// two (on precise motion, one on its coarse level).
+    /// two passes at its warm-up and keeps them when a source frame fits `precise_budget_ms`, else one; still over it,
+    /// one without the residual head (`refine`), then, with `internal` auto, a network on 352 and on 264 lines of a
+    /// 1080p frame (coarser motion, softer on fine detail). A Session runs two (on precise motion, one on its coarse
+    /// level).
     #[option(default = "0 (auto)", values = "0 = auto, 1 to 3")]
     pub k: u32,
     /// Periodic-structure repair of the flow (fences, railings, window grids under a camera pan), once per source pair.
@@ -140,19 +142,37 @@ pub struct SessionOptions {
     /// pair stage. The environment variable `FH_PRECISE` (1 or auto) sets the default.
     #[option(default = "off", values = "on, off, auto", c = "precise_motion (0 off, 1 on, 2 auto)")]
     pub precise_motion: PreciseMotion,
-    /// With `precise_motion` auto or `k` auto: the most GPU time a pair may take, in milliseconds, for a Stream to keep
-    /// the more precise stage. Measured with GPU timestamps; a device without them runs the cheapest one.
-    #[option(default = "4", values = "> 0")]
+    /// With `precise_motion` auto or `k` auto: the most GPU time a source frame may cost at x2 (the pair stage, the
+    /// t-dependent network and one frame), in milliseconds, for a Stream to keep the more precise stage. Measured with
+    /// GPU timestamps; a device without them runs the cheapest one. A game host sharing the GPU sets it lower.
+    #[option(default = "6", values = "> 0")]
     pub precise_budget_ms: f64,
     /// Refinements of precise motion on the 800-line picture, 1 to 3; 0 = three. Under `precise_motion` auto a Stream
     /// starts there and steps down: a host that remembers the stage a device kept last time starts it there and skips
     /// timing the stages above, which a GPU without room for them pays for at every warm-up.
     #[option(default = "0 (three)", values = "0..3", c = "precise_iterations")]
     pub precise_iterations: u32,
+    /// The residual head of the t-dependent network: a correction of the warped colours, about a fifth of that
+    /// network's GPU time. Off is cheaper on slow GPUs and a little softer on drawn content. Under `k`
+    /// auto a Stream's stages below one pass leave it out when even that pass is over `precise_budget_ms`.
+    #[option(default = "on", values = "on, off", c = "skip_refine (0 runs it, 1 leaves it out)")]
+    pub refine: bool,
     /// Kernel choices from an earlier autotune on this device at this size (the text of a `TuneTable`); without one
     /// the engine tunes at the first build, or uses the fixed routing when the autotune is off.
     #[option(default = "none", values = "an autotune table", c = "tune (text, NULL = none)")]
     pub tune: Option<TuneTable>,
+}
+
+/// Network heights of the stages `k` auto steps down to after one pass without the residual head, with `internal`
+/// auto: a third of a 1080p frame's lines and a quarter, for GPUs well below the budget at the 480-line rung.
+const SMALL_STAGE_LINES: [u32; 2] = [352, 264];
+
+/// The network size at `lines` lines for a frame, the aspect kept, multiples of 8 (as `default_internal`).
+fn lines_internal(w: u32, h: u32, lines: u32) -> (u32, u32) {
+    let s = (lines as f64 / h as f64).min(1.0);
+    let rw = ((w as f64 * s / 8.0).round() as u32 * 8).max(64);
+    let rh = ((h as f64 * s / 8.0).round() as u32 * 8).max(64);
+    (rw.min(w), rh.min(h))
 }
 
 impl SessionOptions {
@@ -173,6 +193,7 @@ impl SessionOptions {
             precise_motion: crate::options::precise_default(),
             precise_budget_ms: crate::DEFAULT_PRECISE_BUDGET_MS,
             precise_iterations: 0,
+            refine: true,
             tune: None,
         }
     }
@@ -212,7 +233,19 @@ impl SessionOptions {
         let plain = SessionOptions { precise_motion: PreciseMotion::Off, ..self.clone() }.tex_options();
         if self.k == 0 {
             tiers.push(TexOptions { k: 2, ..plain.clone() });
-            tiers.push(TexOptions { k: 1, ..plain });
+            tiers.push(TexOptions { k: 1, ..plain.clone() });
+            let lean = TexOptions { k: 1, refine: false, ..plain };
+            if self.refine {
+                tiers.push(lean.clone());
+            }
+            if self.internal == Internal::Auto {
+                for lines in SMALL_STAGE_LINES {
+                    let (iw, ih) = lines_internal(self.width, self.height, lines);
+                    if ih < lean.ih {
+                        tiers.push(TexOptions { iw, ih, ..lean.clone() });
+                    }
+                }
+            }
         } else {
             tiers.push(plain);
         }
@@ -288,6 +321,7 @@ impl SessionOptions {
             near: self.nearest_source,
             cascade: crate::options::cascade_for(self.precise(), self.resolved_precise_iterations()).0,
             cascade_iters: crate::options::cascade_for(self.precise(), self.resolved_precise_iterations()).1,
+            refine: self.refine,
         }
     }
 
@@ -318,6 +352,7 @@ impl SessionOptions {
             near: self.nearest_source,
             precise: self.precise(),
             precise_iterations: self.resolved_precise_iterations(),
+            refine: self.refine,
         }
     }
 }
@@ -714,5 +749,35 @@ impl Session {
             pair_steps: self.ext.plan_pair.len(),
             mid_steps: self.ext.plan_mid.len(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_steps_down_through_lighter_stages() {
+        let stages = |o: &SessionOptions| o.tiers().iter().map(|t| (t.k, t.refine, t.iw, t.ih)).collect::<Vec<_>>();
+        let o = SessionOptions { precise_motion: PreciseMotion::Off, ..SessionOptions::new(1920, 1080) };
+        assert_eq!(
+            stages(&o),
+            [
+                (2, true, 856, 480),
+                (1, true, 856, 480),
+                (1, false, 856, 480),
+                (1, false, 624, 352),
+                (1, false, 472, 264)
+            ],
+            "two passes, one, one without the residual head, then smaller networks"
+        );
+        let fixed = SessionOptions { internal: Internal::Size(856, 480), ..o.clone() };
+        assert_eq!(stages(&fixed).len(), 3, "a fixed size keeps its network");
+        let no_refine = SessionOptions { refine: false, internal: Internal::Size(856, 480), ..o.clone() };
+        assert_eq!(stages(&no_refine), [(2, false, 856, 480), (1, false, 856, 480)], "refine off from the start");
+        let k1 = SessionOptions { k: 1, ..o.clone() };
+        assert_eq!(stages(&k1).len(), 1, "a fixed k keeps its stage");
+        let small = SessionOptions { precise_motion: PreciseMotion::Off, ..SessionOptions::new(640, 360) };
+        assert!(stages(&small).iter().all(|s| s.3 <= 360), "no stage above the frame");
     }
 }

@@ -185,6 +185,8 @@ struct SessionOptionsJs {
     #[serde(default)]
     precise_iterations: Option<u32>,
     #[serde(default)]
+    refine: Option<bool>,
+    #[serde(default)]
     tune: Option<String>,
 }
 
@@ -248,6 +250,9 @@ impl SessionOptionsJs {
         }
         if let Some(n) = self.precise_iterations {
             o.precise_iterations = n;
+        }
+        if let Some(r) = self.refine {
+            o.refine = r;
         }
         o.tune = self.tune.as_deref().filter(|t| !t.is_empty()).and_then(flyhigh_engine::tune_table_from);
         o.validate().map_err(err)?;

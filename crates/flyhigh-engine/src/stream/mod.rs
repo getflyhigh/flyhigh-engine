@@ -198,6 +198,13 @@ pub struct StreamReport {
     /// Fine iterations on the lifted level while precise motion is in effect, else 0.
     #[serde(default)]
     pub precise_iterations: u32,
+    /// The residual head of the t-dependent network runs (`SessionOptions::refine`, or a stage auto kept without it).
+    #[serde(default = "yes")]
+    pub refine: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What the auto settings (`precise_motion`, `k`) need until the warm-up has timed the pair: the cheaper stages to
@@ -660,9 +667,10 @@ impl Stream {
         Ok(())
     }
 
-    /// The pair stage to time for `precise_settle` (as `Gpu::gpu_time_for_budget_ms_async` times it against
-    /// `probe_budget_ms`, with `PRECISE_PROBE_RAMP_MS` for the first stage), after warm-up pushes when the stream holds
-    /// none; None when there is nothing to settle.
+    /// What a source frame costs at x2 on the current stage (the pair stage, the t-dependent network and one frame),
+    /// to time for `precise_settle` (as `Gpu::gpu_time_for_budget_ms_async` times it against `probe_budget_ms`, with
+    /// `PRECISE_PROBE_RAMP_MS` for the first stage), after warm-up pushes when the stream holds none; None when there
+    /// is nothing to settle.
     pub fn precise_probe(&mut self, gpu: &Gpu) -> Result<Option<Vec<Step>>> {
         if self.auto_tiers.is_none() {
             return Ok(None);
@@ -670,7 +678,11 @@ impl Stream {
         if self.gen.frames_held() < 2 {
             self.warm_up_runs(gpu)?;
         }
-        Ok(self.gen.last_pair_steps(gpu))
+        let out = match (0..self.gen.outs.len()).find(|&o| self.gen.has_output(o)) {
+            Some(o) => o,
+            None => self.gen.add_output(gpu),
+        };
+        Ok(self.gen.last_source_frame_steps(gpu, out))
     }
 
     /// The budget `precise_settle` holds the time of `precise_probe`'s pair to, 0 when nothing is left to settle.
@@ -849,6 +861,7 @@ impl Stream {
             precise_motion: o.precise,
             precise_pair_ms: self.precise_pair_ms,
             precise_iterations: if o.precise { o.precise_iterations } else { 0 },
+            refine: o.refine,
         }
     }
 }
