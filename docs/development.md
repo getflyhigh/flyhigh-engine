@@ -85,9 +85,9 @@ entries, files `<set>/<name>_1.png`, `_2.png`, `_3.png`) against the real middle
 
 | Set | PSNR |
 |---|---|
-| anime (atd) | 31.78 dB |
-| CS2 | 29.39 dB |
-| natural | 38.16 dB |
+| anime (atd) | 31.65 dB |
+| CS2 | 29.27 dB |
+| natural | 38.22 dB |
 
 ```
 target/release/flyhigh-dev quality web/compare/sets --baseline bench/quality_baseline.json

@@ -24,10 +24,11 @@ fn sample(t: texture_2d<f32>, gx: f32, gy: f32) -> vec3<f32> {
     if (pp.cubic != 0u) { return sample_cubic(t, gx, gy); }
     return textureSampleLevel(t, samp, vec2<f32>((gx + 0.5) / f32(pp.w), (gy + 0.5) / f32(pp.h)), 0.0).rgb;
 }
-// Keys cubic convolution, a = -0.75, border clamp (= grid_sample bicubic, align_corners=True, border padding), from 9
+// Keys cubic convolution, a = -0.75, border clamp (= grid_sample bicubic, align_corners=True, border padding), from 5
 // bilinear samples instead of 16 texels: the two inner taps of each axis carry positive weights, so one bilinear
-// sample between them gives both. Texture units, not arithmetic, limit the render on GPUs with few of them; the
-// sampler's interpolation weights are coarser than f32 (8 fractional bits on NVIDIA).
+// sample between them gives both (3 x 3 samples), and the four corner samples, products of two negative lobes, weigh
+// at most about 1 % each and are left out, the rest renormalized. Texture units, not arithmetic, limit the render on
+// GPUs with few of them; the sampler's interpolation weights are coarser than f32 (8 fractional bits on NVIDIA).
 fn cub1(x: f32) -> f32 { let a = -0.75; return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0; }
 fn cub2(x: f32) -> f32 { let a = -0.75; return ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a; }
 fn cubw(t: f32) -> vec4<f32> { return vec4<f32>(cub2(t + 1.0), cub1(t), cub1(1.0 - t), cub2(2.0 - t)); }
@@ -39,10 +40,10 @@ fn sample_cubic(t: texture_2d<f32>, gx: f32, gy: f32) -> vec3<f32> {
     let cx = cubw(gx - px); let cy = cubw(gy - py);
     let x = vec3<f32>(px - 1.0, px + cx.z / (cx.y + cx.z), px + 2.0); let wx = vec3<f32>(cx.x, cx.y + cx.z, cx.w);
     let y = vec3<f32>(py - 1.0, py + cy.z / (cy.y + cy.z), py + 2.0); let wy = vec3<f32>(cy.x, cy.y + cy.z, cy.w);
-    let r0 = bi(t, x.x, y.x) * wx.x + bi(t, x.y, y.x) * wx.y + bi(t, x.z, y.x) * wx.z;
-    let r1 = bi(t, x.x, y.y) * wx.x + bi(t, x.y, y.y) * wx.y + bi(t, x.z, y.y) * wx.z;
-    let r2 = bi(t, x.x, y.z) * wx.x + bi(t, x.y, y.z) * wx.y + bi(t, x.z, y.z) * wx.z;
-    return r0 * wy.x + r1 * wy.y + r2 * wy.z;
+    let mid = bi(t, x.x, y.y) * wx.x + bi(t, x.y, y.y) * wx.y + bi(t, x.z, y.y) * wx.z;
+    let col = bi(t, x.y, y.x) * wy.x + bi(t, x.y, y.z) * wy.z;
+    // the kept weights sum to wy.y (middle row) plus wx.y * (wy.x + wy.z) (middle column), as each axis sums to 1
+    return (mid * wy.y + col * wx.y) / (wy.y + wx.y * (1.0 - wy.y));
 }
 // 1 on the frame (pixel centres 0 .. w - 1), down to 0 a pixel beyond it, where a sample repeats the edge
 fn inside(gx: f32, gy: f32) -> f32 {

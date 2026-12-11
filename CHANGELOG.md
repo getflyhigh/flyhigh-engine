@@ -24,7 +24,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   defaults to 6 ms (it was 4 ms for the pair stage alone). Under `k` auto a Stream steps on below one pass: one pass
   without the residual head, then, with `internal` auto, networks on 352 and on 264 lines of a 1080p frame, for GPUs
   that cannot afford the 480-line rung. A game host that shares the GPU sets a lower budget.
-- The fast render's bicubic sampling takes 9 bilinear samples per source instead of 16 texels: the same Keys cubic,
+- The fast render's bicubic sampling takes 5 bilinear samples per source instead of 16 texels: the same Keys cubic
+  from 3 x 3 bilinear samples, the four corner ones left out (each weighs at most about 1 %, the rest renormalized),
   with the sampler's interpolation weights (8 fractional bits on NVIDIA), so frames are not bit-identical to 0.19.
   Faster where texture units limit the render.
 - The fast render reads its quarter-cell maps from a texture array (`pack_maps`, once per t-dependent network) with
