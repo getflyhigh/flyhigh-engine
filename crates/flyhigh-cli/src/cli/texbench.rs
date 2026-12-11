@@ -25,6 +25,9 @@ pub struct Args {
     /// repair level (0 none, 1, 2 with the GMHS stage); default the engine's
     #[arg(long)]
     pub repair: Option<u32>,
+    /// refinement passes (1 to 3); default the generator's, one
+    #[arg(long)]
+    pub k: Option<u32>,
     /// static protection on
     #[arg(long = "static")]
     pub keep_static: bool,
@@ -53,6 +56,9 @@ pub fn run(cmd: Args) -> Result<()> {
     }
     if let Some(r) = cmd.repair {
         o.repair = r;
+    }
+    if let Some(k) = cmd.k {
+        o.k = k;
     }
     let blob = Blob::load(&model_dir())?;
     let graph: Value = serde_json::from_slice(&std::fs::read(model_dir().join("graph.json"))?)?;
