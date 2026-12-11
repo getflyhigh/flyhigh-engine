@@ -33,6 +33,8 @@ pub(crate) struct PlanResources {
     /// see each pair once, in order, whichever session runs it, as the one session of realtime does.
     pub(crate) static_state: Option<Rc<Buffer>>,
     pub(crate) mask: Option<Rc<Buffer>>,
+    /// The fast render's quarter-cell maps (`pack_maps.wgsl`): the texture and its array view.
+    pub(crate) maps: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 /// The pair plan for a frame A that was the last frame B: `copies` take over the encoder steps marked in `skip`.
@@ -46,6 +48,7 @@ struct Weights {
     raw: HashMap<String, Rc<Buffer>>,
     gemm: HashMap<PackKey, (Rc<Buffer>, u32, u32)>,
     tap: HashMap<PackKey, (Rc<Buffer>, u32, u32, u32)>,
+    wino: HashMap<PackKey, (Rc<Buffer>, u32, u32)>,
 }
 
 pub struct BuildCtx<'a> {
@@ -155,6 +158,15 @@ impl<'a> BuildCtx<'a> {
         }
         let b = self.gpu.buildb(&self.blob.weight(name), cin, cout);
         self.weights.gemm.insert(key, b.clone());
+        b
+    }
+    pub fn ubuf_wino(&mut self, name: &str, cin: u32, cout: u32) -> (Rc<Buffer>, u32, u32) {
+        let key = (name.to_owned(), cin, cout);
+        if let Some(b) = self.weights.wino.get(&key) {
+            return b.clone();
+        }
+        let b = self.gpu.buildu_wino(&self.blob.weight(name), cin, cout);
+        self.weights.wino.insert(key, b.clone());
         b
     }
     pub fn bbuf_tap(&mut self, name: &str, cin: u32, cout: u32) -> (Rc<Buffer>, u32, u32, u32) {
@@ -873,18 +885,48 @@ pub(crate) fn build_network_with(
             env.insert(k.into(), t);
         }
         let (ftq, vtq, rt) = (&env["fast:ftq"], &env["fast:vtq"], &env["fast:rt"]);
-        let cells = ftq.h * ftq.w;
-        let maps = gpu.zeroed((12 * cells) as usize);
-        let p = [ftq.h, ftq.w, ftq.c0, vtq.c0];
-        tail.push(gpu.compute_step(
-            "pack_maps",
-            &[&ftq.buf, &vtq.buf, &rt.buf],
+        let (hq, wq) = (ftq.h, ftq.w);
+        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fh_maps"),
+            size: wgpu::Extent3d { width: wq, height: hq, depth_or_array_layers: 3 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let p = [hq, wq, ftq.c0, vtq.c0];
+        let pb = Rc::new(gpu.small(bytemuck::cast_slice(&p)).expect("parameters fit a slab"));
+        let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fh_pack_maps"),
+            layout: &gpu.pipeline("pack_maps").get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ftq.buf.binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: vtq.buf.binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: rt.buf.binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 4, resource: pb.binding() },
+            ],
+        });
+        let m = crate::ops::step::meta(
+            vec![
+                crate::Binding::Buffer(ftq.buf.size()),
+                crate::Binding::Buffer(vtq.buf.size()),
+                crate::Binding::Buffer(rt.buf.size()),
+                crate::Binding::Texture(wq, hq),
+                crate::Binding::Params,
+            ],
             bytemuck::cast_slice(&p),
-            &maps,
-            (cells.div_ceil(64), 1, 1),
-        ));
-        let maps = Tensor { buf: maps, c: 12, h: ftq.h, w: ftq.w, c0: 0, scale: 1.0 };
-        env.insert("fast:maps".into(), maps);
+            [&*ftq.buf, &*vtq.buf, &*rt.buf],
+            Some(pb),
+        );
+        tail.push(Step::Compute { pipe: "pack_maps", bg, groups: ((hq * wq).div_ceil(64), 1, 1), meta: m });
+        resources.maps = Some((tex, view));
         if let Some(age) = &static_age {
             env.insert(
                 "fast:age".into(),

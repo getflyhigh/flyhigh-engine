@@ -13,6 +13,9 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `flyhigh-dev texbench --auto` (the stage a Stream's warm-up keeps, `--budget`) and `--no-refine`; texbench also
   reports the t-dependent network a pair runs once with `linear_t` and what a source frame costs at x2.
 - `FH_WIDTHS=1 flyhigh-dev microbench`: one 3x3 convolution per width and size, on the best kernel.
+- Winograd F(4x4,3x3) convolution candidates for the autotune (`wino`, `wino64`, stride 1, every kernel class): a
+  quarter of the multiplies of the direct conv. They win most layers on GPUs without tensor cores and many on GPUs with
+  them; a conv they win is not bit-identical to before. `FH_NO_WINO=1` leaves them out.
 
 ### Changed
 
@@ -24,8 +27,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The fast render's bicubic sampling takes 9 bilinear samples per source instead of 16 texels: the same Keys cubic,
   with the sampler's interpolation weights (8 fractional bits on NVIDIA), so frames are not bit-identical to 0.19.
   Faster where texture units limit the render.
-- The fast render reads its quarter-cell maps interleaved per cell (`pack_maps`, once per t-dependent network): three
-  vector loads per corner instead of ten channel loads. Frames unchanged.
+- The fast render reads its quarter-cell maps from a texture array (`pack_maps`, once per t-dependent network) with
+  the hardware's bilinear filter: three samples a pixel instead of forty loads and their interpolation. The filter's
+  weights are coarser than f32, so frames are not bit-identical to 0.19; on the f32 path the maps are stored in f16.
+- The autotune times `tiled8p` on GPUs without tensor cores, where it beats `tiled8`.
+- The static protection's age pass reads each 8x8 tile's neighbourhood of both frames into shared memory once
+  instead of nine texels a still pixel from the texture units. Frames unchanged.
 
 ## [0.19.0] - 2026-12-11
 

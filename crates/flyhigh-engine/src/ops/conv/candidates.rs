@@ -12,8 +12,12 @@ pub const CAND_TILED88: u8 = 7; // portable FMA, 8x8 register block, 128 px x 64
 pub const CAND_TILEDM32: u8 = 8; // portable FMA, 4x4 block, 32 px x 64 ch / 128 thr (cout > 32)
 pub const CAND_TILED8P: u8 = 9; // tiled8 with register prefetch of the next K-step (software pipelining)
 pub const CAND_DIRECT2: u8 = 10; // direct with the K loop split between two subgroups (fdirect32k2)
-pub const CAND_NAMES: [&str; 11] =
-    ["direct", "tc", "tiled", "tiled8", "direct64", "tiled16", "tiledn8", "tiled88", "tiledm32", "tiled8p", "direct2"];
+pub const CAND_WINO: u8 = 11; // Winograd F(4x4,3x3), stride 1: transforms + batched FMA GEMM, 128-tile blocks
+pub const CAND_WINO64: u8 = 12; // the same with 64-tile GEMM blocks (more workgroups for small frames)
+pub const CAND_NAMES: [&str; 13] = [
+    "direct", "tc", "tiled", "tiled8", "direct64", "tiled16", "tiledn8", "tiled88", "tiledm32", "tiled8p", "direct2",
+    "wino", "wino64",
+];
 pub fn cand_name(c: u8) -> String {
     let ks = c >> 4;
     if ks == 0 {
@@ -22,7 +26,16 @@ pub fn cand_name(c: u8) -> String {
         format!("{}/k{}", CAND_NAMES[(c & 15) as usize], ks)
     }
 }
-// FH_TRY_ALL=1 adds direct64, tiledm32 and tiled8p, which the default candidates beat
+/// The Winograd candidates for a conv (stride 1 only); FH_NO_WINO=1 leaves them out.
+pub fn wino_list(stride: u32) -> Vec<u8> {
+    if stride == 1 && std::env::var_os("FH_NO_WINO").is_none() {
+        vec![CAND_WINO, CAND_WINO64]
+    } else {
+        vec![]
+    }
+}
+// FH_TRY_ALL=1 adds direct64 and tiledm32, which the default candidates beat, and tiled8p where there are tensor
+// cores (it wins on GPUs without them: Pascal)
 pub fn cand_list(coop: bool, cout: u32, hout: u32, wout: u32, direct_ok: bool) -> Vec<u8> {
     let try_all = std::env::var_os("FH_TRY_ALL").is_some() || std::env::var_os("FH_TRY_DIRECT64").is_some();
     let mut cands: Vec<u8> = vec![CAND_DIRECT, CAND_DIRECT2, CAND_DIRECT64, CAND_TC];
@@ -61,7 +74,7 @@ pub fn cand_list(coop: bool, cout: u32, hout: u32, wout: u32, direct_ok: bool) -
             if (kid == CAND_DIRECT || kid == CAND_DIRECT2 || kid == CAND_DIRECT64) && !direct_ok {
                 return false;
             }
-            if (kid == CAND_DIRECT64 || kid == CAND_TILEDM32 || kid == CAND_TILED8P) && !try_all {
+            if (kid == CAND_DIRECT64 || kid == CAND_TILEDM32 || (kid == CAND_TILED8P && coop)) && !try_all {
                 return false;
             }
             if kid == CAND_TC && !coop {

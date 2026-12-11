@@ -38,6 +38,7 @@ pub struct SessionExt {
     change_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>, // the same -> keep_static_change_tex
     tile_change: std::cell::RefCell<Option<TileChange>>,
     carry: Option<CarriedPair>,
+    maps: Option<(wgpu::Texture, wgpu::TextureView)>,
     tile_step: std::cell::RefCell<Option<Step>>,
     lock_steps: std::cell::RefCell<Option<[Step; 1]>>,
 }
@@ -166,6 +167,7 @@ impl SessionExt {
             change_steps: Default::default(),
             tile_change: Default::default(),
             carry: resources.carry.take(),
+            maps: resources.maps.take(),
             tile_step: Default::default(),
             lock_steps: Default::default(),
         }
@@ -217,7 +219,8 @@ impl SessionExt {
         let (samp, fsx, fsy) = self.fast.as_ref().expect("session built without fast_render");
         let mut c = self.fast_steps.borrow_mut();
         let step = c.entry((a.0, b.0, out.0)).or_insert_with(|| {
-            let (ftq, vtq, maps) = (&self.env["fast:ftq"], &self.env["fast:vtq"], &self.env["fast:maps"]);
+            let (ftq, vtq) = (&self.env["fast:ftq"], &self.env["fast:vtq"]);
+            let maps = &self.maps.as_ref().expect("fast render builds the maps texture").1;
             let age = self.env.get("fast:age");
             let p = RenderTexParams {
                 w: self.w,
@@ -255,7 +258,7 @@ impl SessionExt {
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(samp) },
-                    wgpu::BindGroupEntry { binding: 3, resource: maps.buf.binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(maps) },
                     wgpu::BindGroupEntry { binding: 6, resource: age_buf.binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(out.1) },
                     wgpu::BindGroupEntry { binding: 8, resource: pb.binding() },
@@ -267,14 +270,14 @@ impl SessionExt {
                     Binding::Texture(self.w, self.h),
                     Binding::Texture(self.w, self.h),
                     Binding::Sampler,
-                    Binding::Buffer(maps.buf.size()),
+                    Binding::Texture(ftq.w, ftq.h),
                     Binding::Buffer(age_buf.size()),
                     Binding::Texture(self.w, self.h),
                     Binding::Params,
                     Binding::Buffer(tiles.size()),
                 ],
                 bytemuck::bytes_of(&p),
-                [&*maps.buf, &**age_buf, &**tiles, &pb],
+                [&**age_buf, &**tiles, &pb],
                 None,
             );
             (Step::Compute { pipe: "render_tex", bg, groups: workgroups_2d(self.w, self.h, 1), meta: m }, pb, p)

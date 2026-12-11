@@ -166,6 +166,10 @@ const KERNELS: &[&str] = &[
     "tconv8",
     "tconv88",
     "tconv8p",
+    "wino4_in",
+    "wino4_out",
+    "wino_gemm",
+    "wino_gemm64",
     "fdirect64",
     "skreduce",
     "tconv32",
@@ -200,6 +204,7 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         Some((src.to_string(), ep))
     }
     const TILED: &str = include_str!("../../../../shaders/conv_tiled.wgsl");
+    const WINO_GEMM: &str = include_str!("../../../../shaders/wino_gemm.wgsl");
     match name {
         "conv" => plain(include_str!("../../../../shaders/conv.wgsl"), "main"),
         "interp" => plain(include_str!("../../../../shaders/interp.wgsl"), "main"),
@@ -256,6 +261,14 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         "tconv8p" => plain(include_str!("../../../../shaders/conv_tiled8p.wgsl"), "main"),
         "fdirect64" => plain(include_str!("../../../../shaders/conv_fused_direct64.wgsl"), "main"),
         "skreduce" => plain(include_str!("../../../../shaders/splitk_reduce.wgsl"), "main"),
+        "wino4_in" => plain(include_str!("../../../../shaders/wino4_in.wgsl"), "main"),
+        "wino4_out" => plain(include_str!("../../../../shaders/wino4_out.wgsl"), "main"),
+        "wino_gemm" => plain(WINO_GEMM, "main"),
+        "wino_gemm64" => {
+            let anchor = "const TX: u32 = 16u; const TY: u32 = 16u;";
+            assert!(WINO_GEMM.contains(anchor), "wino_gemm TX/TY line not found");
+            Some((WINO_GEMM.replace(anchor, "const TX: u32 = 8u; const TY: u32 = 16u;"), "main"))
+        }
         "warp_cells" => plain(include_str!("../../../../shaders/warp_cells.wgsl"), "main"),
         "warp_shift" => plain(include_str!("../../../../shaders/warp_shift.wgsl"), "main"),
         "warp_refine" => plain(include_str!("../../../../shaders/warp_refine.wgsl"), "main"),

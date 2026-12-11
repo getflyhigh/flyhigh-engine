@@ -3,9 +3,9 @@
 use crate::gpu::memory::Buffer;
 use crate::model::graph::count_uses;
 use crate::{
-    build, cand_list, cand_name, Blob, BuildCtx, ConvArgs, Gpu, OpOutput, Tensor, TiledOpts, TuneTable, CAND_DIRECT,
-    CAND_DIRECT2, CAND_DIRECT64, CAND_TC, CAND_TILED, CAND_TILED16, CAND_TILED8, CAND_TILED88, CAND_TILED8P,
-    CAND_TILEDM32, CAND_TILEDN8,
+    build, cand_list, cand_name, wino_list, Blob, BuildCtx, ConvArgs, Gpu, OpOutput, Tensor, TiledOpts, TuneTable,
+    CAND_DIRECT, CAND_DIRECT2, CAND_DIRECT64, CAND_TC, CAND_TILED, CAND_TILED16, CAND_TILED8, CAND_TILED88,
+    CAND_TILED8P, CAND_TILEDM32, CAND_TILEDN8, CAND_WINO, CAND_WINO64,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -34,6 +34,11 @@ impl<'a> BuildCtx<'a> {
         let g = self.gpu;
         let ks = (cand >> 4) as u32;
         let kid = cand & 15;
+        if kid == CAND_WINO || kid == CAND_WINO64 {
+            let (ub, cinp, np) = self.ubuf_wino(wname, cin, cout);
+            let args = ConvArgs { x, weights: &ub, bias, slope, cin, cout, kp: 0, np, cinp, stride };
+            return g.conv_wino(&args, kid == CAND_WINO64, zero, res);
+        }
         if matches!(kid, CAND_DIRECT | CAND_DIRECT2 | CAND_DIRECT64 | CAND_TC) {
             let (y, mut steps) = match kid {
                 CAND_DIRECT => {
@@ -123,7 +128,7 @@ impl<'a> BuildCtx<'a> {
                 // tensor stays live at its larger size, and a cold build would no longer allocate as a tuned one does
                 let arena = g.arena.borrow_mut().take();
                 let workspace = g.workspace.borrow_mut().take();
-                for cand in cand_list(g.coop, cout, hout, wout, direct_ok) {
+                for cand in cand_list(g.coop, cout, hout, wout, direct_ok).into_iter().chain(wino_list(stride)) {
                     let (_, steps) = self.conv_cand(op, cand, res);
                     #[cfg(not(target_arch = "wasm32"))]
                     let ms = g.gpu_time_ms_n(&steps, 15);
@@ -237,7 +242,7 @@ pub async fn autotune(gpu: &Gpu, blob: &Blob, ops: &[Value], req: &TuneRequest) 
         let direct_ok = gpu.coop && s.stride == 1 && s.w % 16 == 0 && s.cout > 32;
         let (hout, wout) = ((s.h + 2 - 3) / s.stride + 1, (s.w + 2 - 3) / s.stride + 1);
         let mut best = (f64::INFINITY, if gpu.coop { CAND_TC } else { CAND_TILED });
-        for cand in cand_list(gpu.coop, s.cout, hout, wout, direct_ok) {
+        for cand in cand_list(gpu.coop, s.cout, hout, wout, direct_ok).into_iter().chain(wino_list(s.stride)) {
             let op = ConvOp {
                 x: &x,
                 weight: &s.w0,

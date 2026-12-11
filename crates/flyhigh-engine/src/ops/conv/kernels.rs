@@ -216,6 +216,81 @@ impl Gpu {
         );
         (Tensor { buf: out, c: cout, h: hout, w: wout, c0: 0, scale: 1.0 }, vec![s1, s2])
     }
+    /// Winograd F(4x4,3x3) weights U = G g G^T, f32 `[36][cinp][np]` (cinp = ceil16(cin), np = ceil128(cout), zero
+    /// padded) for `conv_wino`. Returns the buffer, cinp and np.
+    pub fn buildu_wino(&self, wf: &[f32], cin: u32, cout: u32) -> (Rc<Buffer>, u32, u32) {
+        const G: [[f64; 3]; 6] = [
+            [0.25, 0.0, 0.0],
+            [-1.0 / 6.0, -1.0 / 6.0, -1.0 / 6.0],
+            [-1.0 / 6.0, 1.0 / 6.0, -1.0 / 6.0],
+            [1.0 / 24.0, 1.0 / 12.0, 1.0 / 6.0],
+            [1.0 / 24.0, -1.0 / 12.0, 1.0 / 6.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let (cinp, np) = (cin.div_ceil(16) * 16, cout.div_ceil(128) * 128);
+        let (ci_n, np_u) = (cinp as usize, np as usize);
+        let mut u = vec![0f32; 36 * ci_n * np_u];
+        for co in 0..cout as usize {
+            for ci in 0..cin as usize {
+                let g = |y: usize, x: usize| wf[(co * cin as usize + ci) * 9 + y * 3 + x] as f64;
+                let mut gg = [[0f64; 3]; 6];
+                for (i, row) in gg.iter_mut().enumerate() {
+                    for (x, v) in row.iter_mut().enumerate() {
+                        *v = (0..3).map(|y| G[i][y] * g(y, x)).sum();
+                    }
+                }
+                for i in 0..6 {
+                    for j in 0..6 {
+                        let v: f64 = (0..3).map(|x| gg[i][x] * G[j][x]).sum();
+                        u[((i * 6 + j) * ci_n + ci) * np_u + co] = v as f32;
+                    }
+                }
+            }
+        }
+        (self.buf_f32(&u), cinp, np)
+    }
+    /// Winograd F(4x4,3x3) conv, stride 1: input transform to V `[36][cinp][tiles]`, one GEMM per transform point
+    /// against `buildu_wino`'s U (`c.weights`, `c.cinp`, `c.np`), output transform with bias, PReLU and the optional
+    /// residual. A quarter of the multiplies of the direct conv; the f32 V and M cost memory traffic, so the autotuner
+    /// decides per shape. `tm64`: the 64-tile GEMM block. `zero`: input channels known to be zero (skipped in 16s).
+    pub fn conv_wino(&self, c: &ConvArgs, tm64: bool, zero: (u32, u32), res: Option<&Tensor>) -> OpOutput {
+        debug_assert!(c.stride == 1);
+        let (h, w, cin, cout) = (c.x.h, c.x.w, c.cin, c.cout);
+        let tw = w.div_ceil(4);
+        let tiles = tw * h.div_ceil(4);
+        let tm = if tm64 { 64 } else { 128 };
+        let tiles_p = tiles.div_ceil(tm) * tm;
+        let (za, zb) = (zero.0.div_ceil(16), zero.1 / 16);
+        let zskip = if zb > za { za | zb << 16 } else { 0 };
+        let v = self.alloc_f32((36 * c.cinp * tiles_p) as usize);
+        let m = self.alloc_f32((36 * cout * tiles_p) as usize);
+        self.note_scratch(&v);
+        self.note_scratch(&m);
+        let out = self.alloc((cout * h * w) as usize);
+        debug_assert!(res.is_none_or(|r| r.is_plain() && r.c == cout && r.h == h && r.w == w));
+        let resb: &Buffer = res.map(|r| &*r.buf).unwrap_or(&self.ones);
+        let pin: [u32; 8] = [cin, h, w, tw, tiles, tiles_p, c.cinp, zskip];
+        let pg: [u32; 8] = [c.cinp, cout, c.np, tiles_p, zskip, 0, 0, 0];
+        let pout: [u32; 8] = [cout, h, w, tw, tiles, tiles_p, res.is_some() as u32, 0];
+        let s1 = self.compute_step("wino4_in", &[&c.x.buf], bytemuck::bytes_of(&pin), &v, (tiles_p / 64, c.cinp, 1));
+        let gemm = if tm64 { "wino_gemm64" } else { "wino_gemm" };
+        let s2 = self.compute_step(
+            gemm,
+            &[&v, c.weights],
+            bytemuck::bytes_of(&pg),
+            &m,
+            (cout.div_ceil(64), tiles_p / tm, 36),
+        );
+        let s3 = self.compute_step_ex(
+            "wino4_out",
+            &[&m, c.bias, c.slope],
+            bytemuck::bytes_of(&pout),
+            &out,
+            &[resb],
+            (tiles.div_ceil(64), cout, 1),
+        );
+        (Tensor { buf: out, c: cout, h, w, c0: 0, scale: 1.0 }, vec![s1, s2, s3])
+    }
     /// Pack weights tap-major for the direct kernels: kcol = tap * cinp + ci with cinp = ceil16(cin), so a 16-wide K
     /// block never straddles a (ky, kx) tap; N padded to the 64-channel tile. Returns the buffer, kp, np and cinp.
     pub fn buildb_tap(&self, wf: &[f32], cin: u32, cout: u32) -> (Rc<Buffer>, u32, u32, u32) {

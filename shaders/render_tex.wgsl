@@ -5,8 +5,8 @@ struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u3
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
-// pack_maps.wgsl: per quarter cell flow (4), visibility (3, 0), residual (3, 0, BGR)
-@group(0) @binding(3) var<storage, read> maps: array<vec4<f16>>;
+// pack_maps.wgsl: the quarter-cell maps, layer 0 flow (4), 1 visibility (3, 0), 2 residual (3, 0, BGR)
+@group(0) @binding(3) var maps: texture_2d_array<f32>;
 @group(0) @binding(6) var<storage, read> age: array<f16>;
 @group(0) @binding(7) var dst: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(8) var<uniform> pp: Par;
@@ -14,13 +14,9 @@ struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u3
 
 // motion and visibility are read this many quarter cells in from the border, where the network's own are unreliable
 const EDGE_Q: f32 = 4.0;
-fn bil4(v00: f32, v01: f32, v10: f32, v11: f32, fx: f32, fy: f32) -> f32 {
-    return (v00 * (1.0 - fx) + v01 * fx) * (1.0 - fy) + (v10 * (1.0 - fx) + v11 * fx) * fy;
-}
-fn q(buf_sel: u32, ch: u32, y0: u32, y1: u32, x0: u32, x1: u32, fx: f32, fy: f32) -> f32 {
-    let w = pp.wq;
-    return bil4(f32(maps[(y0 * w + x0) * 3u + buf_sel][ch]), f32(maps[(y0 * w + x1) * 3u + buf_sel][ch]),
-                f32(maps[(y1 * w + x0) * 3u + buf_sel][ch]), f32(maps[(y1 * w + x1) * 3u + buf_sel][ch]), fx, fy);
+// a map at quarter-cell position (x, y), bilinear and clamped at the border like the cells' own interpolation
+fn mq(layer: i32, x: f32, y: f32) -> vec4<f32> {
+    return textureSampleLevel(maps, samp, vec2<f32>((x + 0.5) / f32(pp.wq), (y + 0.5) / f32(pp.hq)), layer, 0.0);
 }
 // = grid_sample bilinear, align_corners=True, border padding, at pixel indices (x, y)
 fn sample(t: texture_2d<f32>, gx: f32, gy: f32) -> vec3<f32> {
@@ -68,17 +64,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x; let y = gid.y;
     if (x >= pp.w || y >= pp.h) { return; }
     let iy = (f32(y) + 0.5) * f32(pp.hq) / f32(pp.hp) - 0.5; let ix = (f32(x) + 0.5) * f32(pp.wq) / f32(pp.wp) - 0.5;
-    let qy0 = i32(floor(iy)); let qx0 = i32(floor(ix));
-    let fy = iy - f32(qy0); let fx = ix - f32(qx0);
-    let y0 = u32(clamp(qy0, 0, i32(pp.hq) - 1)); let y1 = u32(clamp(qy0 + 1, 0, i32(pp.hq) - 1));
-    let x0 = u32(clamp(qx0, 0, i32(pp.wq) - 1)); let x1 = u32(clamp(qx0 + 1, 0, i32(pp.wq) - 1));
     let my = clamp(iy, EDGE_Q, f32(pp.hq) - 1.0 - EDGE_Q); let mx = clamp(ix, EDGE_Q, f32(pp.wq) - 1.0 - EDGE_Q);
-    let my0 = i32(floor(my)); let mx0 = i32(floor(mx)); let mfy = my - f32(my0); let mfx = mx - f32(mx0);
-    let m_y0 = u32(clamp(my0, 0, i32(pp.hq) - 1)); let m_y1 = u32(clamp(my0 + 1, 0, i32(pp.hq) - 1));
-    let m_x0 = u32(clamp(mx0, 0, i32(pp.wq) - 1)); let m_x1 = u32(clamp(mx0 + 1, 0, i32(pp.wq) - 1));
-    let gxa = f32(x) + q(0u, 0u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsx * pp.sa; let gya = f32(y) + q(0u, 1u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsy * pp.sa;
-    let gxb = f32(x) + q(0u, 2u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsx * pp.sb; let gyb = f32(y) + q(0u, 3u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsy * pp.sb;
-    let v0 = q(1u, 0u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.vs; let v1 = q(1u, 1u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.vs; let v2 = q(1u, 2u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.vs;
+    let fl = mq(0, mx, my);
+    let gxa = f32(x) + fl.x * pp.fsx * pp.sa; let gya = f32(y) + fl.y * pp.fsy * pp.sa;
+    let gxb = f32(x) + fl.z * pp.fsx * pp.sb; let gyb = f32(y) + fl.w * pp.fsy * pp.sb;
+    let vv = mq(1, mx, my) * pp.vs;
+    let v0 = vv.x; let v1 = vv.y; let v2 = vv.z;
     let m = max(v0, max(v1, v2));
     let e0 = exp(v0 - m); let e1 = exp(v1 - m); let e2 = exp(v2 - m); let s = e0 + e1 + e2;
     var wa = (e0 + 0.5 * e2) / s * (2.0 - pp.sa); var wb = (e1 + 0.5 * e2) / s * (2.0 - pp.sb);
@@ -117,7 +108,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let sa = on_static(gxa, gya); let sb = on_static(gxb, gyb);
         if (sa && sb) { r_k = 0.0; raw = 1.0; } else if (sa) { r_k = 0.0; wa = 0.0; wb = 1.0; } else if (sb) { r_k = 0.0; wa = 1.0; wb = 0.0; }
     }
-    let res = vec3<f32>(q(2u, 2u, y0, y1, x0, x1, fx, fy), q(2u, 1u, y0, y1, x0, x1, fx, fy), q(2u, 0u, y0, y1, x0, x1, fx, fy));   // BGR -> RGB
+    let rr = mq(2, ix, iy);
+    let res = vec3<f32>(rr.z, rr.y, rr.x);   // BGR -> RGB
     var c = ca * wa + cb * wb + res * r_k;
     if (stillw > 0.0) {
         let here = vec2<i32>(i32(x), i32(y));
