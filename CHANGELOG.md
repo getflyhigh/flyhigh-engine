@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-11
+
 ### Fixed
 
 - The Pacer judges a change of the source rate on the trimmed mean of the last quarter second of frame intervals,
