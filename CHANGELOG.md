@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-11
+
 ### Added
 
 - `precise_motion` auto, with `precise_budget_ms` (default 4 ms): a stream builds with precise motion, times its pair
