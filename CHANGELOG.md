@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-12
+
 ### Changed
 
 - `k` 0 is auto and the default: a stream times the plain pair stage with two refinement passes at its warm-up and
