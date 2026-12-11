@@ -5,6 +5,11 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- The browser module's `autotune` passed `k` as given, so with `k` auto, the default since 0.18.0, it tuned a network
+  without refinement passes. It tunes the passes the session runs.
+
 ## [0.18.0] - 2026-12-12
 
 ### Changed

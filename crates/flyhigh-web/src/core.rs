@@ -331,7 +331,7 @@ impl FhEngine {
         let o: SessionOptionsJs = from_js(&options, "session options")?;
         let o = o.into_rust()?;
         let (iw, ih) = o.internal_size();
-        let req = TuneRequest { w: o.width, h: o.height, k: o.k, t: 0.5, iw, ih, reps: 8 };
+        let req = TuneRequest { w: o.width, h: o.height, k: o.resolved_k(), t: 0.5, iw, ih, reps: 8 };
         let (engine, model) = (self.inner.clone(), model.inner.clone());
         Ok(future_to_promise(async move {
             let table = autotune(engine.gpu(), model.blob(), model.ops(), &req).await;
