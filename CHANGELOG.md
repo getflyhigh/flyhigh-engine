@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-11
+
 ### Added
 
 - `precise_iterations` (C `FhSessionOptions.precise_iterations`, ABI 1.8; browser `preciseIterations`): the
