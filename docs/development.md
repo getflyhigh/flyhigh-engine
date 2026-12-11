@@ -53,7 +53,7 @@ Read only by the CLI tools and the kernel builders; library hosts set options th
 | `FH_NO_COOP=1` | `EngineOptions::tensor_cores = false` (the browser's kernels on native) |
 | `FH_COOP_ANY=1` | the cooperative-matrix kernels on a GPU of any vendor whose driver exposes 16 x 16 tiles, not only NVIDIA, where they are known to run. To try them on such a GPU: a driver may lose the device in them |
 | `FH_NO_AUTOTUNE=1` | `EngineOptions::autotune = false` |
-| `FH_GMHS=0\|1\|2` | repair level of `frames` / `bench` sessions (default 1) |
+| `FH_GMHS=0\|1\|2` | repair level of `frames` / `bench` sessions (default 0) |
 | `FH_CUBIC=0\|1` | render sampler of CLI sessions (default: the manifest's) |
 | `FH_TUNE_VERBOSE=1` | print every autotune decision |
 | `FH_TRY_ALL=1` | also time the kernels that never won on the RTX 5090 (direct64, tiledm32, tiled8p) |

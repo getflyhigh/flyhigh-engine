@@ -87,7 +87,7 @@ pub struct Options {
     pub internal: Option<(u32, u32)>,
     /// default Realtime
     pub mode: Mode,
-    /// periodic-structure repair: 0 off, 1 safe (default), 2 aggressive (drawn content)
+    /// periodic-structure repair: 0 off (default), 1 safe, 2 aggressive (drawn content)
     pub repair: u32,
     /// Video mode only: re-time elements animated on 2s (anime) onto a smooth trajectory (default off)
     pub cadence: bool,

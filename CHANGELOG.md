@@ -9,6 +9,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - The browser module's `autotune` passed `k` as given, so with `k` auto, the default since 0.18.0, it tuned a network
   without refinement passes. It tunes the passes the session runs.
+- The docs of `api::Options::repair`, `fh_options_init` and `FH_GMHS` still named repair 1 as the default; it is 0
+  since 0.18.0.
 
 ## [0.18.0] - 2026-12-12
 
