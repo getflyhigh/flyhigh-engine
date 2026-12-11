@@ -5,8 +5,11 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-11
+
 ### Added
 
+- `flyhigh-dev texbench --k`: the refinement passes of the timed pair stage.
 - `Gpu::gpu_time_for_budget_ms_async`, `Stream::probe_budget_ms` and `PRECISE_PROBE_RAMP_MS`: the timing the auto
   settings use, for a host that drives `precise_probe` and `precise_settle` itself.
 
@@ -17,13 +20,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   setting changed) often kept one pass, or gave precise motion up, on a GPU with room for them. The warm-up now
   submits runs back to back until one fits the budget or, for the first stage, until about 400 ms of GPU time has
   raised the clocks; a first stage over the budget adds up to that much to the warm-up.
-
 - The browser module's `autotune` passed `k` as given, so with `k` auto, the default since 0.18.0, it tuned a network
   without refinement passes. It tunes the passes the session runs.
 - The docs of `api::Options::repair`, `fh_options_init` and `FH_GMHS` still named repair 1 as the default; it is 0
   since 0.18.0.
 
-## [0.18.0] - 2026-12-12
+## [0.18.0] - 2026-12-11
 
 ### Changed
 
