@@ -1,7 +1,7 @@
 enable f16;
 // Fast render (option render "fast"): render.wgsl from the source textures straight to the output, static folded in
 // sa / sb / sr: linear-t reuse of t = 0.5 maps (option linear_t), 1 / 1 / 1 = as computed; R_t is BGR
-struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u32, fsx: f32, fsy: f32, vs: f32, min_age: f32, use_static: u32, sa: f32, sb: f32, sr: f32, cubic: u32, decisive: u32, tw: u32, _c: u32 };
+struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u32, fsx: f32, fsy: f32, vs: f32, min_age: f32, use_static: u32, sa: f32, sb: f32, sr: f32, cubic: u32, decisive: u32, tw: u32, mw: u32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -11,6 +11,7 @@ struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u3
 @group(0) @binding(7) var dst: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(8) var<uniform> pp: Par;
 @group(0) @binding(9) var<storage, read> tiles: array<f16>;   // age_tiles.wgsl
+@group(0) @binding(10) var<storage, read> smask: array<u32>;   // static_mask.wgsl
 
 // motion and visibility are read this many quarter cells in from the border, where the network's own are unreliable
 const EDGE_Q: f32 = 4.0;
@@ -51,6 +52,10 @@ fn inside(gx: f32, gy: f32) -> f32 {
 fn oldest(x: u32, y: u32) -> f32 { return f32(tiles[(y / 8u) * pp.tw + x / 8u]); }
 fn on_static(gx: f32, gy: f32) -> bool {
     let cx = i32(round(gx)); let cy = i32(round(gy));
+    // inside the frame the mask holds this test's answer; outside, the clamped neighbours are other pixels' and it runs
+    if (cx >= 0 && cx < i32(pp.w) && cy >= 0 && cy < i32(pp.h)) {
+        return ((smask[u32(cy) * pp.mw + u32(cx) / 32u] >> (u32(cx) % 32u)) & 1u) != 0u;
+    }
     if (oldest(u32(clamp(cx, 0, i32(pp.w) - 1)), u32(clamp(cy, 0, i32(pp.h) - 1))) < pp.min_age) { return false; }
     for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
         let xx = u32(clamp(cx + dx, 0, i32(pp.w) - 1)); let yy = u32(clamp(cy + dy, 0, i32(pp.h) - 1));

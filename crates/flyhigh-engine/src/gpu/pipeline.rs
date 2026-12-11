@@ -167,6 +167,7 @@ const KERNELS: &[&str] = &[
     "tconv88",
     "tconv8p",
     "wino4_in",
+    "static_mask",
     "wino4_out",
     "wino_gemm",
     "wino_gemm64",
@@ -262,6 +263,7 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         "fdirect64" => plain(include_str!("../../../../shaders/conv_fused_direct64.wgsl"), "main"),
         "skreduce" => plain(include_str!("../../../../shaders/splitk_reduce.wgsl"), "main"),
         "wino4_in" => plain(include_str!("../../../../shaders/wino4_in.wgsl"), "main"),
+        "static_mask" => plain(include_str!("../../../../shaders/static_mask.wgsl"), "main"),
         "wino4_out" => plain(include_str!("../../../../shaders/wino4_out.wgsl"), "main"),
         "wino_gemm" => plain(WINO_GEMM, "main"),
         "wino_gemm64" => {

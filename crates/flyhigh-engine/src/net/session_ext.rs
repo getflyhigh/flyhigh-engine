@@ -40,6 +40,7 @@ pub struct SessionExt {
     carry: Option<CarriedPair>,
     maps: Option<(wgpu::Texture, wgpu::TextureView)>,
     tile_step: std::cell::RefCell<Option<Step>>,
+    mask_step: std::cell::RefCell<Option<Step>>,
     lock_steps: std::cell::RefCell<Option<[Step; 1]>>,
 }
 type FastRenderCache = HashMap<(usize, usize, usize), (Step, Buffer, RenderTexParams)>;
@@ -68,7 +69,7 @@ struct RenderTexParams {
     cubic: u32,
     decisive: u32,
     tw: u32,
-    _c: u32,
+    mw: u32,
 }
 impl SessionExt {
     #[allow(clippy::too_many_arguments)]
@@ -169,6 +170,7 @@ impl SessionExt {
             carry: resources.carry.take(),
             maps: resources.maps.take(),
             tile_step: Default::default(),
+            mask_step: Default::default(),
             lock_steps: Default::default(),
         }
     }
@@ -242,7 +244,7 @@ impl SessionExt {
                 cubic: self.net.cubic as u32,
                 decisive: self.net.render_flags(),
                 tw: self.env.get("fast:tiles").map_or(0, |t| t.w),
-                _c: 0,
+                mw: self.env.get("fast:smask").map_or(0, |t| t.w),
             };
             let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("fh_render_tex_params"),
@@ -251,6 +253,7 @@ impl SessionExt {
             });
             let age_buf = age.map_or(&gpu.zero, |t| &t.buf);
             let tiles = self.env.get("fast:tiles").map_or(&gpu.zero, |t| &t.buf);
+            let smask = self.env.get("fast:smask").map_or(&gpu.zero, |t| &t.buf);
             let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fh_render_tex"),
                 layout: &gpu.pipeline("render_tex").get_bind_group_layout(0),
@@ -263,6 +266,7 @@ impl SessionExt {
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(out.1) },
                     wgpu::BindGroupEntry { binding: 8, resource: pb.binding() },
                     wgpu::BindGroupEntry { binding: 9, resource: tiles.binding() },
+                    wgpu::BindGroupEntry { binding: 10, resource: smask.binding() },
                 ],
             });
             let m = meta(
@@ -275,9 +279,10 @@ impl SessionExt {
                     Binding::Texture(self.w, self.h),
                     Binding::Params,
                     Binding::Buffer(tiles.size()),
+                    Binding::Buffer(smask.size()),
                 ],
                 bytemuck::bytes_of(&p),
-                [&**age_buf, &**tiles, &pb],
+                [&**age_buf, &**tiles, &**smask, &pb],
                 None,
             );
             (Step::Compute { pipe: "render_tex", bg, groups: workgroups_2d(self.w, self.h, 1), meta: m }, pb, p)
@@ -593,6 +598,21 @@ impl SessionExt {
                 let groups = workgroups_2d(tiles.w, tiles.h, 1);
                 gpu.compute_step("age_tiles", &[own], bytemuck::cast_slice(&p), &tiles.buf, groups)
             })));
+            if let Some(smask) = self.env.get("fast:smask") {
+                let mut c = self.mask_step.borrow_mut();
+                s.push(clone_step(c.get_or_insert_with(|| {
+                    let min_age = age.scale.to_bits();
+                    let p = [self.w, self.h, self.wp, tiles.w, smask.w, min_age, 0, 0];
+                    let groups = (1, self.h, 1);
+                    gpu.compute_step(
+                        "static_mask",
+                        &[&age.buf, &tiles.buf],
+                        bytemuck::cast_slice(&p),
+                        &smask.buf,
+                        groups,
+                    )
+                })));
+            }
         }
     }
     pub fn mid_steps(&self, gpu: &Gpu, slot: usize, out: &wgpu::TextureView) -> Vec<Step> {

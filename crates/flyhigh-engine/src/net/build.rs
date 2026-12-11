@@ -935,6 +935,11 @@ pub(crate) fn build_network_with(
             let (th, tw) = (hp / 8, wp / 8);
             let tiles = Tensor { buf: gpu.frame_state((th * tw) as usize), c: 1, h: th, w: tw, c0: 0, scale: 1.0 };
             env.insert("fast:tiles".into(), tiles);
+            // static_mask.wgsl: a u32 per 32 pixels of a row (rows of the padded frame; the kernels use the frame's)
+            let mw = wp.div_ceil(32);
+            debug_assert!(mw <= 256, "static_mask.wgsl holds rows up to 8192 pixels (the texture limit)");
+            let smask = gpu.frame_state((mw * hp) as usize * 4 / gpu.esize());
+            env.insert("fast:smask".into(), Tensor { buf: smask, c: 1, h: hp, w: mw, c0: 0, scale: 1.0 });
         }
         env.insert("render".into(), a.clone()); // no full-resolution render tensor on this path
         gpu.remember_tune(&cx.tune);
