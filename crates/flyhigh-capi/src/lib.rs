@@ -177,7 +177,7 @@ pub(crate) unsafe fn options_size_wh(host: *const u32) -> Result<(u32, u32), Str
     Ok(unsafe { (host.add(1).read(), host.add(2).read()) })
 }
 
-/// Options for `fh_generator_create`; start from `fh_options_init(&o, sizeof o, w, h)`. `k` 1..3 (0 = default 1);
+/// Options for `fh_generator_create`; start from `fh_options_init(&o, sizeof o, w, h)`. `k` 1..3 (0 = auto: two, one on the coarse level of precise motion);
 /// `internal_w/h` 0 = automatic (the 480-line rung for frames above 960 px, else the frame size); `mode` 0 = realtime,
 /// 1 = video (one frame of lookahead); `repair` 0/1/2 (default 1: a zero-filled struct turns repair OFF); `cadence` 0/1
 /// (video only); `render_sampling` 0 = the model's, 1 = bilinear, 2 = bicubic; `keep_static` 0/1 static protection

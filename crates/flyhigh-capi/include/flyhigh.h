@@ -311,10 +311,10 @@ int          fh_pacer_trace_json(const FhPacer* pacer, char* buf, size_t cap);  
 typedef struct FhOptions {
     uint32_t size;              /* sizeof the struct as the host built it: fh_options_init sets it */
     uint32_t width, height;     /* frame size (>= 64 x 64) */
-    uint32_t k;                 /* fine-flow iterations 1..3 (default 1; 0 = default) */
+    uint32_t k;                 /* fine-flow iterations 1..3; 0 = auto (default): 2, or 1 on the coarse level of precise motion (ABI 1.7) */
     uint32_t internal_w, internal_h;   /* network resolution; 0,0 = automatic (480-line rung above 960 px, else the frame) */
     uint32_t mode;              /* 0 realtime (default), 1 video (one frame of lookahead) */
-    uint32_t repair;            /* periodic-structure repair: 0 off, 1 safe (default), 2 aggressive (drawn content) */
+    uint32_t repair;            /* periodic-structure repair: 0 off (default from ABI 1.7), 1 safe, 2 aggressive (drawn content) */
     uint32_t cadence;           /* video mode only: 1 = re-time elements animated on 2s (default 0) */
     uint32_t render_sampling;   /* 0 = the model's (default), 1 = bilinear, 2 = bicubic */
     uint32_t keep_static;       /* 1 = static protection: pixels unchanged for static_frames frames (HUD, logos) are kept */

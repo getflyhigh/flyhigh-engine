@@ -11,7 +11,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   keeps them when the pair fits `precise_budget_ms`, else runs one; a session runs two. Two passes follow motion
   closer, at about a quarter more GPU time for the plain pair. Under `precise_motion` auto the steps continue below
   precise motion: three refinements, two, then the plain stage with two passes and one. A host that sets `k` keeps
-  it. C: `k = 0` and the new default from ABI 1.7.
+  it. `api::Options` (and `fh_generator_create`) default to auto as well, running two. C: `k = 0` and the new default
+  from ABI 1.7.
 - Periodic-structure repair is off by default (`repair` 0): it changed next to nothing on recorded games, video and
   drawn fences for about a tenth of the pair's GPU time. Drawn content can still ask for 1 or 2.
 

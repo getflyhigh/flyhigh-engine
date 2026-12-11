@@ -79,7 +79,8 @@ pub enum Mode {
 pub struct Options {
     pub width: u32,
     pub height: u32,
-    /// fine-flow iterations, 1..3 (default 1 = fastest; higher helps on hard motion)
+    /// fine-flow iterations, 1..3; 0 (default) = auto, as a Session runs it: two, or one on the coarse level of precise
+    /// motion
     pub k: u32,
     /// network resolution ("rung"); None = the frame size. Default: `default_internal` (480-line rung above 960 px).
     /// Keep it <= ~540p-equivalent: the model is scale-specific
@@ -126,7 +127,7 @@ impl Options {
         Options {
             width,
             height,
-            k: 1,
+            k: 0,
             internal,
             mode: Mode::Realtime,
             repair: DEFAULT_REPAIR,
@@ -142,10 +143,16 @@ impl Options {
     }
     pub fn tex_options(&self) -> TexOptions {
         let (iw, ih) = self.internal.unwrap_or((self.width, self.height));
+        let precise = crate::options::precise_default() != crate::PreciseMotion::Off
+            && crate::options::precise_applies(self.width, self.height);
         TexOptions {
             w: self.width,
             h: self.height,
-            k: self.k,
+            k: match self.k {
+                0 if precise => 1,
+                0 => 2,
+                k => k,
+            },
             iw,
             ih,
             mode: if self.mode == Mode::Video { TexMode::Video } else { TexMode::Realtime },
@@ -159,8 +166,7 @@ impl Options {
             linear_t: self.linear_t,
             protection_mask: false,
             near: crate::options::near_default(),
-            precise: crate::options::precise_default() != crate::PreciseMotion::Off
-                && crate::options::precise_applies(self.width, self.height),
+            precise,
             precise_iterations: crate::options::PRECISE_ITERATIONS,
         }
     }
