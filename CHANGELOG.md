@@ -5,6 +5,13 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Precise motion refines the motion three times on its 800-line picture instead of twice: small moving objects and
+  their edges follow the motion closer, at a sixth more GPU time for the pair. `precise_motion` auto steps down to two
+  refinements before it gives precise motion up, so a GPU that fitted precise motion before keeps it; the stream report
+  gives `precise_iterations`.
+
 ## [0.17.1] - 2026-12-11
 
 ### Fixed

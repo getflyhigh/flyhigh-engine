@@ -191,9 +191,12 @@ pub struct StreamReport {
     /// Precise motion in effect: on, or auto that kept it.
     #[serde(default)]
     pub precise_motion: bool,
-    /// The precise pair's GPU time measured at the warm-up under `precise_motion` auto; NaN without timestamps.
+    /// The precise pair's GPU time last measured at the warm-up under `precise_motion` auto; NaN without timestamps.
     #[serde(default)]
     pub precise_pair_ms: Option<f64>,
+    /// Fine iterations on the lifted level while precise motion is in effect, else 0.
+    #[serde(default)]
+    pub precise_iterations: u32,
 }
 
 /// What `PreciseMotion::Auto` needs until the warm-up has measured the precise pair: the plain generator to build
@@ -643,9 +646,11 @@ impl Stream {
     /// warms that up. Ends with `reset`. Nothing to do for the other settings or once settled. `precise_probe` and
     /// `precise_settle` are its two halves, for a host that must not hold the stream while the GPU time comes back.
     pub async fn settle_precise(&mut self, gpu: &Gpu) -> Result<()> {
-        let Some(steps) = self.precise_probe(gpu)? else { return Ok(()) };
-        let ms = gpu.gpu_time_ms_async(&steps, PRECISE_PROBE_RUNS).await;
-        self.precise_settle(gpu, ms)
+        while let Some(steps) = self.precise_probe(gpu)? {
+            let ms = gpu.gpu_time_ms_async(&steps, PRECISE_PROBE_RUNS).await;
+            self.precise_settle(gpu, ms)?;
+        }
+        Ok(())
     }
 
     /// The precise pair stage to time for `precise_settle` (the best of `PRECISE_PROBE_RUNS` runs, as
@@ -662,20 +667,31 @@ impl Stream {
     }
 
     /// Settles `precise_motion` auto with the GPU time of the precise pair, `ms` (NaN when the device cannot measure).
+    /// Within the budget precise motion stays. Over it, two iterations on the lifted level replace three and are timed
+    /// again (`precise_probe` has their pair); past that, or with nothing measured, the plain pair stage.
     pub fn precise_settle(&mut self, gpu: &Gpu, ms: f64) -> Result<()> {
         let Some(auto) = self.precise_auto.take() else { return Ok(()) };
         self.precise_pair_ms = Some(ms);
-        let keep = ms <= auto.budget_ms; // NaN, no timestamps to measure with, does not fit either
-        if !keep {
-            let mut gen = GenTex::new(gpu, auto.model.blob(), auto.model.ops(), auto.plain, auto.tune.as_ref())?;
-            gen.take_slots(&mut self.gen);
-            if let Some(mask) = auto.mask.borrow().as_deref() {
-                gen.write_mask(gpu, mask)?;
-            }
-            self.gen = gen;
-            self.warm_up_runs(gpu)?;
+        // NaN, no timestamps to measure with, does not fit either
+        if ms <= auto.budget_ms {
+            self.reset();
+            return Ok(());
         }
-        self.reset();
+        let fewer = ms.is_finite() && self.gen.opts.precise_iterations > 2;
+        let tex =
+            if fewer { TexOptions { precise_iterations: 2, ..self.gen.opts.clone() } } else { auto.plain.clone() };
+        let mut gen = GenTex::new(gpu, auto.model.blob(), auto.model.ops(), tex, auto.tune.as_ref())?;
+        gen.take_slots(&mut self.gen);
+        if let Some(mask) = auto.mask.borrow().as_deref() {
+            gen.write_mask(gpu, mask)?;
+        }
+        self.gen = gen;
+        self.warm_up_runs(gpu)?;
+        if fewer {
+            self.precise_auto = Some(auto);
+        } else {
+            self.reset();
+        }
         Ok(())
     }
 
@@ -817,6 +833,7 @@ impl Stream {
             camera_warp: self.warp.as_ref().map(|w| w.report()),
             precise_motion: o.precise,
             precise_pair_ms: self.precise_pair_ms,
+            precise_iterations: if o.precise { o.precise_iterations } else { 0 },
         }
     }
 }

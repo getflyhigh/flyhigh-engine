@@ -97,9 +97,10 @@ returns 1 written, 0 the source frame is enough (t = 0 without re-timing, or a h
 `fh_stream_reset` (seek, decoder gap), `fh_stream_report_json`. Details: [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 Precise motion by budget (ABI 1.6): `precise_motion = 2` in `FhSessionOptions` with `precise_budget_ms` (0 = 4 ms).
-`fh_stream_warm_up` times the precise pair and keeps precise motion when it fits the budget, else rebuilds the stream
-with the plain pair stage; slots, imported textures and the mask stay. The report's `precise_motion` and
-`precise_pair_ms` say what it chose and why. A device without GPU timestamps runs the plain pair stage.
+`fh_stream_warm_up` times the precise pair and keeps precise motion when it fits the budget. Over it, the motion is
+refined twice instead of three times and timed again, and past that the stream is rebuilt with the plain pair stage;
+slots, imported textures and the mask stay. The report's `precise_motion`, `precise_iterations` and `precise_pair_ms`
+say what it chose and why. A device without GPU timestamps runs the plain pair stage.
 
 Camera warp (games): `fh_stream_mouse(st, engine, t_ms, dx, dy)` per mouse event, on the clock of `pts` (arrival
 times in host ms), `fh_stream_set_mouse_captured(st, 0 / 1)`, and at present time

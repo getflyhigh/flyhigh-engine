@@ -168,11 +168,34 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
 
     let mut s = open(1e6);
     s.warm_up(&e.gpu).unwrap();
+    let r = s.report();
     assert_eq!(
-        s.report().precise_motion,
-        e.gpu.timestamps,
+        r.precise_motion, e.gpu.timestamps,
         "within the budget precise motion stays, where the device can time it"
     );
+    assert_eq!(r.precise_iterations, if e.gpu.timestamps { 3 } else { 0 }, "with three iterations");
+
+    // the steps, with the pair times given instead of measured
+    let mut s = open(4.0);
+    assert!(s.precise_probe(&e.gpu).unwrap().is_some());
+    s.precise_settle(&e.gpu, 9.0).unwrap();
+    assert_eq!(
+        (s.report().precise_motion, s.report().precise_iterations),
+        (true, 2),
+        "over the budget: two iterations"
+    );
+    assert!(s.precise_probe(&e.gpu).unwrap().is_some(), "timed again");
+    s.precise_settle(&e.gpu, 5.0).unwrap();
+    assert_eq!((s.report().precise_motion, s.report().precise_iterations), (false, 0), "still over: the plain stage");
+    assert!(s.precise_probe(&e.gpu).unwrap().is_none(), "settled");
+    let mut s = open(4.0);
+    assert!(s.precise_probe(&e.gpu).unwrap().is_some());
+    s.precise_settle(&e.gpu, 3.0).unwrap();
+    assert_eq!(s.report().precise_iterations, 3, "a pair within the budget keeps three");
+    let mut s = open(4.0);
+    assert!(s.precise_probe(&e.gpu).unwrap().is_some());
+    s.precise_settle(&e.gpu, f64::NAN).unwrap();
+    assert!(!s.report().precise_motion, "nothing measured: the plain stage at once");
 }
 
 #[test]

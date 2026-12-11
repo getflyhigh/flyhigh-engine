@@ -72,6 +72,8 @@ pub struct TexOptions {
     pub near: bool,
     /// precise motion (`SessionOptions::precise_motion`): the two-level pair stage; `iw` x `ih` is its fine level
     pub precise: bool,
+    /// fine iterations on the lifted level of precise motion (`options::PRECISE_ITERATIONS`)
+    pub precise_iterations: u32,
 }
 impl TexOptions {
     /// defaults: k 1, internal size `default_internal`, realtime, repair `DEFAULT_REPAIR`, no cadence, model sampler,
@@ -98,6 +100,7 @@ impl TexOptions {
             protection_mask: false,
             near: crate::options::near_default(),
             precise,
+            precise_iterations: crate::options::PRECISE_ITERATIONS,
         }
     }
 }
@@ -303,8 +306,8 @@ impl GenTex {
             // render_tex has no three-pair gate, and the ungated still test smears textured pans
             still: crate::options::still_default() && opts.mode == TexMode::Realtime && !opts.fast_render,
             near: opts.near,
-            cascade: crate::options::cascade_for(opts.precise).0,
-            cascade_iters: crate::options::cascade_for(opts.precise).1,
+            cascade: crate::options::cascade_for(opts.precise, opts.precise_iterations).0,
+            cascade_iters: crate::options::cascade_for(opts.precise, opts.precise_iterations).1,
         };
         let mut sess = Vec::new();
         let mut resources = PlanResources::default();

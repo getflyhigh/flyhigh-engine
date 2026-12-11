@@ -734,12 +734,12 @@ impl FhStream {
     pub fn settle_precise(&self) -> js_sys::Promise {
         let (gpu, inner) = (self.gpu.clone(), self.inner.clone());
         future_to_promise(async move {
-            let steps = inner.borrow_mut().precise_probe(&gpu).map_err(err)?;
-            if let Some(steps) = steps {
+            loop {
+                let steps = inner.borrow_mut().precise_probe(&gpu).map_err(err)?;
+                let Some(steps) = steps else { return Ok(JsValue::UNDEFINED) };
                 let ms = gpu.gpu_time_ms_async(&steps, PRECISE_PROBE_RUNS).await;
                 inner.borrow_mut().precise_settle(&gpu, ms).map_err(err)?;
             }
-            Ok(JsValue::UNDEFINED)
         })
     }
 

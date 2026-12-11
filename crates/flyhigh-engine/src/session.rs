@@ -38,8 +38,9 @@ pub enum RenderSampling {
 pub enum PreciseMotion {
     Off,
     On,
-    /// A Stream measures the precise pair at its warm-up and keeps it when the pair fits `precise_budget_ms`, else
-    /// runs the plain pair stage; a Session runs it as `On`.
+    /// A Stream measures the precise pair at its warm-up and keeps it when the pair fits `precise_budget_ms`, with two
+    /// iterations on the lifted level instead of three when only those fit, else runs the plain pair stage; a Session
+    /// runs it as `On`.
     Auto,
 }
 
@@ -132,8 +133,9 @@ pub struct SessionOptions {
     /// Frames above 1280 px on the long side: the motion is found on a 400-line picture and refined on an 800-line
     /// one (`internal` `Auto` picks that size), instead of one pass at 480 lines. More precise motion for more GPU time:
     /// with `fast_render` (and `linear_t`) only the pair stage costs more, each generated frame costs the same. No effect
-    /// on smaller frames. `auto`: a Stream keeps it when its pair fits `precise_budget_ms` (measured at the warm-up),
-    /// else runs the plain pair stage. The environment variable `FH_PRECISE` (1 or auto) sets the default.
+    /// on smaller frames. The motion is refined three times on the 800-line picture. `auto`: a Stream keeps it when its
+    /// pair fits `precise_budget_ms` (measured at the warm-up), refined twice when only that fits, else runs the plain
+    /// pair stage. The environment variable `FH_PRECISE` (1 or auto) sets the default.
     #[option(default = "off", values = "on, off, auto", c = "precise_motion (0 off, 1 on, 2 auto)")]
     pub precise_motion: PreciseMotion,
     /// With `precise_motion` auto: the most GPU time a precise pair may take, in milliseconds, for a Stream to keep it.
@@ -231,8 +233,8 @@ impl SessionOptions {
             decisive: crate::options::decisive_default(),
             still: crate::options::still_default() && !self.fast_render,
             near: self.nearest_source,
-            cascade: crate::options::cascade_for(self.precise()).0,
-            cascade_iters: crate::options::cascade_for(self.precise()).1,
+            cascade: crate::options::cascade_for(self.precise(), crate::options::PRECISE_ITERATIONS).0,
+            cascade_iters: crate::options::cascade_for(self.precise(), crate::options::PRECISE_ITERATIONS).1,
         }
     }
 
@@ -262,6 +264,7 @@ impl SessionOptions {
             protection_mask: self.protection_mask,
             near: self.nearest_source,
             precise: self.precise(),
+            precise_iterations: crate::options::PRECISE_ITERATIONS,
         }
     }
 }

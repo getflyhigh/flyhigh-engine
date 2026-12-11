@@ -161,6 +161,7 @@ impl Options {
             near: crate::options::near_default(),
             precise: crate::options::precise_default() != crate::PreciseMotion::Off
                 && crate::options::precise_applies(self.width, self.height),
+            precise_iterations: crate::options::PRECISE_ITERATIONS,
         }
     }
 }
