@@ -180,6 +180,38 @@ impl<'a> BuildCtx<'a> {
     }
 }
 
+/// The env name of convex upsampling's weights made from hidden state `h` in the pair stage.
+fn convex_key(h: &str) -> String {
+    format!("convex:w:{h}")
+}
+
+/// Convex upsampling's per-cell weights: a 3x3 conv of the hidden state to 36 channels (9 neighbours x 4 sub-cells).
+fn convex_weights(cx: &mut BuildCtx, h: &Tensor) -> OpOutput {
+    let g = cx.gpu;
+    let ub = cx.wb("up.w.bias");
+    if !g.coop && std::env::var_os("FH_NAIVE").is_some() {
+        let uw = cx.wb("up.w.weight");
+        let raw = ConvArgs {
+            x: h,
+            weights: &uw,
+            bias: &ub,
+            slope: &ub,
+            cin: h.c,
+            cout: 36,
+            kp: 0,
+            np: 0,
+            cinp: 0,
+            stride: 1,
+        };
+        return g.conv(&raw, 0);
+    }
+    let ones = g.ones.clone();
+    cx.conv_pick(
+        &ConvOp { x: h, weight: "up.w.weight", bias: &ub, slope: &ones, cin: h.c, cout: 36, stride: 1, zero: (0, 0) },
+        None,
+    )
+}
+
 // while alive, a sized output gets a never-written buffer; unsized, the arena hands out nothing
 struct FreshOutput<'a> {
     gpu: &'a Gpu,
@@ -485,38 +517,14 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                 )
             }
             "convex_upsample" => {
-                let (h, x) = (mat(t(env, 0), plan), mat(t(env, 1), plan));
-                let ub = cx.wb("up.w.bias");
-                let (wt36, mut s1) = if !g.coop && std::env::var_os("FH_NAIVE").is_some() {
-                    let uw = cx.wb("up.w.weight");
-                    let raw = ConvArgs {
-                        x: &h,
-                        weights: &uw,
-                        bias: &ub,
-                        slope: &ub,
-                        cin: h.c,
-                        cout: 36,
-                        kp: 0,
-                        np: 0,
-                        cinp: 0,
-                        stride: 1,
-                    };
-                    g.conv(&raw, 0)
-                } else {
-                    let ones = g.ones.clone();
-                    cx.conv_pick(
-                        &ConvOp {
-                            x: &h,
-                            weight: "up.w.weight",
-                            bias: &ub,
-                            slope: &ones,
-                            cin: h.c,
-                            cout: 36,
-                            stride: 1,
-                            zero: (0, 0),
-                        },
-                        None,
-                    )
+                // the pair stage made the weights already where the hidden state came from it
+                let (wt36, mut s1, x) = match env.get(&convex_key(&ins[0])).cloned() {
+                    Some(w) => (w, Vec::new(), mat(t(env, 1), plan)),
+                    None => {
+                        let (h, x) = (mat(t(env, 0), plan), mat(t(env, 1), plan));
+                        let (w, s) = convex_weights(cx, &h);
+                        (w, s, x)
+                    }
                 };
                 let (o, s2) = g.convex(&wt36, &x);
                 s1.extend(s2);
@@ -828,6 +836,23 @@ pub(crate) fn build_network_with(
                 k.sort();
                 k
             }),
+        }
+    }
+    // convex upsampling's weights read the hidden state, not t: made once a pair instead of in every mid plan run
+    if plan_mid.is_some() {
+        let mid = &body[ms..];
+        for (i, op) in mid.iter().enumerate() {
+            if op["op"] != "convex_upsample" || !op["cond"].is_null() {
+                continue;
+            }
+            let h_name = names(op, "in")[0].clone();
+            let redefined = mid[..i].iter().any(|o| names(o, "out").contains(&h_name));
+            let Some(h) = env.get(&h_name).cloned().filter(|_| !redefined) else { continue };
+            let (h, s) = gpu.mat(&h);
+            plan.extend(s);
+            let (w, s) = convex_weights(&mut cx, &h);
+            plan.extend(s);
+            env.insert(convex_key(&h_name), w);
         }
     }
     let (pair_live, pair_used): (HashSet<_>, HashSet<_>) = if gpu.workspace.borrow().is_some() {
