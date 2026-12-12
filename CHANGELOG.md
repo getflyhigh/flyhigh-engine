@@ -8,10 +8,10 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 ### Fixed
 
 - Precise motion could stop at its first pair with a validation error (one buffer bound for reading and for writing
-  in one dispatch) on some GPUs, seen on GeForce RTX 20 and 30 series: the fine block's fused input was built when
-  the run's output had been given the buffer of a source the run reads. Such a run keeps its separate steps. Since
-  0.17.0. On Turing GPUs the fused input rounds a few values one f16 step apart from the separate steps, not bit for
-  bit as 0.17.0 said.
+  in one dispatch) on some GPUs, seen on GeForce GTX 16, RTX 20 and RTX 30 series: the fine block's fused input was
+  built when the run's output had been given the buffer of a source the run reads. Such a run keeps its separate
+  steps. Since 0.17.0. On Turing GPUs the fused input rounds a few values one f16 step apart from the separate steps,
+  not bit for bit as 0.17.0 said.
 
 ## [0.20.0] - 2026-12-12
 
