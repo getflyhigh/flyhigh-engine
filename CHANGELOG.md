@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-12
+
 ### Added
 
 - `SessionOptions::refine` (C `FhSessionOptions.skip_refine` in place of `reserved`, ABI 1.9; browser `refine`, Python
