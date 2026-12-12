@@ -197,6 +197,12 @@ fn match_run(s: &[Step]) -> Option<Run> {
     // the arena may hand the run's output the buffer of an intermediate it no longer needs (a luma the SAD has read):
     // the fused kernels write that buffer whole, so it is not an intermediate anything later could miss
     internal.retain(|b| !same(b, &out));
+    // or the buffer of a source `fine_b` reads (features a warp has read): one dispatch cannot read and write a buffer.
+    // The images only `fine_a` reads, a dispatch earlier.
+    let reads = [&wa.buffers[0], &wb.buffers[0], flow, &cat.buffers[5]];
+    if reads.iter().any(|b| b.raw() == out.raw()) {
+        return None;
+    }
     Some(Run {
         len,
         internal,
