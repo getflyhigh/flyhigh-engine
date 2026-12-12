@@ -36,6 +36,11 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   (`static_mask`) instead of up to nine ages around it, which cost the most once ages build up under a HUD. Frames
   unchanged.
 
+### Fixed
+
+- The fine block's fused input (`fine_a`, `fine_b`) was left out of a plan whose concat output had been given the
+  buffer of an intermediate of the same run; the plan then ran the separate steps it replaces. Frames unchanged.
+
 ## [0.19.0] - 2026-12-11
 
 ### Added

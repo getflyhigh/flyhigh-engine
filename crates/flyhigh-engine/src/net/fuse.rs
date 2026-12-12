@@ -194,6 +194,9 @@ fn match_run(s: &[Step]) -> Option<Run> {
         }
         None => (cat.buffers[7].clone(), None, 8),
     };
+    // the arena may hand the run's output the buffer of an intermediate it no longer needs (a luma the SAD has read):
+    // the fused kernels write that buffer whole, so it is not an intermediate anything later could miss
+    internal.retain(|b| !same(b, &out));
     Some(Run {
         len,
         internal,
