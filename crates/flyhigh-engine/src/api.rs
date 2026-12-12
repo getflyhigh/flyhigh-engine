@@ -172,6 +172,7 @@ impl Options {
             precise,
             precise_iterations: crate::options::PRECISE_ITERATIONS,
             refine: self.refine,
+            static_half: false,
         }
     }
 }

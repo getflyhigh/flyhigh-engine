@@ -241,6 +241,8 @@ pub struct NetOpts {
     pub cascade_iters: [u32; 3],
     /// the residual head of the t-dependent network (the graph's `use_refine` ops); off, a zero residual
     pub refine: bool,
+    /// static protection on 2 x 2 cells of the frame (`StaticProtection::cell`), the fast render only
+    pub static_half: bool,
 }
 /// The default of `SessionOptions::precise_motion`: off; FH_PRECISE=1 turns it on, FH_PRECISE=auto to auto.
 pub fn precise_default() -> crate::PreciseMotion {
@@ -339,6 +341,7 @@ impl NetOpts {
             cascade: cascade_for(false, PRECISE_ITERATIONS).0,
             cascade_iters: cascade_for(false, PRECISE_ITERATIONS).1,
             refine: true,
+            static_half: false,
         }
     }
     /// The render's mode word (render.wgsl / render_tex.wgsl): bit 0 decisive blend, bit 1 still test, bit 2
@@ -396,7 +399,7 @@ mod tests {
         assert_eq!(session.iter().find(|o| o.name == "k").map(|o| o.default.as_str()), Some("0 (auto)"));
         assert_eq!(
             session.iter().find(|o| o.name == "static_protection").map(|o| o.default.as_str()),
-            Some("frames 8, tolerance 4")
+            Some("frames 8, tolerance 4, cell 1")
         );
     }
 

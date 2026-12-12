@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define FH_ABI_MAJOR 1
-#define FH_ABI_MINOR 9
+#define FH_ABI_MINOR 10
 void         fh_abi_version(uint32_t* major, uint32_t* minor);
 /* ABI 1.4: the GPU scheduling priority of the whole process, 0 normal, 1 realtime (ahead of a game's frames). 1 set,
  * 0 where the platform has no such control (only Windows has), -1 error */
@@ -99,6 +99,9 @@ typedef struct FhSessionOptions {
                                     down (ABI 1.8): a host that remembers the stage a device kept skips timing the ones above */
     uint32_t skip_refine;       /* 1 = leave the residual head of the t-dependent network out: cheaper on slow GPUs, a
                                    little softer on drawn content (ABI 1.9; 0 runs it, the default) */
+    uint32_t static_cell;       /* 2 = static protection tests and keeps cells of 2 x 2 pixels: a quarter of its GPU time,
+                                   fast_render only, no protection_mask (ABI 1.10; 0 or 1 = each pixel, the default) */
+    uint32_t reserved;          /* 0 */
 } FhSessionOptions;
 
 int          fh_session_options_init(FhSessionOptions* out, size_t size, uint32_t width, uint32_t height);

@@ -380,7 +380,7 @@ It gives live totals and lifetime high-water marks, both overall and for each ca
   engine, just above wgpu's smallest allocator block so that it gets a block of its own (half full with one model).
 - `frame_state`: what the plans keep from pair to pair at the frame's size: static protection's counters (two f16
   planes on the fast render, three on the exact one), its age plane and tiles, the protection mask. Per pair
-  session: 12.6 MB at 1080p on the fast render.
+  session: 12.6 MB at 1080p on the fast render, a quarter of the planes with 2 x 2 cells.
 - `cadence_scratch`: the separate re-timing composite buffers. The video pair plans (three with cadence, two
   without) and their retained maps are counted in the plan categories, so compare realtime, video, and video with
   cadence at the same settings.
@@ -530,6 +530,12 @@ a change. The age pass reads the marks instead of the sources and looks for moti
 within four tiles) only where a tile near it changed: on a still picture that search was most of the cost. The lock
 pass looks at the tiles around once per tile, and every tile's largest age comes from the age and lock passes, so the
 render's tile maxima (`age_tiles.wgsl`) read 3 x 3 tiles instead of every age. The frames are the same bit for bit.
+
+On GPUs that cannot afford it per pixel, the fast render runs all of this on cells of 2 x 2 pixels
+(`StaticProtection::cell` 2, a stage `k` auto steps to): a cell changed where any of its four pixels did, the age
+pass's flat-colour test reads the cells' means (one bilinear sample at a cell's centre), its motion search reaches as
+far in pixels, and the render looks up each pixel's cell. A quarter of the positions; what a cell keeps is coarser at
+an overlay's edge, where a pixel of the moving picture next to a held one may be held with it.
 
 ## Camera warp
 

@@ -686,16 +686,21 @@ pub(crate) fn build_network_with(
     let fast = net.fast_render && internal;
     let static_frames = net.protecting_age();
     let static_p = StaticParams::new(net, wp, hp, wp, hp);
+    let half = net.static_half && net.fast_render && !net.protection_mask;
+    let (swp, shp) = if half { (wp / 2, hp / 2) } else { (wp, hp) };
     // it persists across pairs: a zeroed buffer outside the arena
-    let static_age = net.protects().then(|| gpu.frame_state((wp * hp) as usize));
+    let static_age = net.protects().then(|| gpu.frame_state((swp * shp) as usize));
     // counters of unchanged pairs and of moving surroundings; keep_static_age_tex.wgsl packs both in one plane
     let planes = if net.fast_render { 2 } else { 3 };
-    let tile_locks = wp.div_ceil(8) * hp.div_ceil(8);
+    let tile_locks = swp.div_ceil(8) * shp.div_ceil(8);
     let static_state = static_age.as_ref().map(|_| {
-        resources.static_state.get_or_insert_with(|| gpu.frame_state((planes * wp * hp + tile_locks) as usize)).clone()
+        resources
+            .static_state
+            .get_or_insert_with(|| gpu.frame_state((planes * swp * shp + tile_locks) as usize))
+            .clone()
     });
     if let Some(st) = &static_state {
-        env.insert("static:state".into(), Tensor { buf: st.clone(), c: planes, h: hp, w: wp, c0: 0, scale: 1.0 });
+        env.insert("static:state".into(), Tensor { buf: st.clone(), c: planes, h: shp, w: swp, c0: 0, scale: 1.0 });
     }
     let mask =
         net.protection_mask.then(|| resources.mask.get_or_insert_with(|| gpu.frame_state((wp * hp) as usize)).clone());
@@ -956,16 +961,16 @@ pub(crate) fn build_network_with(
         if let Some(age) = &static_age {
             env.insert(
                 "fast:age".into(),
-                Tensor { buf: age.clone(), c: 1, h: hp, w: wp, c0: 0, scale: static_frames as f32 },
+                Tensor { buf: age.clone(), c: 1, h: shp, w: swp, c0: 0, scale: static_frames as f32 },
             );
-            let (th, tw) = (hp / 8, wp / 8);
+            let (th, tw) = (shp / 8, swp / 8);
             let tiles = Tensor { buf: gpu.frame_state((th * tw) as usize), c: 1, h: th, w: tw, c0: 0, scale: 1.0 };
             env.insert("fast:tiles".into(), tiles);
             // static_mask.wgsl: a u32 per 32 pixels of a row (rows of the padded frame; the kernels use the frame's)
-            let mw = wp.div_ceil(32);
+            let mw = swp.div_ceil(32);
             debug_assert!(mw <= 256, "static_mask.wgsl holds rows up to 8192 pixels (the texture limit)");
-            let smask = gpu.frame_state((mw * hp) as usize * 4 / gpu.esize());
-            env.insert("fast:smask".into(), Tensor { buf: smask, c: 1, h: hp, w: mw, c0: 0, scale: 1.0 });
+            let smask = gpu.frame_state((mw * shp) as usize * 4 / gpu.esize());
+            env.insert("fast:smask".into(), Tensor { buf: smask, c: 1, h: shp, w: mw, c0: 0, scale: 1.0 });
         }
         env.insert("render".into(), a.clone()); // no full-resolution render tensor on this path
         gpu.remember_tune(&cx.tune);

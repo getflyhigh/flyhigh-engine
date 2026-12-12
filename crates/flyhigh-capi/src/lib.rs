@@ -88,7 +88,7 @@ pub(crate) unsafe fn write_json(s: &str, buf: *mut c_char, cap: usize) -> i32 {
 /// The C ABI (`FH_ABI_MAJOR` / `FH_ABI_MINOR` in flyhigh.h). The major changes when a struct's layout or a function's
 /// meaning changes, the minor when something is added: a host built for (M, m) runs on (M, m') with m' >= m.
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 9;
+pub const ABI_MINOR: u32 = 10;
 
 /// # Safety
 /// `major` and `minor` are null or point to writable `uint32_t`.

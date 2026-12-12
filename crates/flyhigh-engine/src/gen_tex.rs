@@ -76,6 +76,8 @@ pub struct TexOptions {
     pub precise_iterations: u32,
     /// the residual head of the t-dependent network
     pub refine: bool,
+    /// Static protection on 2 x 2 cells of the frame (`StaticProtection::cell` 2), a stage `k` auto steps down to.
+    pub static_half: bool,
 }
 impl TexOptions {
     /// defaults: k 1, internal size `default_internal`, realtime, repair `DEFAULT_REPAIR`, no cadence, model sampler,
@@ -104,6 +106,7 @@ impl TexOptions {
             precise,
             precise_iterations: crate::options::PRECISE_ITERATIONS,
             refine: true,
+            static_half: false,
         }
     }
 }
@@ -312,6 +315,7 @@ impl GenTex {
             cascade: crate::options::cascade_for(opts.precise, opts.precise_iterations).0,
             cascade_iters: crate::options::cascade_for(opts.precise, opts.precise_iterations).1,
             refine: opts.refine,
+            static_half: opts.static_half,
         };
         let mut sess = Vec::new();
         let mut resources = PlanResources::default();

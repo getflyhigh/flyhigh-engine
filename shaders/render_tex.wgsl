@@ -1,7 +1,7 @@
 enable f16;
 // Fast render (option render "fast"): render.wgsl from the source textures straight to the output, static folded in
 // sa / sb / sr: linear-t reuse of t = 0.5 maps (option linear_t), 1 / 1 / 1 = as computed; R_t is BGR
-struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u32, fsx: f32, fsy: f32, vs: f32, min_age: f32, use_static: u32, sa: f32, sb: f32, sr: f32, cubic: u32, decisive: u32, tw: u32, mw: u32 };
+struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u32, fsx: f32, fsy: f32, vs: f32, min_age: f32, use_static: u32, sa: f32, sb: f32, sr: f32, cubic: u32, decisive: u32, tw: u32, mw: u32, ss: u32, sw: u32, sh: u32, swp: u32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -50,17 +50,19 @@ fn inside(gx: f32, gy: f32) -> f32 {
     return clamp(min(min(gx, f32(pp.w) - 1.0 - gx), min(gy, f32(pp.h) - 1.0 - gy)) + 1.0, 0.0, 1.0);
 }
 // the largest age within a pixel of (x, y), or more: every age read around a position inside the frame is covered
+// the static plane is the frame's pixels or its 2 x 2 cells (ss = 1, the half-resolution protection): x, y in its cells
 fn oldest(x: u32, y: u32) -> f32 { return f32(tiles[(y / 8u) * pp.tw + x / 8u]); }
 fn on_static(gx: f32, gy: f32) -> bool {
     let cx = i32(round(gx)); let cy = i32(round(gy));
-    // inside the frame the mask holds this test's answer; outside, the clamped neighbours are other pixels' and it runs
+    let sx = cx >> pp.ss; let sy = cy >> pp.ss;
+    // inside the frame the mask holds this test's answer; outside, the clamped neighbours are other cells' and it runs
     if (cx >= 0 && cx < i32(pp.w) && cy >= 0 && cy < i32(pp.h)) {
-        return ((smask[u32(cy) * pp.mw + u32(cx) / 32u] >> (u32(cx) % 32u)) & 1u) != 0u;
+        return ((smask[u32(sy) * pp.mw + u32(sx) / 32u] >> (u32(sx) % 32u)) & 1u) != 0u;
     }
-    if (oldest(u32(clamp(cx, 0, i32(pp.w) - 1)), u32(clamp(cy, 0, i32(pp.h) - 1))) < pp.min_age) { return false; }
+    if (oldest(u32(clamp(sx, 0, i32(pp.sw) - 1)), u32(clamp(sy, 0, i32(pp.sh) - 1))) < pp.min_age) { return false; }
     for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
-        let xx = u32(clamp(cx + dx, 0, i32(pp.w) - 1)); let yy = u32(clamp(cy + dy, 0, i32(pp.h) - 1));
-        if (f32(age[yy * pp.wp + xx]) >= pp.min_age) { return true; }
+        let xx = u32(clamp(sx + dx, 0, i32(pp.sw) - 1)); let yy = u32(clamp(sy + dy, 0, i32(pp.sh) - 1));
+        if (f32(age[yy * pp.swp + xx]) >= pp.min_age) { return true; }
     } }
     return false;
 }
@@ -122,10 +124,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         c = mix(c, 0.5 * (textureLoad(tex_a, here, 0).rgb + textureLoad(tex_b, here, 0).rgb), stillw);
     }
     // both weights below are zero unless a source stood on a protected pixel or this one is within two pairs of it
-    if (pp.use_static != 0u && (raw > 0.0 || oldest(x, y) > pp.min_age - 2.0)) {
+    let sx = x >> pp.ss; let sy = y >> pp.ss;
+    if (pp.use_static != 0u && (raw > 0.0 || oldest(sx, sy) > pp.min_age - 2.0)) {
         let own = 0.5 * (textureLoad(tex_a, vec2<i32>(i32(x), i32(y)), 0).rgb + textureLoad(tex_b, vec2<i32>(i32(x), i32(y)), 0).rgb);
         c = mix(c, own, raw);
-        let k = clamp((f32(age[y * pp.wp + x]) - pp.min_age + 2.0) / 2.0, 0.0, 1.0);
+        let k = clamp((f32(age[sy * pp.swp + sx]) - pp.min_age + 2.0) / 2.0, 0.0, 1.0);
         c = mix(c, own, k);
     }
     textureStore(dst, vec2<i32>(i32(x), i32(y)), vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));

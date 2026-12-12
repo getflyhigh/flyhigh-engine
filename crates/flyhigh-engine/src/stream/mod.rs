@@ -201,6 +201,10 @@ pub struct StreamReport {
     /// The residual head of the t-dependent network runs (`SessionOptions::refine`, or a stage auto kept without it).
     #[serde(default = "yes")]
     pub refine: bool,
+    /// Pixels a side of what static protection tests and keeps (`StaticProtection::cell`: 1, or 2 where the options or
+    /// a stage auto kept below one pass without the residual head ask for it), 0 without static protection.
+    #[serde(default)]
+    pub static_cell: u32,
 }
 
 fn yes() -> bool {
@@ -312,6 +316,16 @@ impl Stream {
     pub fn open(engine: &Engine, model: &Model, session: &SessionOptions, opts: &StreamOptions) -> Result<Stream> {
         session.validate()?;
         let mut tiers: VecDeque<TexOptions> = session.tiers().into();
+        // cadence smoothing renders at full resolution, where the protection stays per pixel: the stage that only
+        // halves it would cost the same as the one before
+        if opts.cadence {
+            let all: Vec<TexOptions> = tiers.drain(..).collect();
+            for (i, t) in all.iter().enumerate() {
+                if !(t.static_half && i > 0 && !all[i - 1].static_half) {
+                    tiers.push_back(TexOptions { static_half: false, ..t.clone() });
+                }
+            }
+        }
         let first = tiers.pop_front().expect("a session has a pair stage");
         let mut stream = Stream::new(engine.gpu(), model.blob(), model.ops(), first, opts, session.tune.as_ref())?;
         if !tiers.is_empty() {
@@ -862,6 +876,13 @@ impl Stream {
             precise_pair_ms: self.precise_pair_ms,
             precise_iterations: if o.precise { o.precise_iterations } else { 0 },
             refine: o.refine,
+            static_cell: if !o.keep_static {
+                0
+            } else if o.static_half {
+                2
+            } else {
+                1
+            },
         }
     }
 }

@@ -70,6 +70,10 @@ struct RenderTexParams {
     decisive: u32,
     tw: u32,
     mw: u32,
+    ss: u32,
+    sw: u32,
+    sh: u32,
+    swp: u32,
 }
 impl SessionExt {
     #[allow(clippy::too_many_arguments)]
@@ -245,6 +249,10 @@ impl SessionExt {
                 decisive: self.net.render_flags(),
                 tw: self.env.get("fast:tiles").map_or(0, |t| t.w),
                 mw: self.env.get("fast:smask").map_or(0, |t| t.w),
+                ss: age.map_or(0, |t| (self.wp / t.w).trailing_zeros()),
+                sw: age.map_or(0, |t| self.w.div_ceil(self.wp / t.w)),
+                sh: age.map_or(0, |t| self.h.div_ceil(self.wp / t.w)),
+                swp: age.map_or(0, |t| t.w),
             };
             let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("fh_render_tex_params"),
@@ -490,11 +498,16 @@ impl SessionExt {
     }
     fn age_step(&self, gpu: &Gpu, a: (usize, &wgpu::TextureView), b: (usize, &wgpu::TextureView), s: &mut Vec<Step>) {
         let Some(age) = self.env.get("fast:age") else { return };
-        let (tw, th) = (self.w.div_ceil(8), self.h.div_ceil(8));
+        // the plane the protection runs on: the frame's pixels, or its 2 x 2 cells where the build halved it
+        let (swp, shp) = (age.w, age.h);
+        let scale = self.wp / swp;
+        let (sw, sh) = (self.w.div_ceil(scale), self.h.div_ceil(scale));
+        let params = || StaticParams::new(&self.net, sw, sh, swp, shp).scaled(self.w, self.h, scale);
+        let (tw, th) = (sw.div_ceil(8), sh.div_ceil(8));
         let mut tile_change = self.tile_change.borrow_mut();
         let (pix, changed, near, near_step, own) = &*tile_change.get_or_insert_with(|| {
             let (changed, near) = (gpu.frame_state((tw * th) as usize), gpu.frame_state((tw * th) as usize));
-            let pix = gpu.frame_state((self.w * self.h) as usize);
+            let pix = gpu.frame_state((sw * sh) as usize);
             let p = [tw, th, 0, 0];
             let step = gpu.compute_step(
                 "keep_static_near",
@@ -503,12 +516,12 @@ impl SessionExt {
                 &near,
                 workgroups_2d(tw, th, 1),
             );
-            let own = gpu.frame_state((self.wp.div_ceil(8) * self.hp.div_ceil(8)) as usize);
+            let own = gpu.frame_state((swp.div_ceil(8) * shp.div_ceil(8)) as usize);
             (pix, changed, near, step, own)
         });
         let mut cs = self.change_steps.borrow_mut();
         let change = cs.entry((a.0, b.0)).or_insert_with(|| {
-            let p = StaticParams::new(&self.net, self.w, self.h, self.wp, self.hp);
+            let p = params();
             let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("fh_change_params"),
                 contents: bytemuck::bytes_of(&p),
@@ -528,7 +541,7 @@ impl SessionExt {
             Step::Compute {
                 pipe: "keep_static_change_tex",
                 bg,
-                groups: workgroups_2d(self.w, self.h, 1),
+                groups: workgroups_2d(sw, sh, 1),
                 meta: meta(
                     vec![
                         Binding::Texture(self.w, self.h),
@@ -547,7 +560,7 @@ impl SessionExt {
         s.push(clone_step(near_step));
         let mut c = self.age_steps.borrow_mut();
         let step = c.entry((a.0, b.0)).or_insert_with(|| {
-            let p = StaticParams::new(&self.net, self.w, self.h, self.wp, self.hp);
+            let p = params();
             let mask = self.env.get("mask").map_or(&gpu.zero, |m| &m.buf);
             let state = &self.env["static:state"].buf;
             let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -568,12 +581,16 @@ impl SessionExt {
                     wgpu::BindGroupEntry { binding: 6, resource: near.binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: pix.binding() },
                     wgpu::BindGroupEntry { binding: 8, resource: own.binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: wgpu::BindingResource::Sampler(&self.fast.as_ref().expect("fast render").0),
+                    },
                 ],
             });
             Step::Compute {
                 pipe: "keep_static_age_tex",
                 bg,
-                groups: workgroups_2d(self.wp, self.hp, 1),
+                groups: workgroups_2d(swp, shp, 1),
                 meta: meta(
                     vec![
                         Binding::Texture(self.w, self.h),
@@ -585,6 +602,7 @@ impl SessionExt {
                         Binding::Buffer(near.size()),
                         Binding::Buffer(pix.size()),
                         Binding::Buffer(own.size()),
+                        Binding::Sampler,
                     ],
                     bytemuck::bytes_of(&p),
                     [&*age.buf, &**mask, &**state, &**near, &**pix, &**own, &pb],
@@ -595,17 +613,17 @@ impl SessionExt {
         s.push(clone_step(step));
         let mut lock = self.lock_steps.borrow_mut();
         let steps = lock.get_or_insert_with(|| {
-            let p = StaticParams { planes: 2, ..StaticParams::new(&self.net, self.w, self.h, self.wp, self.hp) };
+            let p = StaticParams { planes: 2, ..params() };
             let state = &self.env["static:state"].buf;
             // four 8 x 8 tiles a workgroup (keep_static_lock.wgsl)
-            let lock = (self.wp.div_ceil(32), self.hp.div_ceil(8), 1);
+            let lock = (swp.div_ceil(32), shp.div_ceil(8), 1);
             [gpu.compute_step_ex("keep_static_lock", &[state], bytemuck::bytes_of(&p), &age.buf, &[own], lock)]
         });
         s.extend(steps.iter().map(clone_step));
         if let Some(tiles) = self.env.get("fast:tiles") {
             let mut c = self.tile_step.borrow_mut();
             s.push(clone_step(c.get_or_insert_with(|| {
-                let p = [self.w, self.h, self.wp, tiles.w, tiles.h, 0, 0, 0];
+                let p = [sw, sh, swp, tiles.w, tiles.h, 0, 0, 0];
                 let groups = workgroups_2d(tiles.w, tiles.h, 1);
                 gpu.compute_step("age_tiles", &[own], bytemuck::cast_slice(&p), &tiles.buf, groups)
             })));
@@ -613,8 +631,8 @@ impl SessionExt {
                 let mut c = self.mask_step.borrow_mut();
                 s.push(clone_step(c.get_or_insert_with(|| {
                     let min_age = age.scale.to_bits();
-                    let p = [self.w, self.h, self.wp, tiles.w, smask.w, min_age, 0, 0];
-                    let groups = (1, self.h, 1);
+                    let p = [sw, sh, swp, tiles.w, smask.w, min_age, 0, 0];
+                    let groups = (1, sh, 1);
                     gpu.compute_step(
                         "static_mask",
                         &[&age.buf, &tiles.buf],

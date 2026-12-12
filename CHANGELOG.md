@@ -13,6 +13,9 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 - `flyhigh-dev texbench --auto` (the stage a Stream's warm-up keeps, `--budget`) and `--no-refine`; texbench also
   reports the t-dependent network a pair runs once with `linear_t` and what a source frame costs at x2.
 - `FH_WIDTHS=1 flyhigh-dev microbench`: one 3x3 convolution per width and size, on the best kernel.
+- `StaticProtection::cell` (C `FhSessionOptions.static_cell`, ABI 1.10; browser and Python `cell` in the static
+  protection object): 2 tests and keeps cells of 2 x 2 pixels instead of each pixel, with the fast render and no
+  protection mask, for a quarter of the protection's GPU time. The stream report's `static_cell` says which ran.
 - Winograd F(4x4,3x3) convolution candidates for the autotune (`wino`, `wino64`, stride 1, every kernel class): a
   quarter of the multiplies of the direct conv. They win most layers on GPUs without tensor cores and many on GPUs with
   them; a conv they win is not bit-identical to before. `FH_NO_WINO=1` leaves them out.
@@ -22,8 +25,9 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 - The auto settings time what a source frame costs at x2 (the pair stage, the t-dependent network and one frame), not
   the pair stage alone, so a stage that fits the budget fits the GPU. `precise_budget_ms` has that meaning and
   defaults to 6 ms (it was 4 ms for the pair stage alone). Under `k` auto a Stream steps on below one pass: one pass
-  without the residual head, then, with `internal` auto, networks on 352 and on 264 lines of a 1080p frame, for GPUs
-  that cannot afford the 480-line rung. A game host that shares the GPU sets a lower budget.
+  without the residual head, then that with static protection on 2 x 2 cells (with the fast render and no protection
+  mask), then, with `internal` auto, networks on 352 and on 264 lines of a 1080p frame, for GPUs that cannot afford
+  the 480-line rung. A game host that shares the GPU sets a lower budget.
 - The fast render's bicubic sampling takes 5 bilinear samples per source instead of 16 texels: the same Keys cubic
   from 3 x 3 bilinear samples, the four corner ones left out (each weighs at most about 1 %, the rest renormalized),
   with the sampler's interpolation weights (8 fractional bits on NVIDIA), so frames are not bit-identical to 0.19.

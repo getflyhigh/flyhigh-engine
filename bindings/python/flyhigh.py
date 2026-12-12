@@ -51,7 +51,8 @@ class SessionOptions(Structure):
                 ("keep_static", c_uint32), ("static_frames", c_uint32), ("static_tolerance", c_uint32),
                 ("fast_render", c_uint32), ("linear_t", c_uint32), ("keep_maps", c_uint32), ("protection_mask", c_uint32),
                 ("tune", c_char_p), ("nearest_source", c_uint32), ("precise_motion", c_uint32),
-                ("precise_budget_ms", c_double), ("precise_iterations", c_uint32), ("skip_refine", c_uint32)]
+                ("precise_budget_ms", c_double), ("precise_iterations", c_uint32), ("skip_refine", c_uint32),
+                ("static_cell", c_uint32), ("reserved", c_uint32)]
 
 
 class StreamOptions(Structure):
@@ -381,6 +382,7 @@ def _session_options(width: int, height: int, internal=None, k: Optional[int] = 
         if isinstance(static_protection, dict):
             o.static_frames = int(static_protection.get("frames", o.static_frames))
             o.static_tolerance = int(static_protection.get("tolerance", o.static_tolerance))
+            o.static_cell = int(static_protection.get("cell", o.static_cell))
     o.fast_render = int(fast_render)
     o.linear_t = int(linear_t)
     o.keep_maps = int(keep_maps)
@@ -402,7 +404,7 @@ def _session_options(width: int, height: int, internal=None, k: Optional[int] = 
 
 class Session:
     """The plans of a model for one frame size: Session(engine, model, width, height, internal="auto"|"frame"|(w, h),
-    k=None (0 = auto), repair=None, render="model"|"bilinear"|"bicubic", static_protection=None|True|False|{"frames", "tolerance"},
+    k=None (0 = auto), repair=None, render="model"|"bilinear"|"bicubic", static_protection=None|True|False|{"frames", "tolerance", "cell"},
     fast_render=False, linear_t=False, keep_maps=False, protection_mask=False, nearest_source=None,
     precise_motion=None|True|False|"auto", precise_budget_ms=None, precise_iterations=None, refine=None, tune=None); None keeps the
     library's default (FH_NEAR / FH_PRECISE in the environment)."""

@@ -69,7 +69,8 @@ impl FhEngineOptions {
 /// disagree over a region (exact render only), `precise_motion` 1 = two-level motion above 1280 px, 2 = auto: a
 /// stream keeps it when its pair fits `precise_budget_ms` (measured at `fh_stream_warm_up`; 0 = the default);
 /// `precise_iterations` 1..3 refinements of precise motion, where auto starts (0 = three); `skip_refine` 1 leaves the
-/// residual head of the t-dependent network out (0 runs it).
+/// residual head of the t-dependent network out (0 runs it); `static_cell` 2 = static protection on 2 x 2 cells (fast
+/// render only, 0 or 1 = each pixel).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FhSessionOptions {
@@ -94,6 +95,8 @@ pub struct FhSessionOptions {
     pub precise_budget_ms: f64,
     pub precise_iterations: u32,
     pub skip_refine: u32,
+    pub static_cell: u32,
+    pub reserved: u32,
 }
 
 impl FhSessionOptions {
@@ -134,6 +137,8 @@ impl FhSessionOptions {
             precise_budget_ms: o.precise_budget_ms,
             precise_iterations: o.precise_iterations,
             skip_refine: u32::from(!o.refine),
+            static_cell: sp.cell,
+            reserved: 0,
         }
     }
 
@@ -159,6 +164,7 @@ impl FhSessionOptions {
             StaticProtection {
                 frames: if self.static_frames > 0 { self.static_frames } else { d.frames },
                 tolerance: self.static_tolerance,
+                cell: self.static_cell.max(1),
             }
         });
         o.fast_render = self.fast_render != 0;

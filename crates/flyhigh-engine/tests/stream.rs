@@ -246,6 +246,39 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
 
 #[test]
 #[ignore = "requires a GPU"]
+fn k_auto_halves_static_protection_below_one_pass() {
+    use flyhigh_engine::{Internal, Model, PreciseMotion, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let model =
+        Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models")).unwrap();
+    let (w, h) = (704, 160);
+    let session = SessionOptions {
+        internal: Internal::Size(352, 80),
+        fast_render: true,
+        linear_t: true,
+        precise_motion: PreciseMotion::Off,
+        precise_budget_ms: 4.0,
+        ..SessionOptions::new(w, h)
+    };
+    let mut s =
+        Stream::open(&core, &model, &session, &StreamOptions { inputs: 0, outputs: 0, ..Default::default() }).unwrap();
+    let stage = |s: &Stream| (s.report().k, s.report().refine, s.report().static_cell);
+    assert_eq!(stage(&s), (2, true, 1));
+    for want in [(1, true, 1), (1, false, 1), (1, false, 2)] {
+        assert!(s.precise_probe(&e.gpu).unwrap().is_some());
+        s.precise_settle(&e.gpu, 9.0).unwrap();
+        assert_eq!(stage(&s), want, "over the budget: the next stage");
+    }
+    assert!(s.precise_probe(&e.gpu).unwrap().is_none(), "static protection on 2 x 2 cells is the cheapest here");
+    let (a, b, out) = (s.add_input(&e.gpu), s.add_input(&e.gpu), s.add_output(&e.gpu));
+    s.push(&e.gpu, a, 0.0).unwrap();
+    s.push(&e.gpu, b, 16.7).unwrap();
+    assert!(s.generate(&e.gpu, 0.5, out).is_ok(), "and it generates");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
 fn a_dropped_stream_frees_its_gpu_resources_at_once() {
     let e = engine().expect("a GPU is required for this test");
     let open = || Stream::new(&e.gpu, &e.blob, &e.ops, TexOptions::new(W, H), &StreamOptions::default(), None).unwrap();

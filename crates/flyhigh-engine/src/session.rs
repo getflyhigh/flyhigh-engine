@@ -51,11 +51,15 @@ pub struct StaticProtection {
     pub frames: u32,
     /// Largest per-channel change (0..255 levels) still counted as unchanged.
     pub tolerance: u32,
+    /// Pixels a side of what is tested and kept: 1, each pixel, or 2, cells of 2 x 2 pixels (the fast render only, a
+    /// quarter of the protection's GPU time; an edge of a protected cell that moved may keep its pixel from the
+    /// sources).
+    pub cell: u32,
 }
 
 impl Default for StaticProtection {
     fn default() -> Self {
-        StaticProtection { frames: crate::DEFAULT_STATIC_FRAMES, tolerance: crate::DEFAULT_STATIC_TOLERANCE }
+        StaticProtection { frames: crate::DEFAULT_STATIC_FRAMES, tolerance: crate::DEFAULT_STATIC_TOLERANCE, cell: 1 }
     }
 }
 
@@ -82,9 +86,9 @@ pub struct SessionOptions {
     pub internal: Internal,
     /// Refinement passes of the fine flow. More passes cost GPU time and follow motion closer. 0, auto: a Stream times
     /// two passes at its warm-up and keeps them when a source frame fits `precise_budget_ms`, else one; still over it,
-    /// one without the residual head (`refine`), then, with `internal` auto, a network on 352 and on 264 lines of a
-    /// 1080p frame (coarser motion, softer on fine detail). A Session runs two (on precise motion, one on its coarse
-    /// level).
+    /// one without the residual head (`refine`), then that with static protection on 2 x 2 cells of the frame, then,
+    /// with `internal` auto, a network on 352 and on 264 lines of a 1080p frame (coarser motion, softer on fine
+    /// detail). A Session runs two (on precise motion, one on its coarse level).
     #[option(default = "0 (auto)", values = "0 = auto, 1 to 3")]
     pub k: u32,
     /// Periodic-structure repair of the flow (fences, railings, window grids under a camera pan), once per source pair.
@@ -102,10 +106,11 @@ pub struct SessionOptions {
     /// per-channel change still counted as unchanged. The defaults also suit streamed (compressed) video: a looser
     /// tolerance or fewer frames hold parts of the moving picture as overlays. Nothing is protected for the first
     /// `frames` frames after a session starts or an overlay appears, nor in the first in-between after the camera
-    /// starts moving.
+    /// starts moving. `cell` 2 tests and keeps cells of 2 x 2 pixels instead of each pixel (the fast render only): a
+    /// quarter of the GPU time; under `k` auto a Stream steps there below one pass without the residual head.
     #[option(
-        values = "off, or frames 1 to 255 with tolerance 0 to 255",
-        c = "keep_static (0, 1), static_frames, static_tolerance"
+        values = "off, or frames 1 to 255 with tolerance 0 to 255 and cell 1 or 2",
+        c = "keep_static (0, 1), static_frames, static_tolerance, static_cell (0 or 1 per pixel, 2)"
     )]
     pub static_protection: Option<StaticProtection>,
     /// Renders the in-between straight from the source textures into the output (one RGBA texel per tap, no
@@ -234,8 +239,13 @@ impl SessionOptions {
         if self.k == 0 {
             tiers.push(TexOptions { k: 2, ..plain.clone() });
             tiers.push(TexOptions { k: 1, ..plain.clone() });
-            let lean = TexOptions { k: 1, refine: false, ..plain };
+            let mut lean = TexOptions { k: 1, refine: false, ..plain };
             if self.refine {
+                tiers.push(lean.clone());
+            }
+            // then static protection on 2 x 2 cells: at the same cost it keeps more than the smaller networks below
+            if lean.keep_static && lean.fast_render && !lean.protection_mask && !lean.static_half {
+                lean.static_half = true;
                 tiers.push(lean.clone());
             }
             if self.internal == Internal::Auto {
@@ -288,6 +298,13 @@ impl SessionOptions {
             if s.tolerance > 255 {
                 return err("static_protection", format!("tolerance {} is above 255", s.tolerance));
             }
+            if !(1..=2).contains(&s.cell) {
+                return err("static_protection", format!("cell {} is not 1 or 2", s.cell));
+            }
+            // the full-resolution render and the host's mask are per pixel
+            if s.cell == 2 && (!self.fast_render || self.protection_mask) {
+                return err("static_protection", "cell 2 needs fast_render and no protection_mask".into());
+            }
         }
         if self.linear_t && !self.fast_render {
             return err("linear_t", "needs fast_render".into());
@@ -322,6 +339,7 @@ impl SessionOptions {
             cascade: crate::options::cascade_for(self.precise(), self.resolved_precise_iterations()).0,
             cascade_iters: crate::options::cascade_for(self.precise(), self.resolved_precise_iterations()).1,
             refine: self.refine,
+            static_half: s.cell == 2,
         }
     }
 
@@ -353,6 +371,7 @@ impl SessionOptions {
             precise: self.precise(),
             precise_iterations: self.resolved_precise_iterations(),
             refine: self.refine,
+            static_half: s.cell == 2,
         }
     }
 }
@@ -779,5 +798,24 @@ mod tests {
         assert_eq!(stages(&k1).len(), 1, "a fixed k keeps its stage");
         let small = SessionOptions { precise_motion: PreciseMotion::Off, ..SessionOptions::new(640, 360) };
         assert!(stages(&small).iter().all(|s| s.3 <= 360), "no stage above the frame");
+        let protected = SessionOptions { static_protection: Some(Default::default()), fast_render: true, ..o.clone() };
+        let half: Vec<_> = protected.tiers().iter().map(|t| (t.static_half, t.refine, t.ih)).collect();
+        assert_eq!(
+            half,
+            [
+                (false, true, 480),
+                (false, true, 480),
+                (false, false, 480),
+                (true, false, 480),
+                (true, false, 352),
+                (true, false, 264)
+            ],
+            "static protection on 2 x 2 cells before the smaller networks, and kept on them"
+        );
+        let slow = SessionOptions { fast_render: false, ..protected };
+        assert!(
+            slow.tiers().iter().all(|t| !t.static_half),
+            "the full-resolution render keeps its per-pixel protection"
+        );
     }
 }

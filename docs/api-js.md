@@ -46,7 +46,7 @@ after outstanding stream calls settle and you call `stream.free()`. `memory.peak
 for the engine's lifetime.
 
 Session options: `{ width, height, internal: 'auto' | 'frame' | [w, h], k, repair, render: 'model' | 'bilinear' |
-'bicubic', staticProtection: false | true | { frames, tolerance }, fastRender, linearT, keepMaps, protectionMask,
+'bicubic', staticProtection: false | true | { frames, tolerance, cell }, fastRender, linearT, keepMaps, protectionMask,
 nearestSource, preciseMotion, preciseBudgetMs, preciseIterations, tune }`. Only `width` and `height` are required; the
 defaults are those of [options.md](options.md) (`internal` auto = the 480-line rung above 960 px, `k` 0 = auto, `repair`
 0).

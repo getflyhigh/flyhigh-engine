@@ -226,11 +226,12 @@ impl SessionOptionsJs {
                     tolerance: m
                         .get("tolerance")
                         .map_or(Ok(d.tolerance), |v| u32_value(v, "staticProtection.tolerance"))?,
+                    cell: m.get("cell").map_or(Ok(d.cell), |v| u32_value(v, "staticProtection.cell"))?,
                 })
             }
             Some(v) => {
                 return Err(JsValue::from_str(&format!(
-                    "staticProtection must be a boolean or {{ frames, tolerance }}, got {v}"
+                    "staticProtection must be a boolean or {{ frames, tolerance, cell }}, got {v}"
                 )))
             }
         };
