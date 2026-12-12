@@ -584,6 +584,26 @@ fn gaming_refresh_rates_take_their_own_grid() {
 }
 
 #[test]
+fn compute_budget_caps_auto_and_a_fixed_factor() {
+    // 60 fps on 240 Hz, a 4 ms pair and 2 ms an in-between: x4 takes 10 of the 16.7 ms, x2 takes 6
+    let game = synth(12_000.0, 60.0, 2.0, 4.0, |_| 1000.0 / 240.0);
+    let opts = |mode, budget| PacerOptions {
+        mode,
+        compute_budget: budget,
+        mid_cost_seed_ms: 2.0,
+        pair_cost_seed_ms: 4.0,
+        ..PacerOptions::default()
+    };
+    for mode in [RateMode::Auto, RateMode::Factor(4)] {
+        let full = run(&game, &opts(mode, 0.9));
+        let tight = run(&game, &opts(mode, 0.4));
+        eprintln!("{mode:?}: budget 0.9 up to x{}, budget 0.4 up to x{}", full.factor_max, tight.factor_max);
+        assert_eq!(full.factor_max, 4, "{mode:?}: the default budget takes x4");
+        assert_eq!(tight.factor_max, 2, "{mode:?}: 40 % of the interval leaves room for x2 only (x3 takes 48 %)");
+    }
+}
+
+#[test]
 fn an_fps_limit_keeps_to_the_display_grid() {
     let opts = |limit: f64| PacerOptions { mid_cost_seed_ms: 0.3, fps_limit: Some(limit), ..PacerOptions::default() };
     for (limit, hz, want) in [(100.0, 180.0, 90.0), (100.0, 165.0, 82.5), (100.0, 240.0, 80.0), (100.0, 120.0, 100.0)] {

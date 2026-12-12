@@ -24,8 +24,8 @@ use plan::{plan_source_cadence, Kind, Slot};
 pub use queue::Frame;
 use queue::{Entry, PresentationQueue, Selection};
 use rate::{
-    auto_factor, fixed_factor_runs, fixed_factor_within, pair_gpu_cost, presentation_delay_ms, resolve_output_rate,
-    AutoInputs, FixedCosts, RateInputs, RateStabilizer,
+    auto_factor_within, fixed_factor_runs, fixed_factor_within, pair_gpu_cost, presentation_delay_ms,
+    resolve_output_rate, AutoInputs, FixedCosts, RateInputs, RateStabilizer,
 };
 pub use rate::{ClampReason, OutputPlan, RateMode, RateState};
 use serde::{Deserialize, Serialize};
@@ -137,6 +137,8 @@ pub struct PacerOptions {
     #[option(values = "0.9 to 1")]
     pub display_headroom: f64,
     /// Fraction of the source interval the GPU may spend per interval; the factor is capped so the measured costs fit.
+    /// Auto, a fixed factor and the exact modes all keep to it (Auto to 0.85 / 0.9 of it), so a host that shares the
+    /// GPU with a game lowers it to leave the game the rest.
     #[option(values = "0 to 1")]
     pub compute_budget: f64,
     /// The least presentation delay: how far ahead of their arrival source frames are shown, so that their in-betweens
@@ -207,7 +209,7 @@ impl Default for PacerOptions {
             limit_to_display: true,
             fill_display: false,
             display_headroom: 0.97,
-            compute_budget: 0.9,
+            compute_budget: DEFAULT_COMPUTE_BUDGET,
             delay_floor_ms: 60.0,
             low_latency: false,
             spread: 1.0,
@@ -348,6 +350,8 @@ const AUTO_HOLD_MS: f64 = 1000.0;
 /// A fixed factor stepped down under the GPU budget rises again only once the higher one fits this share of the interval:
 /// at the budget's edge the measured costs wobble across it every interval.
 const FIXED_RISE_SHARE: f64 = 0.8;
+/// `PacerOptions::compute_budget` by default.
+pub const DEFAULT_COMPUTE_BUDGET: f64 = 0.9;
 /// Long enough to describe the scene, not one camera move, so a run of moves keeps one factor.
 const MOTION_CEILING_MS: f64 = 3000.0;
 /// Longer than any jitter backlog.
@@ -1300,7 +1304,8 @@ impl Pacer {
             return None;
         }
         let interval = 1000.0 / source_hz;
-        let by_gpu = 1.0 + ((0.85 * interval - self.pair_cost()) / self.mid_cost().max(0.01)).max(0.0);
+        let share = rate::AUTO_GPU_SHARE * self.budget_scale();
+        let by_gpu = 1.0 + ((share * interval - self.pair_cost()) / self.mid_cost().max(0.01)).max(0.0);
         let by_motion = if !self.opts.motion_adaptive {
             f64::INFINITY
         } else if self.motion_ceiling > rate::MOTION_LEVELS[2] {
@@ -1376,26 +1381,34 @@ impl Pacer {
         (current, free.runnable)
     }
 
+    /// `compute_budget` against its default: the GPU shares of Auto and of a fixed factor scale with it.
+    fn budget_scale(&self) -> f64 {
+        self.opts.compute_budget / DEFAULT_COMPUTE_BUDGET
+    }
+
     fn auto_policy(&self, source_hz: f64, motion_adaptive: bool) -> rate::AutoPolicy {
         let display = display::measure_display_hz(self.display.policy_sample_ms(), self.opts.min_present_interval_ms);
-        auto_factor(&AutoInputs {
-            max_factor: self.opts.max_factor,
-            mid_cost_ms: self.mid_cost(),
-            pair_cost_ms: self.pair_cost(),
-            source_hz,
-            unique_interval_ms: self.source.unique_ms(),
-            wall_interval_ms: self.source.wall_ms(),
-            display_capacity_hz: display.capacity_hz,
-            display_hz: display.display_hz,
-            even_cadence: self.display.ready() && !self.opts.low_latency,
-            cadence_hz: self.source.source_hz().unwrap_or(source_hz),
-            limit_to_display: self.opts.limit_to_display,
-            queue_capacity_hz: self.queue.capacity_hz(self.delay_ms),
-            headroom: self.opts.display_headroom,
-            motion_avg: self.motion_ceiling,
-            motion_adaptive,
-            penalty: self.control.penalty(),
-        })
+        auto_factor_within(
+            &AutoInputs {
+                max_factor: self.opts.max_factor,
+                mid_cost_ms: self.mid_cost(),
+                pair_cost_ms: self.pair_cost(),
+                source_hz,
+                unique_interval_ms: self.source.unique_ms(),
+                wall_interval_ms: self.source.wall_ms(),
+                display_capacity_hz: display.capacity_hz,
+                display_hz: display.display_hz,
+                even_cadence: self.display.ready() && !self.opts.low_latency,
+                cadence_hz: self.source.source_hz().unwrap_or(source_hz),
+                limit_to_display: self.opts.limit_to_display,
+                queue_capacity_hz: self.queue.capacity_hz(self.delay_ms),
+                headroom: self.opts.display_headroom,
+                motion_avg: self.motion_ceiling,
+                motion_adaptive,
+                penalty: self.control.penalty(),
+            },
+            rate::AUTO_GPU_SHARE * self.budget_scale(),
+        )
     }
 
     fn history_break(&mut self) {
@@ -1655,9 +1668,9 @@ impl Pacer {
             source_interval_ms: interval_ms,
         };
         let fits = |share| fixed_factor_within(requested, share, costs);
-        let cap = fits(0.9);
+        let cap = fits(0.9 * self.budget_scale());
         let n = match self.fixed_n.map(|n| n.min(requested)) {
-            Some(held) if cap >= held => held.max(fits(FIXED_RISE_SHARE)),
+            Some(held) if cap >= held => held.max(fits(FIXED_RISE_SHARE * self.budget_scale())),
             _ => cap,
         };
         self.fixed_n = Some(n);

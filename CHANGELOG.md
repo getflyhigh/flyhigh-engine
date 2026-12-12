@@ -38,6 +38,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- `compute_budget` capped only the exact modes (a target rate, the display rate). Auto and a fixed factor now keep to
+  it as well (Auto to 0.85 / 0.9 of it, as at the default), so a host that lowers it to leave a game the GPU gets
+  fewer in-betweens there too. At the default nothing changes.
+- A 175 Hz display was taken for 180 Hz (the nearest listed rate within 3 %), so Auto saw 60 fps as an even 3x and
+  played 2x, 120 frames on 175 ticks, instead of a frame on every tick; 170 Hz could read as 165. The 160, 170, 175,
+  185, 200, 280, 300 and 390 Hz panels are now listed.
 - The fine block's fused input (`fine_a`, `fine_b`) was left out of a plan whose concat output had been given the
   buffer of an intermediate of the same run; the plan then ran the separate steps it replaces. Frames unchanged.
 
