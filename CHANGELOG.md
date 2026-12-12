@@ -32,6 +32,9 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   the hardware's bilinear filter: three samples a pixel instead of forty loads and their interpolation. The filter's
   weights are coarser than f32, so frames are not bit-identical to 0.19; on the f32 path the maps are stored in f16.
 - The autotune times `tiled8p` on GPUs without tensor cores, where it beats `tiled8`.
+- The fast path's downscale of the source frames to the network's size filters each tile's input rows across once and
+  then down (`tex_down_sep`), the same separable weights in another order: half the cost at the 352- and 264-line
+  sizes. Downscales past about 4.5x keep the 2D window. Not bit-identical (summation order).
 - Convex upsampling's weights (a conv of the hidden state, which does not depend on t) are made once a pair instead of
   in every in-between of the exact render. Frames unchanged.
 - The fast render's static protection reads one bit per source position from a mask built once a pair

@@ -365,6 +365,16 @@ impl SessionExt {
             }
             let p =
                 DownsampleParams { w: self.w, h: self.h, iw: self.wp, ih: self.hp, ow: dst.w, oh: dst.h, _a: 0, _b: 0 };
+            // tex_down_sep.wgsl holds 48 input rows a tile of 8 output rows: up to about a 4.5x downscale
+            let sh = self.hp as f64 / dst.h as f64;
+            let rows = (8.0 * sh + 2.0 * sh.max(1.0)).ceil() + 2.0;
+            let pipe =
+                if rows <= 48.0 && std::env::var_os("FH_TEX_DOWN_2D").is_none() { "tex_down_sep" } else { "tex_down" };
+            let groups = if pipe == "tex_down_sep" {
+                (dst.w.div_ceil(16), dst.h.div_ceil(8), 1)
+            } else {
+                workgroups_2d(dst.w, dst.h, 1)
+            };
             let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("fh_tex_down_params"),
                 contents: bytemuck::bytes_of(&p),
@@ -372,7 +382,7 @@ impl SessionExt {
             });
             let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                layout: &gpu.pipeline("tex_down").get_bind_group_layout(0),
+                layout: &gpu.pipeline(pipe).get_bind_group_layout(0),
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
                     wgpu::BindGroupEntry { binding: 1, resource: dst.buf.binding() },
@@ -380,9 +390,9 @@ impl SessionExt {
                 ],
             });
             Step::Compute {
-                pipe: "tex_down",
+                pipe,
                 bg,
-                groups: workgroups_2d(dst.w, dst.h, 1),
+                groups,
                 meta: meta(
                     vec![Binding::Texture(self.w, self.h), Binding::Buffer(dst.buf.size()), Binding::Params],
                     bytemuck::bytes_of(&p),
