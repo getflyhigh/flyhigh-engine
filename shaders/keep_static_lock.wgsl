@@ -10,35 +10,43 @@ struct P { w: u32, h: u32, wp: u32, hp: u32, thr: f32, min_age: f32, use_mask: u
 const LOCK: f32 = 4.0;
 const REACH: i32 = 3;
 
-var<workgroup> near_lock: atomic<u32>;
+// per tile of the workgroup's four
+var<workgroup> near_lock: array<atomic<u32>, 4>;
 
-// a workgroup is one 8 x 8 tile; its first (2 REACH + 1)^2 threads look at one tile around it each
-@compute @workgroup_size(8, 8, 1)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>,
-        @builtin(local_invocation_index) li: u32) {
-    if (li == 0u) { atomicStore(&near_lock, 0u); }
+// a workgroup is four 8 x 8 tiles side by side, a thread four pixels of a row; its threads look at the
+// (2 REACH + 1)^2 tiles around each of the four
+@compute @workgroup_size(64, 1, 1)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    if (li < 4u) { atomicStore(&near_lock[li], 0u); }
     workgroupBarrier();
     let side = u32(2 * REACH + 1);
-    if (li < side * side) {
-        let tw = i32((p.wp + 7u) / 8u);
-        let th = i32((p.hp + 7u) / 8u);
-        let t = vec2<i32>(wid.xy) + vec2<i32>(i32(li % side), i32(li / side)) - vec2<i32>(REACH);
-        let base = p.planes * p.hp * p.wp;
-        if (all(t >= vec2<i32>(0)) && t.x < tw && t.y < th && f32(state[base + u32(t.y * tw + t.x)]) >= LOCK) {
-            atomicOr(&near_lock, 1u);
+    let tw = (p.wp + 7u) / 8u;
+    let th = (p.hp + 7u) / 8u;
+    let base = p.planes * p.hp * p.wp;
+    for (var e = li; e < 4u * side * side; e += 64u) {
+        let k = e / (side * side); let q = e % (side * side);
+        let t = vec2<i32>(i32(wid.x * 4u + k), i32(wid.y)) + vec2<i32>(i32(q % side), i32(q / side)) - vec2<i32>(REACH);
+        if (all(t >= vec2<i32>(0)) && t.x < i32(tw) && t.y < i32(th)
+            && f32(state[base + u32(t.y) * tw + u32(t.x)]) >= LOCK) {
+            atomicOr(&near_lock[k], 1u);
         }
     }
     workgroupBarrier();
-    let near = atomicLoad(&near_lock) != 0u;
-    if (li == 0u && near) {
-        let tile = wid.y * ((p.wp + 7u) / 8u) + wid.x;
+    let tx = wid.x * 4u + li;
+    if (li < 4u && tx < tw && atomicLoad(&near_lock[li]) != 0u) {
+        let tile = wid.y * tw + tx;
         own[tile] = max(own[tile], f16(p.min_age));
     }
-    if (gid.x >= p.wp || gid.y >= p.hp || !near) { return; }
-    let o = gid.y * p.wp + gid.x;
-    // the fast path packs 256 x the verified pairs above the unchanged ones
-    let both = f32(state[o]);
-    if (both - floor(both / 256.0) * 256.0 >= 1.0) {
-        ages[o] = max(ages[o], f16(p.min_age));
+    let y = wid.y * 8u + li / 8u; let x0 = wid.x * 32u + (li % 8u) * 4u;
+    if (y >= p.hp || atomicLoad(&near_lock[(li % 8u) / 2u]) == 0u) { return; }
+    for (var j = 0u; j < 4u; j++) {
+        if (x0 + j < p.wp) {
+            let o = y * p.wp + x0 + j;
+            // the fast path packs 256 x the verified pairs above the unchanged ones
+            let both = f32(state[o]);
+            if (both - floor(both / 256.0) * 256.0 >= 1.0) {
+                ages[o] = max(ages[o], f16(p.min_age));
+            }
+        }
     }
 }

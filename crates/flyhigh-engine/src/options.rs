@@ -239,6 +239,10 @@ pub struct NetOpts {
     pub cascade: u32,
     /// fine iterations at each cascade level above the coarsest, coarse to fine
     pub cascade_iters: [u32; 3],
+    /// the residual head of the t-dependent network (the graph's `use_refine` ops); off, a zero residual
+    pub refine: bool,
+    /// static protection on 2 x 2 cells of the frame (`StaticProtection::cell`), the fast render only
+    pub static_half: bool,
 }
 /// The default of `SessionOptions::precise_motion`: off; FH_PRECISE=1 turns it on, FH_PRECISE=auto to auto.
 pub fn precise_default() -> crate::PreciseMotion {
@@ -312,9 +316,10 @@ pub const DEFAULT_STATIC_TOLERANCE: u32 = 4;
 /// Default `static_frames`: about 130 ms of a 60 fps source, long enough that an object passing over a background
 /// does not qualify.
 pub const DEFAULT_STATIC_FRAMES: u32 = 8;
-/// Default `precise_budget_ms`: a quarter of a 60 fps source interval, which a mid-range GPU's precise pair at 1080p
-/// and 1440p fits, with static protection, and an integrated GPU's does not.
-pub const DEFAULT_PRECISE_BUDGET_MS: f64 = 4.0;
+/// Default `precise_budget_ms`: about a third of a 60 fps source interval for what a source frame costs at x2. A
+/// mid-range GPU's precise stage at 1080p fits it with static protection; an entry-level one steps down to a smaller
+/// network.
+pub const DEFAULT_PRECISE_BUDGET_MS: f64 = 6.0;
 /// The library-wide default repair level: off. On recorded games, video and drawn fences the periodic repair changed
 /// next to nothing for about a tenth of the pair's GPU time; drawn content can still ask for 1 or 2.
 pub const DEFAULT_REPAIR: u32 = 0;
@@ -335,6 +340,8 @@ impl NetOpts {
             near: false,
             cascade: cascade_for(false, PRECISE_ITERATIONS).0,
             cascade_iters: cascade_for(false, PRECISE_ITERATIONS).1,
+            refine: true,
+            static_half: false,
         }
     }
     /// The render's mode word (render.wgsl / render_tex.wgsl): bit 0 decisive blend, bit 1 still test, bit 2
@@ -392,7 +399,7 @@ mod tests {
         assert_eq!(session.iter().find(|o| o.name == "k").map(|o| o.default.as_str()), Some("0 (auto)"));
         assert_eq!(
             session.iter().find(|o| o.name == "static_protection").map(|o| o.default.as_str()),
-            Some("frames 8, tolerance 4")
+            Some("frames 8, tolerance 4, cell 1")
         );
     }
 

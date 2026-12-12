@@ -176,27 +176,35 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
     assert_eq!(r.precise_iterations, if e.gpu.timestamps { 3 } else { 0 }, "with three iterations");
 
     // the steps, with the pair times given instead of measured
-    let stage = |s: &Stream| (s.report().precise_motion, s.report().precise_iterations, s.report().k);
+    let stage =
+        |s: &Stream| (s.report().precise_motion, s.report().precise_iterations, s.report().k, s.report().refine);
     let mut s = open(4.0);
-    assert_eq!(stage(&s), (true, 3, 1), "three refinements first");
+    assert_eq!(stage(&s), (true, 3, 1, true), "three refinements first");
     assert!(s.precise_probe(&e.gpu).unwrap().is_some());
     s.precise_settle(&e.gpu, 9.0).unwrap();
-    assert_eq!(stage(&s), (true, 2, 1), "over the budget: two refinements");
+    assert_eq!(stage(&s), (true, 2, 1, true), "over the budget: two refinements");
     assert!(s.precise_probe(&e.gpu).unwrap().is_some(), "timed again");
     s.precise_settle(&e.gpu, 5.0).unwrap();
-    assert_eq!(stage(&s), (false, 0, 2), "still over: the plain stage with two passes");
+    assert_eq!(stage(&s), (false, 0, 2, true), "still over: the plain stage with two passes");
     assert!(s.precise_probe(&e.gpu).unwrap().is_some(), "timed again");
     s.precise_settle(&e.gpu, 4.5).unwrap();
-    assert_eq!(stage(&s), (false, 0, 1), "and with one, the cheapest, untimed");
+    assert_eq!(stage(&s), (false, 0, 1, true), "with one");
+    assert!(s.precise_probe(&e.gpu).unwrap().is_some(), "timed again");
+    s.precise_settle(&e.gpu, 4.2).unwrap();
+    assert_eq!(
+        stage(&s),
+        (false, 0, 1, false),
+        "and one without the residual head, the cheapest at a fixed size, untimed"
+    );
     assert!(s.precise_probe(&e.gpu).unwrap().is_none(), "settled");
     let mut s = open(4.0);
     assert!(s.precise_probe(&e.gpu).unwrap().is_some());
     s.precise_settle(&e.gpu, 3.0).unwrap();
-    assert_eq!(stage(&s), (true, 3, 1), "a pair within the budget keeps three");
+    assert_eq!(stage(&s), (true, 3, 1, true), "a pair within the budget keeps three");
     let mut s = open(4.0);
     assert!(s.precise_probe(&e.gpu).unwrap().is_some());
     s.precise_settle(&e.gpu, f64::NAN).unwrap();
-    assert_eq!(stage(&s), (false, 0, 1), "nothing measured: the cheapest stage at once");
+    assert_eq!(stage(&s), (false, 0, 1, false), "nothing measured: the cheapest stage at once");
 
     // a host that remembers two refinements starts there
     let session = SessionOptions {
@@ -209,10 +217,10 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
     };
     let mut s =
         Stream::open(&core, &model, &session, &StreamOptions { inputs: 0, outputs: 0, ..Default::default() }).unwrap();
-    assert_eq!(stage(&s), (true, 2, 1), "two refinements first");
+    assert_eq!(stage(&s), (true, 2, 1, true), "two refinements first");
     assert!(s.precise_probe(&e.gpu).unwrap().is_some());
     s.precise_settle(&e.gpu, 9.0).unwrap();
-    assert_eq!(stage(&s), (false, 0, 2), "over the budget: the plain stage");
+    assert_eq!(stage(&s), (false, 0, 2, true), "over the budget: the plain stage");
     assert!(SessionOptions { precise_iterations: 4, ..session }.validate().is_err(), "at most three");
 
     // k auto alone, on a frame precise motion does not apply to
@@ -221,11 +229,52 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
         Stream::open(&core, &model, &session, &StreamOptions::default()).unwrap()
     };
     let mut s = plain(0);
-    assert_eq!(stage(&s), (false, 0, 2), "two passes first");
+    assert_eq!(stage(&s), (false, 0, 2, true), "two passes first");
     assert!(s.precise_probe(&e.gpu).unwrap().is_some());
     s.precise_settle(&e.gpu, 9.0).unwrap();
-    assert_eq!(stage(&s), (false, 0, 1), "one over the budget");
-    assert_eq!(stage(&plain(3)), (false, 0, 3), "a k the host gives stays");
+    assert_eq!(stage(&s), (false, 0, 1, true), "one over the budget");
+    assert!(s.precise_probe(&e.gpu).unwrap().is_some());
+    s.precise_settle(&e.gpu, 9.0).unwrap();
+    assert_eq!(stage(&s), (false, 0, 1, false), "then without the residual head");
+    let out = s.add_output(&e.gpu);
+    let (a, b) = (s.add_input(&e.gpu), s.add_input(&e.gpu));
+    s.push(&e.gpu, a, 0.0).unwrap();
+    s.push(&e.gpu, b, 16.7).unwrap();
+    assert!(s.generate(&e.gpu, 0.5, out).is_ok(), "which generates");
+    assert_eq!(stage(&plain(3)), (false, 0, 3, true), "a k the host gives stays");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn k_auto_halves_static_protection_below_one_pass() {
+    use flyhigh_engine::{Internal, Model, PreciseMotion, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let model =
+        Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models")).unwrap();
+    let (w, h) = (704, 160);
+    let session = SessionOptions {
+        internal: Internal::Size(352, 80),
+        fast_render: true,
+        linear_t: true,
+        precise_motion: PreciseMotion::Off,
+        precise_budget_ms: 4.0,
+        ..SessionOptions::new(w, h)
+    };
+    let mut s =
+        Stream::open(&core, &model, &session, &StreamOptions { inputs: 0, outputs: 0, ..Default::default() }).unwrap();
+    let stage = |s: &Stream| (s.report().k, s.report().refine, s.report().static_cell);
+    assert_eq!(stage(&s), (2, true, 1));
+    for want in [(1, true, 1), (1, false, 1), (1, false, 2)] {
+        assert!(s.precise_probe(&e.gpu).unwrap().is_some());
+        s.precise_settle(&e.gpu, 9.0).unwrap();
+        assert_eq!(stage(&s), want, "over the budget: the next stage");
+    }
+    assert!(s.precise_probe(&e.gpu).unwrap().is_none(), "static protection on 2 x 2 cells is the cheapest here");
+    let (a, b, out) = (s.add_input(&e.gpu), s.add_input(&e.gpu), s.add_output(&e.gpu));
+    s.push(&e.gpu, a, 0.0).unwrap();
+    s.push(&e.gpu, b, 16.7).unwrap();
+    assert!(s.generate(&e.gpu, 0.5, out).is_ok(), "and it generates");
 }
 
 #[test]

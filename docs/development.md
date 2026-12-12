@@ -56,7 +56,8 @@ Read only by the CLI tools and the kernel builders; library hosts set options th
 | `FH_GMHS=0\|1\|2` | repair level of `frames` / `bench` sessions (default 0) |
 | `FH_CUBIC=0\|1` | render sampler of CLI sessions (default: the manifest's) |
 | `FH_TUNE_VERBOSE=1` | print every autotune decision |
-| `FH_TRY_ALL=1` | also time the kernels that never won on the RTX 5090 (direct64, tiledm32, tiled8p) |
+| `FH_TRY_ALL=1` | also time the kernels that never won on the RTX 5090 (direct64, tiledm32, and tiled8p on GPUs with tensor cores) |
+| `FH_NO_WINO=1` | leave the Winograd candidates out of the autotune |
 | `FH_NO_DIRECT=1`, `FH_DIRECT16=1`, `FH_NAIVE=1`, `FH_KSPLIT=<n>` | force kernel choices (A/B experiments) |
 | `FH_NO_ZSKIP=1`, `FH_NO_CARRY=1` | tiled convs run every K tile, also over constant-zero input channels; frame B's encoder features are never taken over as frame A (A/B of the two) |
 | `FH_NO_ARENA=1` | no buffer reuse inside a plan (memory comparison) |
@@ -84,9 +85,9 @@ entries, files `<set>/<name>_1.png`, `_2.png`, `_3.png`) against the real middle
 
 | Set | PSNR |
 |---|---|
-| anime (atd) | 31.78 dB |
-| CS2 | 29.39 dB |
-| natural | 38.16 dB |
+| anime (atd) | 31.65 dB |
+| CS2 | 29.27 dB |
+| natural | 38.22 dB |
 
 ```
 target/release/flyhigh-dev quality web/compare/sets --baseline bench/quality_baseline.json

@@ -1,6 +1,6 @@
 enable f16;
 // Static protection, age pass on the fast path: keep_static_age.wgsl reading the two source textures
-struct P { w: u32, h: u32, wp: u32, hp: u32, thr: f32, min_age: f32, use_mask: u32, _b: u32 };
+struct P { w: u32, h: u32, wp: u32, hp: u32, thr: f32, min_age: f32, use_mask: u32, _b: u32, fw: u32, fh: u32, scale: u32, _a: u32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read_write> outp: array<f16>;
@@ -11,6 +11,7 @@ struct P { w: u32, h: u32, wp: u32, hp: u32, thr: f32, min_age: f32, use_mask: u
 @group(0) @binding(6) var<storage, read> near: array<f16>;   // keep_static_near.wgsl
 @group(0) @binding(7) var<storage, read> pix: array<f16>;   // keep_static_change_tex.wgsl, 1 = changed
 @group(0) @binding(8) var<storage, read_write> own: array<f16>;   // per 8 x 8 tile, its largest age (age_tiles.wgsl)
+@group(0) @binding(9) var lin: sampler;   // the half-resolution plane: a cell's mean is one bilinear sample
 
 // state: [0] unchanged pairs + 256 x those with change around (up to VERIFIED, max 767, exact in f16), [1] the run
 const R: i32 = 1;
@@ -46,17 +47,24 @@ fn lock_tile(tile: u32, planes: u32) {
     let l = f32(state[at]);
     state[at] = f16(select(max(l - LOCK_DROP, 0.0), min(l + 1.0, LOCK_MAX), atomicLoad(&standing) >= TILE_MIN));
 }
-fn spread(t: vec2<i32>, hi: vec2<i32>) -> f32 {
-    let ca = textureLoad(tex_a, t, 0).rgb;
-    let cb = textureLoad(tex_b, t, 0).rgb;
-    var m = 0.0;
-    for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
-        let q = clamp(t + vec2<i32>(dx, dy), vec2<i32>(0), hi);
-        let da = abs(textureLoad(tex_a, q, 0).rgb - ca);
-        let db = abs(textureLoad(tex_b, q, 0).rgb - cb);
-        m = max(m, max(max(da.r, max(da.g, da.b)), max(db.r, max(db.g, db.b))));
-    } }
-    return m;
+// whether the 3 x 3 around t varies by FLAT or more in either frame; done at the first neighbour that does, which on
+// the edges of an overlay is one of the first
+// cell q of the plane in frame t: the pixel, or the mean of a 2 x 2 cell from the bilinear sample at its centre
+fn cell(t: texture_2d<f32>, q: vec2<i32>) -> vec3<f32> {
+    if (p.scale == 1u) { return textureLoad(t, q, 0).rgb; }
+    let c = vec2<f32>(q * 2 + vec2<i32>(1)) / vec2<f32>(f32(p.fw), f32(p.fh));
+    return textureSampleLevel(t, lin, c, 0.0).rgb;
+}
+fn textured(t: vec2<i32>, hi: vec2<i32>) -> bool {
+    let ca = cell(tex_a, t);
+    let cb = cell(tex_b, t);
+    for (var k = 0; k < 9; k++) {
+        let q = clamp(t + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), hi);
+        let da = abs(cell(tex_a, q) - ca);
+        let db = abs(cell(tex_b, q) - cb);
+        if (max(max(da.r, max(da.g, da.b)), max(db.r, max(db.g, db.b))) >= FLAT) { return true; }
+    }
+    return false;
 }
 fn changed(t: vec2<i32>) -> bool {
     return f32(pix[u32(t.y) * p.w + u32(t.x)]) > 0.5;
@@ -86,14 +94,14 @@ fn age(gid: vec3<u32>) {
     let o = gid.y * p.wp + gid.x;
     let same = !changed(t);
     var still = false;
-    if (same) { still = spread(t, hi) >= FLAT; }
+    if (same) { still = textured(t, hi); }
     var moved = false;
     if (still && f32(near[u32(t.y / 8) * ((p.w + 7u) / 8u) + u32(t.x / 8)]) > 0.0) {
         for (var k = 0; k < 9 && !moved; k++) {
             moved = changed(clamp(t + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), hi));
         }
         for (var k = 0; k < 32 && !moved; k++) {
-            moved = changed(clamp(t + DIRS[k / 4] * FAR[k % 4], vec2<i32>(0), hi));
+            moved = changed(clamp(t + DIRS[k / 4] * (FAR[k % 4] / i32(p.scale)), vec2<i32>(0), hi));
         }
     }
     let aged = decide(o, p.hp * p.wp, still, moved, same);

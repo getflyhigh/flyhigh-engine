@@ -191,7 +191,8 @@ executable version of this paragraph.
 Inside, in the order a tick runs:
 
 1. **Display estimator** (`display.rs`). From tick intervals: the refresh floor (service interval, not the fastest
-   sample), the nominal rate (snapped to 360/240/180/165/144/120/100/90/75/72/60/50 within 3 %), stability (coefficient
+   sample), the nominal rate (snapped to the nearest of the common rates, 1000 Hz down to 50 Hz with the gaming panels'
+   160/170/175/185/200 among them, within 3 %), stability (coefficient
    of variation <= 0.12 over 32 samples), transitions in either direction (10 agreeing samples, a faster candidate
    survives 3 misses). Capacity = min(raw, nominal, the host's present limit). A tick gap above max(25 ms, 4 x floor) is
    a host stall. The tick period itself is the mean over the last 720 ticks (missed ticks counted as the periods they
@@ -379,7 +380,7 @@ It gives live totals and lifetime high-water marks, both overall and for each ca
   engine, just above wgpu's smallest allocator block so that it gets a block of its own (half full with one model).
 - `frame_state`: what the plans keep from pair to pair at the frame's size: static protection's counters (two f16
   planes on the fast render, three on the exact one), its age plane and tiles, the protection mask. Per pair
-  session: 12.6 MB at 1080p on the fast render.
+  session: 12.6 MB at 1080p on the fast render, a quarter of the planes with 2 x 2 cells.
 - `cadence_scratch`: the separate re-timing composite buffers. The video pair plans (three with cadence, two
   without) and their retained maps are counted in the plan categories, so compare realtime, video, and video with
   cadence at the same settings.
@@ -475,8 +476,13 @@ Convs are 3x3 implicit GEMMs, f16 in and out, f32 accumulation, bias + PReLU (+ 
 - tensor-core kernels (WGSL cooperative matrix, native Vulkan on NVIDIA): `direct` (input pre-shifted by `xshift3`,
   no gather) and `tc` (gathering);
 - portable FMA kernels, everywhere including the browser: `tiled` (4x4 register block, several tile shapes),
-  `tiled8` (8x4), `tiled88` (8x8), each optionally split along K (`splitk_reduce`) when a layer has too few output
-  tiles to fill the GPU.
+  `tiled8` (8x4), `tiled88` (8x8) and, without tensor cores, `tiled8p` (`tiled8` with the next K step loaded ahead),
+  each optionally split along K (`splitk_reduce`) when a layer has too few output tiles to fill the GPU;
+- Winograd F(4x4,3x3) for stride 1, also portable: `wino4_in` transforms 6x6 input patches, `wino_gemm` (128-tile
+  blocks) or `wino_gemm64` multiplies once per transform point against weights transformed at build, `wino4_out`
+  transforms back with bias, PReLU and the residual. A quarter of the multiplies of the direct conv, for the f32
+  traffic of the transformed tiles; it wins on most layers wherever FMA throughput is the limit, the GPUs without
+  tensor cores first. Not bit-identical to the GEMM kernels (another summation order).
 
 With autotune, each conv shape of the plan is timed with every applicable candidate (GPU timestamps, min of 15) and
 the fastest is kept; the choices persist through the tune cache. Without it, a fixed routing applies. A plan at k = 1
@@ -524,6 +530,12 @@ a change. The age pass reads the marks instead of the sources and looks for moti
 within four tiles) only where a tile near it changed: on a still picture that search was most of the cost. The lock
 pass looks at the tiles around once per tile, and every tile's largest age comes from the age and lock passes, so the
 render's tile maxima (`age_tiles.wgsl`) read 3 x 3 tiles instead of every age. The frames are the same bit for bit.
+
+On GPUs that cannot afford it per pixel, the fast render runs all of this on cells of 2 x 2 pixels
+(`StaticProtection::cell` 2, a stage `k` auto steps to): a cell changed where any of its four pixels did, the age
+pass's flat-colour test reads the cells' means (one bilinear sample at a cell's centre), its motion search reaches as
+far in pixels, and the render looks up each pixel's cell. A quarter of the positions; what a cell keeps is coarser at
+an overlay's edge, where a pixel of the moving picture next to a held one may be held with it.
 
 ## Camera warp
 

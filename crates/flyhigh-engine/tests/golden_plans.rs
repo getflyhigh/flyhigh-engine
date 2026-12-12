@@ -14,10 +14,22 @@ struct Cfg {
     keep_static: bool,
     fast: bool,
     linear: bool,
+    /// static protection on 2 x 2 cells
+    cell2: bool,
 }
-const RT: Cfg =
-    Cfg { name: "", w: 1280, h: 720, k: 1, internal: None, repair: 1, keep_static: false, fast: false, linear: false };
-const CONFIGS: [Cfg; 8] = [
+const RT: Cfg = Cfg {
+    name: "",
+    w: 1280,
+    h: 720,
+    k: 1,
+    internal: None,
+    repair: 1,
+    keep_static: false,
+    fast: false,
+    linear: false,
+    cell2: false,
+};
+const CONFIGS: [Cfg; 9] = [
     Cfg { name: "rt-720p-default", ..RT },
     Cfg { name: "rt-720p-repair0", repair: 0, ..RT },
     Cfg { name: "rt-720p-repair2", repair: 2, ..RT },
@@ -26,6 +38,16 @@ const CONFIGS: [Cfg; 8] = [
     Cfg { name: "rt-720p-full-fast-linear", internal: Some((1280, 720)), fast: true, linear: true, ..RT },
     Cfg { name: "rt-1080p-fast-linear-static", w: 1920, h: 1080, keep_static: true, fast: true, linear: true, ..RT },
     Cfg { name: "rt-480p-k2", w: 856, h: 480, k: 2, ..RT },
+    Cfg {
+        name: "rt-1080p-fast-linear-static-cell2",
+        w: 1920,
+        h: 1080,
+        keep_static: true,
+        fast: true,
+        linear: true,
+        cell2: true,
+        ..RT
+    },
 ];
 
 fn model_dir() -> PathBuf {
@@ -41,6 +63,7 @@ fn dump_ext(e: &Engine, c: &Cfg) -> String {
     net.repair = c.repair;
     net.keep_static = c.keep_static;
     net.fast_render = c.fast;
+    net.static_half = c.cell2;
     let mut s = SessionExt::new(&e.gpu, &e.blob, &e.ops, c.w, c.h, c.k, iw, ih, None, &net);
     s.add_input(&e.gpu);
     s.add_input(&e.gpu);
@@ -60,7 +83,7 @@ fn dump_ext(e: &Engine, c: &Cfg) -> String {
         s.mid_steps_fast(&e.gpu, a, b, o)
     };
     format!(
-        "# {} {}x{} k={} internal={}x{} repair={} static={} fast={} linear={}\n# pair\n{}{}# mid\n{}",
+        "# {} {}x{} k={} internal={}x{} repair={} static={} fast={} linear={}{}\n# pair\n{}{}# mid\n{}",
         c.name,
         c.w,
         c.h,
@@ -71,6 +94,7 @@ fn dump_ext(e: &Engine, c: &Cfg) -> String {
         c.keep_static,
         c.fast,
         c.linear,
+        if c.cell2 { " cell=2" } else { "" },
         plan_dump(&pair),
         carried,
         plan_dump(&mid)

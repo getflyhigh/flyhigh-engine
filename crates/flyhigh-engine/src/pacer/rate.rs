@@ -320,8 +320,16 @@ pub fn display_multiple(source_hz: f64, display_hz: f64) -> Option<u32> {
     (n >= 2.0 && (r - n).abs() / r <= CADENCE_TOLERANCE).then_some(n as u32)
 }
 
+/// The share of the interval Auto's work may take at the default `compute_budget`.
+pub const AUTO_GPU_SHARE: f64 = 0.85;
+
 /// Auto: as much as fits the unique-frame budget, the display service, the drop feedback and the current motion.
 pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
+    auto_factor_within(i, AUTO_GPU_SHARE)
+}
+
+/// `auto_factor` with the work kept within `share` of the interval.
+pub fn auto_factor_within(i: &AutoInputs, share: f64) -> AutoPolicy {
     let mid = if i.mid_cost_ms > 0.0 { i.mid_cost_ms } else { 10.0 };
     let pair = i.pair_cost_ms.max(0.0);
     let active_interval = if i.source_hz > 0.0 { 1000.0 / i.source_hz } else { i.wall_interval_ms };
@@ -329,8 +337,8 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
     let top = i.max_factor.clamp(1, MAX_FACTOR);
     let mut factor = top;
     while factor > 2
-        && (unique_interval_cost(factor, mid, 0.0, i.source_hz, pair, unique) > unique * 0.85
-            || active_interval_cost(factor, mid, 0.0, pair) > active_interval * 0.85)
+        && (unique_interval_cost(factor, mid, 0.0, i.source_hz, pair, unique) > unique * share
+            || active_interval_cost(factor, mid, 0.0, pair) > active_interval * share)
     {
         factor -= 1;
     }

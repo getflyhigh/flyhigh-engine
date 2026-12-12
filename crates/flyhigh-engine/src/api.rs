@@ -106,6 +106,8 @@ pub struct Options {
     /// with fast_render: the network's t-dependent stage runs once per source pair (t = 0.5) and the other phases scale
     /// its motion linearly; each further generated frame then costs only the render (3x / 4x and up)
     pub linear_t: bool,
+    /// the residual head of the t-dependent network (default on): `SessionOptions::refine`
+    pub refine: bool,
     /// persisted autotune table for this frame size ("" = default kernel routing)
     pub tune: String,
 }
@@ -138,6 +140,7 @@ impl Options {
             static_tolerance: crate::DEFAULT_STATIC_TOLERANCE,
             fast_render: false,
             linear_t: false,
+            refine: true,
             tune: String::new(),
         }
     }
@@ -168,6 +171,8 @@ impl Options {
             near: crate::options::near_default(),
             precise,
             precise_iterations: crate::options::PRECISE_ITERATIONS,
+            refine: self.refine,
+            static_half: false,
         }
     }
 }

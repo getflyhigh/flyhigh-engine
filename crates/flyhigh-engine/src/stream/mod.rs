@@ -198,6 +198,17 @@ pub struct StreamReport {
     /// Fine iterations on the lifted level while precise motion is in effect, else 0.
     #[serde(default)]
     pub precise_iterations: u32,
+    /// The residual head of the t-dependent network runs (`SessionOptions::refine`, or a stage auto kept without it).
+    #[serde(default = "yes")]
+    pub refine: bool,
+    /// Pixels a side of what static protection tests and keeps (`StaticProtection::cell`: 1, or 2 where the options or
+    /// a stage auto kept below one pass without the residual head ask for it), 0 without static protection.
+    #[serde(default)]
+    pub static_cell: u32,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What the auto settings (`precise_motion`, `k`) need until the warm-up has timed the pair: the cheaper stages to
@@ -305,6 +316,16 @@ impl Stream {
     pub fn open(engine: &Engine, model: &Model, session: &SessionOptions, opts: &StreamOptions) -> Result<Stream> {
         session.validate()?;
         let mut tiers: VecDeque<TexOptions> = session.tiers().into();
+        // cadence smoothing renders at full resolution, where the protection stays per pixel: the stage that only
+        // halves it would cost the same as the one before
+        if opts.cadence {
+            let all: Vec<TexOptions> = tiers.drain(..).collect();
+            for (i, t) in all.iter().enumerate() {
+                if !(t.static_half && i > 0 && !all[i - 1].static_half) {
+                    tiers.push_back(TexOptions { static_half: false, ..t.clone() });
+                }
+            }
+        }
         let first = tiers.pop_front().expect("a session has a pair stage");
         let mut stream = Stream::new(engine.gpu(), model.blob(), model.ops(), first, opts, session.tune.as_ref())?;
         if !tiers.is_empty() {
@@ -660,9 +681,10 @@ impl Stream {
         Ok(())
     }
 
-    /// The pair stage to time for `precise_settle` (as `Gpu::gpu_time_for_budget_ms_async` times it against
-    /// `probe_budget_ms`, with `PRECISE_PROBE_RAMP_MS` for the first stage), after warm-up pushes when the stream holds
-    /// none; None when there is nothing to settle.
+    /// What a source frame costs at x2 on the current stage (the pair stage, the t-dependent network and one frame),
+    /// to time for `precise_settle` (as `Gpu::gpu_time_for_budget_ms_async` times it against `probe_budget_ms`, with
+    /// `PRECISE_PROBE_RAMP_MS` for the first stage), after warm-up pushes when the stream holds none; None when there
+    /// is nothing to settle.
     pub fn precise_probe(&mut self, gpu: &Gpu) -> Result<Option<Vec<Step>>> {
         if self.auto_tiers.is_none() {
             return Ok(None);
@@ -670,7 +692,11 @@ impl Stream {
         if self.gen.frames_held() < 2 {
             self.warm_up_runs(gpu)?;
         }
-        Ok(self.gen.last_pair_steps(gpu))
+        let out = match (0..self.gen.outs.len()).find(|&o| self.gen.has_output(o)) {
+            Some(o) => o,
+            None => self.gen.add_output(gpu),
+        };
+        Ok(self.gen.last_source_frame_steps(gpu, out))
     }
 
     /// The budget `precise_settle` holds the time of `precise_probe`'s pair to, 0 when nothing is left to settle.
@@ -849,6 +875,14 @@ impl Stream {
             precise_motion: o.precise,
             precise_pair_ms: self.precise_pair_ms,
             precise_iterations: if o.precise { o.precise_iterations } else { 0 },
+            refine: o.refine,
+            static_cell: if !o.keep_static {
+                0
+            } else if o.static_half {
+                2
+            } else {
+                1
+            },
         }
     }
 }

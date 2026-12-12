@@ -32,10 +32,16 @@ fn session_options_validate() {
     let tiny = SessionOptions { internal: Internal::Size(16, 16), ..SessionOptions::new(W, H) };
     assert_eq!(tiny.validate().unwrap_err().field, "internal");
     let sp = SessionOptions {
-        static_protection: Some(StaticProtection { frames: 0, tolerance: 4 }),
+        static_protection: Some(StaticProtection { frames: 0, tolerance: 4, cell: 1 }),
         ..SessionOptions::new(W, H)
     };
     assert_eq!(sp.validate().unwrap_err().field, "static_protection");
+    let cells = SessionOptions {
+        static_protection: Some(StaticProtection { cell: 2, ..Default::default() }),
+        ..SessionOptions::new(W, H)
+    };
+    assert_eq!(cells.validate().unwrap_err().field, "static_protection", "cell 2 needs the fast render");
+    assert!(SessionOptions { fast_render: true, ..cells }.validate().is_ok());
     let tex = SessionOptions { fast_render: true, linear_t: true, ..SessionOptions::new(1280, 720) }.tex_options();
     assert!(tex.fast_render && tex.linear_t && (tex.iw, tex.ih) == (856, 480));
 }
@@ -300,7 +306,7 @@ fn nearest_source_keeps_what_static_protection_holds() {
     let run = |nearest_source: bool| -> f64 {
         let opts = SessionOptions {
             nearest_source,
-            static_protection: Some(StaticProtection { frames: 8, tolerance: 4 }),
+            static_protection: Some(StaticProtection { frames: 8, tolerance: 4, cell: 1 }),
             ..SessionOptions::new(w, h)
         };
         let mut s = Session::new(&e, &m, &opts).unwrap();

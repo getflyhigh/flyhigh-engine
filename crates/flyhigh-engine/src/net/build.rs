@@ -33,6 +33,8 @@ pub(crate) struct PlanResources {
     /// see each pair once, in order, whichever session runs it, as the one session of realtime does.
     pub(crate) static_state: Option<Rc<Buffer>>,
     pub(crate) mask: Option<Rc<Buffer>>,
+    /// The fast render's quarter-cell maps (`pack_maps.wgsl`): the texture and its array view.
+    pub(crate) maps: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 /// The pair plan for a frame A that was the last frame B: `copies` take over the encoder steps marked in `skip`.
@@ -46,6 +48,7 @@ struct Weights {
     raw: HashMap<String, Rc<Buffer>>,
     gemm: HashMap<PackKey, (Rc<Buffer>, u32, u32)>,
     tap: HashMap<PackKey, (Rc<Buffer>, u32, u32, u32)>,
+    wino: HashMap<PackKey, (Rc<Buffer>, u32, u32)>,
 }
 
 pub struct BuildCtx<'a> {
@@ -157,6 +160,15 @@ impl<'a> BuildCtx<'a> {
         self.weights.gemm.insert(key, b.clone());
         b
     }
+    pub fn ubuf_wino(&mut self, name: &str, cin: u32, cout: u32) -> (Rc<Buffer>, u32, u32) {
+        let key = (name.to_owned(), cin, cout);
+        if let Some(b) = self.weights.wino.get(&key) {
+            return b.clone();
+        }
+        let b = self.gpu.buildu_wino(&self.blob.weight(name), cin, cout);
+        self.weights.wino.insert(key, b.clone());
+        b
+    }
     pub fn bbuf_tap(&mut self, name: &str, cin: u32, cout: u32) -> (Rc<Buffer>, u32, u32, u32) {
         let key = (name.to_owned(), cin, cout);
         if let Some(b) = self.weights.tap.get(&key) {
@@ -166,6 +178,38 @@ impl<'a> BuildCtx<'a> {
         self.weights.tap.insert(key, b.clone());
         b
     }
+}
+
+/// The env name of convex upsampling's weights made from hidden state `h` in the pair stage.
+fn convex_key(h: &str) -> String {
+    format!("convex:w:{h}")
+}
+
+/// Convex upsampling's per-cell weights: a 3x3 conv of the hidden state to 36 channels (9 neighbours x 4 sub-cells).
+fn convex_weights(cx: &mut BuildCtx, h: &Tensor) -> OpOutput {
+    let g = cx.gpu;
+    let ub = cx.wb("up.w.bias");
+    if !g.coop && std::env::var_os("FH_NAIVE").is_some() {
+        let uw = cx.wb("up.w.weight");
+        let raw = ConvArgs {
+            x: h,
+            weights: &uw,
+            bias: &ub,
+            slope: &ub,
+            cin: h.c,
+            cout: 36,
+            kp: 0,
+            np: 0,
+            cinp: 0,
+            stride: 1,
+        };
+        return g.conv(&raw, 0);
+    }
+    let ones = g.ones.clone();
+    cx.conv_pick(
+        &ConvOp { x: h, weight: "up.w.weight", bias: &ub, slope: &ones, cin: h.c, cout: 36, stride: 1, zero: (0, 0) },
+        None,
+    )
 }
 
 // while alive, a sized output gets a never-written buffer; unsized, the arena hands out nothing
@@ -473,38 +517,14 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                 )
             }
             "convex_upsample" => {
-                let (h, x) = (mat(t(env, 0), plan), mat(t(env, 1), plan));
-                let ub = cx.wb("up.w.bias");
-                let (wt36, mut s1) = if !g.coop && std::env::var_os("FH_NAIVE").is_some() {
-                    let uw = cx.wb("up.w.weight");
-                    let raw = ConvArgs {
-                        x: &h,
-                        weights: &uw,
-                        bias: &ub,
-                        slope: &ub,
-                        cin: h.c,
-                        cout: 36,
-                        kp: 0,
-                        np: 0,
-                        cinp: 0,
-                        stride: 1,
-                    };
-                    g.conv(&raw, 0)
-                } else {
-                    let ones = g.ones.clone();
-                    cx.conv_pick(
-                        &ConvOp {
-                            x: &h,
-                            weight: "up.w.weight",
-                            bias: &ub,
-                            slope: &ones,
-                            cin: h.c,
-                            cout: 36,
-                            stride: 1,
-                            zero: (0, 0),
-                        },
-                        None,
-                    )
+                // the pair stage made the weights already where the hidden state came from it
+                let (wt36, mut s1, x) = match env.get(&convex_key(&ins[0])).cloned() {
+                    Some(w) => (w, Vec::new(), mat(t(env, 1), plan)),
+                    None => {
+                        let (h, x) = (mat(t(env, 0), plan), mat(t(env, 1), plan));
+                        let (w, s) = convex_weights(cx, &h);
+                        (w, s, x)
+                    }
                 };
                 let (o, s2) = g.convex(&wt36, &x);
                 s1.extend(s2);
@@ -666,16 +686,21 @@ pub(crate) fn build_network_with(
     let fast = net.fast_render && internal;
     let static_frames = net.protecting_age();
     let static_p = StaticParams::new(net, wp, hp, wp, hp);
+    let half = net.static_half && net.fast_render && !net.protection_mask;
+    let (swp, shp) = if half { (wp / 2, hp / 2) } else { (wp, hp) };
     // it persists across pairs: a zeroed buffer outside the arena
-    let static_age = net.protects().then(|| gpu.frame_state((wp * hp) as usize));
+    let static_age = net.protects().then(|| gpu.frame_state((swp * shp) as usize));
     // counters of unchanged pairs and of moving surroundings; keep_static_age_tex.wgsl packs both in one plane
     let planes = if net.fast_render { 2 } else { 3 };
-    let tile_locks = wp.div_ceil(8) * hp.div_ceil(8);
+    let tile_locks = swp.div_ceil(8) * shp.div_ceil(8);
     let static_state = static_age.as_ref().map(|_| {
-        resources.static_state.get_or_insert_with(|| gpu.frame_state((planes * wp * hp + tile_locks) as usize)).clone()
+        resources
+            .static_state
+            .get_or_insert_with(|| gpu.frame_state((planes * swp * shp + tile_locks) as usize))
+            .clone()
     });
     if let Some(st) = &static_state {
-        env.insert("static:state".into(), Tensor { buf: st.clone(), c: planes, h: hp, w: wp, c0: 0, scale: 1.0 });
+        env.insert("static:state".into(), Tensor { buf: st.clone(), c: planes, h: shp, w: swp, c0: 0, scale: 1.0 });
     }
     let mask =
         net.protection_mask.then(|| resources.mask.get_or_insert_with(|| gpu.frame_state((wp * hp) as usize)).clone());
@@ -722,7 +747,8 @@ pub(crate) fn build_network_with(
             bytemuck::bytes_of(&lock_p),
             age,
             &[&own],
-            workgroups_2d(wp, hp, 1),
+            // four 8 x 8 tiles a workgroup (keep_static_lock.wgsl)
+            (wp.div_ceil(32), hp.div_ceil(8), 1),
         ));
         let (th, tw) = (hp / 8, wp / 8);
         let tiles = gpu.frame_state((th * tw) as usize);
@@ -818,6 +844,23 @@ pub(crate) fn build_network_with(
             }),
         }
     }
+    // convex upsampling's weights read the hidden state, not t: made once a pair instead of in every mid plan run
+    if plan_mid.is_some() {
+        let mid = &body[ms..];
+        for (i, op) in mid.iter().enumerate() {
+            if op["op"] != "convex_upsample" || !op["cond"].is_null() {
+                continue;
+            }
+            let h_name = names(op, "in")[0].clone();
+            let redefined = mid[..i].iter().any(|o| names(o, "out").contains(&h_name));
+            let Some(h) = env.get(&h_name).cloned().filter(|_| !redefined) else { continue };
+            let (h, s) = gpu.mat(&h);
+            plan.extend(s);
+            let (w, s) = convex_weights(&mut cx, &h);
+            plan.extend(s);
+            env.insert(convex_key(&h_name), w);
+        }
+    }
     let (pair_live, pair_used): (HashSet<_>, HashSet<_>) = if gpu.workspace.borrow().is_some() {
         (
             env.values().map(|t| Rc::as_ptr(&t.buf.charge)).collect(),
@@ -850,7 +893,20 @@ pub(crate) fn build_network_with(
         }
         None => plan,
     };
-    build(&body[ms..], &mut env, tail, &mut cx);
+    let no_refine = !net.refine;
+    let kept: Vec<Value>;
+    let mid_ops: &[Value] = if no_refine {
+        kept = body[ms..].iter().filter(|o| o["cond"] != "use_refine").cloned().collect();
+        &kept
+    } else {
+        &body[ms..]
+    };
+    build(mid_ops, &mut env, tail, &mut cx);
+    if no_refine {
+        let f = env["flow_tq"].clone();
+        let n = (3 * f.h * f.w) as usize;
+        env.insert("R_t".into(), Tensor { buf: gpu.zeroed(n), c: 3, h: f.h, w: f.w, c0: 0, scale: 1.0 });
+    }
     if let (Some(op), true) = (rop, net.fast_render) {
         let ins = names(op, "in");
         let (rt, s) = gpu.mat(&env[&ins[4]]);
@@ -859,14 +915,62 @@ pub(crate) fn build_network_with(
             cx.pin(&t);
             env.insert(k.into(), t);
         }
+        let (ftq, vtq, rt) = (&env["fast:ftq"], &env["fast:vtq"], &env["fast:rt"]);
+        let (hq, wq) = (ftq.h, ftq.w);
+        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fh_maps"),
+            size: wgpu::Extent3d { width: wq, height: hq, depth_or_array_layers: 3 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let p = [hq, wq, ftq.c0, vtq.c0];
+        let pb = Rc::new(gpu.small(bytemuck::cast_slice(&p)).expect("parameters fit a slab"));
+        let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fh_pack_maps"),
+            layout: &gpu.pipeline("pack_maps").get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ftq.buf.binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: vtq.buf.binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: rt.buf.binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 4, resource: pb.binding() },
+            ],
+        });
+        let m = crate::ops::step::meta(
+            vec![
+                crate::Binding::Buffer(ftq.buf.size()),
+                crate::Binding::Buffer(vtq.buf.size()),
+                crate::Binding::Buffer(rt.buf.size()),
+                crate::Binding::Texture(wq, hq),
+                crate::Binding::Params,
+            ],
+            bytemuck::cast_slice(&p),
+            [&*ftq.buf, &*vtq.buf, &*rt.buf],
+            Some(pb),
+        );
+        tail.push(Step::Compute { pipe: "pack_maps", bg, groups: ((hq * wq).div_ceil(64), 1, 1), meta: m });
+        resources.maps = Some((tex, view));
         if let Some(age) = &static_age {
             env.insert(
                 "fast:age".into(),
-                Tensor { buf: age.clone(), c: 1, h: hp, w: wp, c0: 0, scale: static_frames as f32 },
+                Tensor { buf: age.clone(), c: 1, h: shp, w: swp, c0: 0, scale: static_frames as f32 },
             );
-            let (th, tw) = (hp / 8, wp / 8);
+            let (th, tw) = (shp / 8, swp / 8);
             let tiles = Tensor { buf: gpu.frame_state((th * tw) as usize), c: 1, h: th, w: tw, c0: 0, scale: 1.0 };
             env.insert("fast:tiles".into(), tiles);
+            // static_mask.wgsl: a u32 per 32 pixels of a row (rows of the padded frame; the kernels use the frame's)
+            let mw = swp.div_ceil(32);
+            debug_assert!(mw <= 256, "static_mask.wgsl holds rows up to 8192 pixels (the texture limit)");
+            let smask = gpu.frame_state((mw * shp) as usize * 4 / gpu.esize());
+            env.insert("fast:smask".into(), Tensor { buf: smask, c: 1, h: shp, w: mw, c0: 0, scale: 1.0 });
         }
         env.insert("render".into(), a.clone()); // no full-resolution render tensor on this path
         gpu.remember_tune(&cx.tune);

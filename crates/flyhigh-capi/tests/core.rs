@@ -32,7 +32,7 @@ fn session_options_round_trip_through_the_c_struct() {
             ..SessionOptions::new(1280, 720)
         },
         SessionOptions {
-            static_protection: Some(StaticProtection { frames: 12, tolerance: 6 }),
+            static_protection: Some(StaticProtection { frames: 12, tolerance: 6, cell: 2 }),
             fast_render: true,
             linear_t: true,
             keep_maps: true,
@@ -48,6 +48,7 @@ fn session_options_round_trip_through_the_c_struct() {
             precise_motion: PreciseMotion::Auto,
             precise_budget_ms: 2.5,
             precise_iterations: 2,
+            refine: false,
             ..SessionOptions::new(1920, 1080)
         },
     ] {

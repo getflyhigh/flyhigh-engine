@@ -171,6 +171,12 @@ pub struct StaticParams {
     pub use_mask: u32,
     /// keep_static_lock.wgsl: the state's per-pixel planes before its tile locks.
     pub planes: u32,
+    /// The source frame's size and how many of its pixels a side one cell of the plane covers (1, or 2 for the
+    /// half-resolution protection of the fast path: keep_static_change_tex.wgsl, keep_static_age_tex.wgsl).
+    pub fw: u32,
+    pub fh: u32,
+    pub scale: u32,
+    pub _a: u32,
 }
 impl StaticParams {
     /// Automatic protection (unchanged pixels age up to the protecting age) and / or the host's mask (age 255 at
@@ -186,7 +192,15 @@ impl StaticParams {
             min_age: net.protecting_age() as f32,
             use_mask: net.protection_mask as u32,
             planes: 0,
+            fw: w,
+            fh: h,
+            scale: 1,
+            _a: 0,
         }
+    }
+    /// The plane at `scale` cells a side per cell over a `fw` x `fh` source frame.
+    pub fn scaled(self, fw: u32, fh: u32, scale: u32) -> StaticParams {
+        StaticParams { fw, fh, scale, ..self }
     }
 }
 /// near_d.wgsl / near_apply.wgsl

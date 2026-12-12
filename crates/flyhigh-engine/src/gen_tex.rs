@@ -74,6 +74,10 @@ pub struct TexOptions {
     pub precise: bool,
     /// fine iterations on the lifted level of precise motion (`options::PRECISE_ITERATIONS`)
     pub precise_iterations: u32,
+    /// the residual head of the t-dependent network
+    pub refine: bool,
+    /// Static protection on 2 x 2 cells of the frame (`StaticProtection::cell` 2), a stage `k` auto steps down to.
+    pub static_half: bool,
 }
 impl TexOptions {
     /// defaults: k 1, internal size `default_internal`, realtime, repair `DEFAULT_REPAIR`, no cadence, model sampler,
@@ -101,6 +105,8 @@ impl TexOptions {
             near: crate::options::near_default(),
             precise,
             precise_iterations: crate::options::PRECISE_ITERATIONS,
+            refine: true,
+            static_half: false,
         }
     }
 }
@@ -308,6 +314,8 @@ impl GenTex {
             near: opts.near,
             cascade: crate::options::cascade_for(opts.precise, opts.precise_iterations).0,
             cascade_iters: crate::options::cascade_for(opts.precise, opts.precise_iterations).1,
+            refine: opts.refine,
+            static_half: opts.static_half,
         };
         let mut sess = Vec::new();
         let mut resources = PlanResources::default();
@@ -686,6 +694,32 @@ impl GenTex {
     pub fn last_pair_steps(&self, gpu: &Gpu) -> Option<Vec<Step>> {
         let n = self.slots.len();
         (n >= 2).then(|| self.pair_steps(gpu, 0, self.slots[n - 2], self.slots[n - 1]))
+    }
+
+    /// What a source frame costs at x2 over the last two frames pushed, to run again for its GPU time: the pair stage,
+    /// the t-dependent network (once a pair with linear_t) and one frame written to output slot `out`. Realtime mode
+    /// only; None before two pushes.
+    pub fn last_source_frame_steps(&self, gpu: &Gpu, out: usize) -> Option<Vec<Step>> {
+        let n = self.slots.len();
+        if n < 2 || self.opts.mode != TexMode::Realtime || !self.has_output(out) {
+            return None;
+        }
+        let (sa, sb) = (self.slots[n - 2], self.slots[n - 1]);
+        let mut steps = self.pair_steps(gpu, 0, sa, sb);
+        let s = &self.sess[0];
+        let (a, b, o) = ((sa, &self.ins[sa].1), (sb, &self.ins[sb].1), (out, &self.outs[out].1));
+        if s.is_fast() && self.opts.linear_t {
+            steps.extend(s.mid_map_steps_half(gpu));
+            steps.push(s.render_tex_step(gpu, a, b, o, Some(0.5)));
+        } else if s.is_fast() {
+            s.set_t(gpu, 0.5);
+            steps.extend(s.mid_steps_fast(gpu, a, b, o));
+        } else {
+            s.set_t(gpu, 0.5);
+            steps.extend(s.mid_steps(gpu, out, o.1));
+        }
+        self.repair_pan(gpu, &mut steps, 0, (sa, sb), out, 0.5);
+        Some(steps)
     }
 
     /// GPU time (ms) of the pair stage for the current pair (realtime mode), measured by running it again.

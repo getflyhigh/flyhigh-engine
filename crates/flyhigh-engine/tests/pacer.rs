@@ -568,6 +568,42 @@ fn auto_takes_the_exact_grid_where_no_factor_is_even() {
 }
 
 #[test]
+fn gaming_refresh_rates_take_their_own_grid() {
+    // 175 Hz read as the 180 Hz of a list without it took 60 fps for 3x and played 120 fps on 175 ticks
+    let auto = PacerOptions { mid_cost_seed_ms: 0.3, ..PacerOptions::default() };
+    for hz in [175.0, 170.0, 169.9, 185.0, 160.0] {
+        let s = shown(&auto, 1000.0 / hz, &regular(60.0, 12.0), 1.0);
+        let off = off_pace(&s, 1000.0 / hz);
+        eprintln!("60 fps on {hz} Hz: {:.1} pictures a second, {:.2} % off pace", s.len() as f64 / 9.0, off * 100.0);
+        assert!(s.len() as f64 > 9.0 * hz * 0.97 && off < 0.02, "60 fps on {hz} Hz: {off:.3} off pace, {}", s.len());
+    }
+    for hz in [160.0, 170.0, 175.0, 185.0, 200.0, 280.0, 300.0, 390.0] {
+        let m = measure_display_hz(1000.0 / hz, 0.0);
+        assert_eq!(m.display_hz, hz, "a {hz} Hz display is labelled as such");
+    }
+}
+
+#[test]
+fn compute_budget_caps_auto_and_a_fixed_factor() {
+    // 60 fps on 240 Hz, a 4 ms pair and 2 ms an in-between: x4 takes 10 of the 16.7 ms, x2 takes 6
+    let game = synth(12_000.0, 60.0, 2.0, 4.0, |_| 1000.0 / 240.0);
+    let opts = |mode, budget| PacerOptions {
+        mode,
+        compute_budget: budget,
+        mid_cost_seed_ms: 2.0,
+        pair_cost_seed_ms: 4.0,
+        ..PacerOptions::default()
+    };
+    for mode in [RateMode::Auto, RateMode::Factor(4)] {
+        let full = run(&game, &opts(mode, 0.9));
+        let tight = run(&game, &opts(mode, 0.4));
+        eprintln!("{mode:?}: budget 0.9 up to x{}, budget 0.4 up to x{}", full.factor_max, tight.factor_max);
+        assert_eq!(full.factor_max, 4, "{mode:?}: the default budget takes x4");
+        assert_eq!(tight.factor_max, 2, "{mode:?}: 40 % of the interval leaves room for x2 only (x3 takes 48 %)");
+    }
+}
+
+#[test]
 fn an_fps_limit_keeps_to_the_display_grid() {
     let opts = |limit: f64| PacerOptions { mid_cost_seed_ms: 0.3, fps_limit: Some(limit), ..PacerOptions::default() };
     for (limit, hz, want) in [(100.0, 180.0, 90.0), (100.0, 165.0, 82.5), (100.0, 240.0, 80.0), (100.0, 120.0, 100.0)] {

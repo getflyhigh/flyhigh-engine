@@ -2,10 +2,11 @@
 //! presentation capacity the planner may use.
 use serde::{Deserialize, Serialize};
 
-/// Refresh rates a measured interval snaps to when it is within 3 %.
-pub const DISPLAY_RATES: [f64; 18] = [
-    1000.0, 750.0, 600.0, 540.0, 500.0, 480.0, 360.0, 240.0, 180.0, 165.0, 144.0, 120.0, 100.0, 90.0, 75.0, 72.0, 60.0,
-    50.0,
+/// Refresh rates a measured interval snaps to when it is within 3 % (of the nearest). The gaming panels between the
+/// round rates are listed too: a 175 Hz panel labelled 180 took 60 fps for an even 3x.
+pub const DISPLAY_RATES: [f64; 26] = [
+    1000.0, 750.0, 600.0, 540.0, 500.0, 480.0, 390.0, 360.0, 300.0, 280.0, 240.0, 200.0, 185.0, 180.0, 175.0, 170.0,
+    165.0, 160.0, 144.0, 120.0, 100.0, 90.0, 75.0, 72.0, 60.0, 50.0,
 ];
 pub(crate) const NOMINAL_RATE_TOLERANCE: f64 = 0.03;
 const SAMPLE_RELATIVE_TOLERANCE: f64 = 0.08;

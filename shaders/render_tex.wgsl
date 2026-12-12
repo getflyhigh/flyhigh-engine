@@ -1,67 +1,68 @@
 enable f16;
 // Fast render (option render "fast"): render.wgsl from the source textures straight to the output, static folded in
 // sa / sb / sr: linear-t reuse of t = 0.5 maps (option linear_t), 1 / 1 / 1 = as computed; R_t is BGR
-struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u32, fsx: f32, fsy: f32, vs: f32, min_age: f32, use_static: u32, sa: f32, sb: f32, sr: f32, cubic: u32, decisive: u32, tw: u32, _c: u32 };
+struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u32, fsx: f32, fsy: f32, vs: f32, min_age: f32, use_static: u32, sa: f32, sb: f32, sr: f32, cubic: u32, decisive: u32, tw: u32, mw: u32, ss: u32, sw: u32, sh: u32, swp: u32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
-@group(0) @binding(3) var<storage, read> flow_tq: array<f16>;
-@group(0) @binding(4) var<storage, read> vis_tq: array<f16>;
-@group(0) @binding(5) var<storage, read> R_t: array<f16>;
+// pack_maps.wgsl: the quarter-cell maps, layer 0 flow (4), 1 visibility (3, 0), 2 residual (3, 0, BGR)
+@group(0) @binding(3) var maps: texture_2d_array<f32>;
 @group(0) @binding(6) var<storage, read> age: array<f16>;
 @group(0) @binding(7) var dst: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(8) var<uniform> pp: Par;
 @group(0) @binding(9) var<storage, read> tiles: array<f16>;   // age_tiles.wgsl
+@group(0) @binding(10) var<storage, read> smask: array<u32>;   // static_mask.wgsl
 
 // motion and visibility are read this many quarter cells in from the border, where the network's own are unreliable
 const EDGE_Q: f32 = 4.0;
-fn bil4(v00: f32, v01: f32, v10: f32, v11: f32, fx: f32, fy: f32) -> f32 {
-    return (v00 * (1.0 - fx) + v01 * fx) * (1.0 - fy) + (v10 * (1.0 - fx) + v11 * fx) * fy;
-}
-fn q(buf_sel: u32, ch: u32, y0: u32, y1: u32, x0: u32, x1: u32, fx: f32, fy: f32) -> f32 {
-    let w = pp.wq; let plane = pp.hq * pp.wq;
-    if (buf_sel == 0u) {
-        let b = (ch + pp.f0) * plane;
-        return bil4(f32(flow_tq[b + y0 * w + x0]), f32(flow_tq[b + y0 * w + x1]), f32(flow_tq[b + y1 * w + x0]), f32(flow_tq[b + y1 * w + x1]), fx, fy);
-    } else if (buf_sel == 1u) {
-        let b = (ch + pp.v0) * plane;
-        return bil4(f32(vis_tq[b + y0 * w + x0]), f32(vis_tq[b + y0 * w + x1]), f32(vis_tq[b + y1 * w + x0]), f32(vis_tq[b + y1 * w + x1]), fx, fy);
-    }
-    let b = ch * plane;
-    return bil4(f32(R_t[b + y0 * w + x0]), f32(R_t[b + y0 * w + x1]), f32(R_t[b + y1 * w + x0]), f32(R_t[b + y1 * w + x1]), fx, fy);
+// a map at quarter-cell position (x, y), bilinear and clamped at the border like the cells' own interpolation
+fn mq(layer: i32, x: f32, y: f32) -> vec4<f32> {
+    return textureSampleLevel(maps, samp, vec2<f32>((x + 0.5) / f32(pp.wq), (y + 0.5) / f32(pp.hq)), layer, 0.0);
 }
 // = grid_sample bilinear, align_corners=True, border padding, at pixel indices (x, y)
 fn sample(t: texture_2d<f32>, gx: f32, gy: f32) -> vec3<f32> {
     if (pp.cubic != 0u) { return sample_cubic(t, gx, gy); }
     return textureSampleLevel(t, samp, vec2<f32>((gx + 0.5) / f32(pp.w), (gy + 0.5) / f32(pp.h)), 0.0).rgb;
 }
-// Keys cubic convolution, a = -0.75, per-tap border clamp (= grid_sample bicubic, align_corners=True, border padding)
+// Keys cubic convolution, a = -0.75, border clamp (= grid_sample bicubic, align_corners=True, border padding), from 5
+// bilinear samples instead of 16 texels: the two inner taps of each axis carry positive weights, so one bilinear
+// sample between them gives both (3 x 3 samples), and the four corner samples, products of two negative lobes, weigh
+// at most about 1 % each and are left out, the rest renormalized. Texture units, not arithmetic, limit the render on
+// GPUs with few of them; the sampler's interpolation weights are coarser than f32 (8 fractional bits on NVIDIA).
 fn cub1(x: f32) -> f32 { let a = -0.75; return ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0; }
 fn cub2(x: f32) -> f32 { let a = -0.75; return ((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a; }
 fn cubw(t: f32) -> vec4<f32> { return vec4<f32>(cub2(t + 1.0), cub1(t), cub1(1.0 - t), cub2(2.0 - t)); }
-fn tap(t: texture_2d<f32>, x: i32, y: i32) -> vec3<f32> {
-    return textureLoad(t, vec2<i32>(clamp(x, 0, i32(pp.w) - 1), clamp(y, 0, i32(pp.h) - 1)), 0).rgb;
-}
-fn row(t: texture_2d<f32>, px: i32, y: i32, cx: vec4<f32>) -> vec3<f32> {
-    return tap(t, px - 1, y) * cx.x + tap(t, px, y) * cx.y + tap(t, px + 1, y) * cx.z + tap(t, px + 2, y) * cx.w;
+fn bi(t: texture_2d<f32>, x: f32, y: f32) -> vec3<f32> {
+    return textureSampleLevel(t, samp, vec2<f32>((x + 0.5) / f32(pp.w), (y + 0.5) / f32(pp.h)), 0.0).rgb;
 }
 fn sample_cubic(t: texture_2d<f32>, gx: f32, gy: f32) -> vec3<f32> {
-    let px = i32(floor(gx)); let py = i32(floor(gy));
-    let cx = cubw(gx - f32(px)); let cy = cubw(gy - f32(py));   // unrolled rows: no dynamic vector index
-    return row(t, px, py - 1, cx) * cy.x + row(t, px, py, cx) * cy.y + row(t, px, py + 1, cx) * cy.z + row(t, px, py + 2, cx) * cy.w;
+    let px = floor(gx); let py = floor(gy);
+    let cx = cubw(gx - px); let cy = cubw(gy - py);
+    let x = vec3<f32>(px - 1.0, px + cx.z / (cx.y + cx.z), px + 2.0); let wx = vec3<f32>(cx.x, cx.y + cx.z, cx.w);
+    let y = vec3<f32>(py - 1.0, py + cy.z / (cy.y + cy.z), py + 2.0); let wy = vec3<f32>(cy.x, cy.y + cy.z, cy.w);
+    let mid = bi(t, x.x, y.y) * wx.x + bi(t, x.y, y.y) * wx.y + bi(t, x.z, y.y) * wx.z;
+    let col = bi(t, x.y, y.x) * wy.x + bi(t, x.y, y.z) * wy.z;
+    // the kept weights sum to wy.y (middle row) plus wx.y * (wy.x + wy.z) (middle column), as each axis sums to 1
+    return (mid * wy.y + col * wx.y) / (wy.y + wx.y * (1.0 - wy.y));
 }
 // 1 on the frame (pixel centres 0 .. w - 1), down to 0 a pixel beyond it, where a sample repeats the edge
 fn inside(gx: f32, gy: f32) -> f32 {
     return clamp(min(min(gx, f32(pp.w) - 1.0 - gx), min(gy, f32(pp.h) - 1.0 - gy)) + 1.0, 0.0, 1.0);
 }
 // the largest age within a pixel of (x, y), or more: every age read around a position inside the frame is covered
+// the static plane is the frame's pixels or its 2 x 2 cells (ss = 1, the half-resolution protection): x, y in its cells
 fn oldest(x: u32, y: u32) -> f32 { return f32(tiles[(y / 8u) * pp.tw + x / 8u]); }
 fn on_static(gx: f32, gy: f32) -> bool {
     let cx = i32(round(gx)); let cy = i32(round(gy));
-    if (oldest(u32(clamp(cx, 0, i32(pp.w) - 1)), u32(clamp(cy, 0, i32(pp.h) - 1))) < pp.min_age) { return false; }
+    let sx = cx >> pp.ss; let sy = cy >> pp.ss;
+    // inside the frame the mask holds this test's answer; outside, the clamped neighbours are other cells' and it runs
+    if (cx >= 0 && cx < i32(pp.w) && cy >= 0 && cy < i32(pp.h)) {
+        return ((smask[u32(sy) * pp.mw + u32(sx) / 32u] >> (u32(sx) % 32u)) & 1u) != 0u;
+    }
+    if (oldest(u32(clamp(sx, 0, i32(pp.sw) - 1)), u32(clamp(sy, 0, i32(pp.sh) - 1))) < pp.min_age) { return false; }
     for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
-        let xx = u32(clamp(cx + dx, 0, i32(pp.w) - 1)); let yy = u32(clamp(cy + dy, 0, i32(pp.h) - 1));
-        if (f32(age[yy * pp.wp + xx]) >= pp.min_age) { return true; }
+        let xx = u32(clamp(sx + dx, 0, i32(pp.sw) - 1)); let yy = u32(clamp(sy + dy, 0, i32(pp.sh) - 1));
+        if (f32(age[yy * pp.swp + xx]) >= pp.min_age) { return true; }
     } }
     return false;
 }
@@ -71,17 +72,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x; let y = gid.y;
     if (x >= pp.w || y >= pp.h) { return; }
     let iy = (f32(y) + 0.5) * f32(pp.hq) / f32(pp.hp) - 0.5; let ix = (f32(x) + 0.5) * f32(pp.wq) / f32(pp.wp) - 0.5;
-    let qy0 = i32(floor(iy)); let qx0 = i32(floor(ix));
-    let fy = iy - f32(qy0); let fx = ix - f32(qx0);
-    let y0 = u32(clamp(qy0, 0, i32(pp.hq) - 1)); let y1 = u32(clamp(qy0 + 1, 0, i32(pp.hq) - 1));
-    let x0 = u32(clamp(qx0, 0, i32(pp.wq) - 1)); let x1 = u32(clamp(qx0 + 1, 0, i32(pp.wq) - 1));
     let my = clamp(iy, EDGE_Q, f32(pp.hq) - 1.0 - EDGE_Q); let mx = clamp(ix, EDGE_Q, f32(pp.wq) - 1.0 - EDGE_Q);
-    let my0 = i32(floor(my)); let mx0 = i32(floor(mx)); let mfy = my - f32(my0); let mfx = mx - f32(mx0);
-    let m_y0 = u32(clamp(my0, 0, i32(pp.hq) - 1)); let m_y1 = u32(clamp(my0 + 1, 0, i32(pp.hq) - 1));
-    let m_x0 = u32(clamp(mx0, 0, i32(pp.wq) - 1)); let m_x1 = u32(clamp(mx0 + 1, 0, i32(pp.wq) - 1));
-    let gxa = f32(x) + q(0u, 0u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsx * pp.sa; let gya = f32(y) + q(0u, 1u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsy * pp.sa;
-    let gxb = f32(x) + q(0u, 2u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsx * pp.sb; let gyb = f32(y) + q(0u, 3u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.fsy * pp.sb;
-    let v0 = q(1u, 0u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.vs; let v1 = q(1u, 1u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.vs; let v2 = q(1u, 2u, m_y0, m_y1, m_x0, m_x1, mfx, mfy) * pp.vs;
+    let fl = mq(0, mx, my);
+    let gxa = f32(x) + fl.x * pp.fsx * pp.sa; let gya = f32(y) + fl.y * pp.fsy * pp.sa;
+    let gxb = f32(x) + fl.z * pp.fsx * pp.sb; let gyb = f32(y) + fl.w * pp.fsy * pp.sb;
+    let vv = mq(1, mx, my) * pp.vs;
+    let v0 = vv.x; let v1 = vv.y; let v2 = vv.z;
     let m = max(v0, max(v1, v2));
     let e0 = exp(v0 - m); let e1 = exp(v1 - m); let e2 = exp(v2 - m); let s = e0 + e1 + e2;
     var wa = (e0 + 0.5 * e2) / s * (2.0 - pp.sa); var wb = (e1 + 0.5 * e2) / s * (2.0 - pp.sb);
@@ -120,17 +116,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let sa = on_static(gxa, gya); let sb = on_static(gxb, gyb);
         if (sa && sb) { r_k = 0.0; raw = 1.0; } else if (sa) { r_k = 0.0; wa = 0.0; wb = 1.0; } else if (sb) { r_k = 0.0; wa = 1.0; wb = 0.0; }
     }
-    let res = vec3<f32>(q(2u, 2u, y0, y1, x0, x1, fx, fy), q(2u, 1u, y0, y1, x0, x1, fx, fy), q(2u, 0u, y0, y1, x0, x1, fx, fy));   // BGR -> RGB
+    let rr = mq(2, ix, iy);
+    let res = vec3<f32>(rr.z, rr.y, rr.x);   // BGR -> RGB
     var c = ca * wa + cb * wb + res * r_k;
     if (stillw > 0.0) {
         let here = vec2<i32>(i32(x), i32(y));
         c = mix(c, 0.5 * (textureLoad(tex_a, here, 0).rgb + textureLoad(tex_b, here, 0).rgb), stillw);
     }
     // both weights below are zero unless a source stood on a protected pixel or this one is within two pairs of it
-    if (pp.use_static != 0u && (raw > 0.0 || oldest(x, y) > pp.min_age - 2.0)) {
+    let sx = x >> pp.ss; let sy = y >> pp.ss;
+    if (pp.use_static != 0u && (raw > 0.0 || oldest(sx, sy) > pp.min_age - 2.0)) {
         let own = 0.5 * (textureLoad(tex_a, vec2<i32>(i32(x), i32(y)), 0).rgb + textureLoad(tex_b, vec2<i32>(i32(x), i32(y)), 0).rgb);
         c = mix(c, own, raw);
-        let k = clamp((f32(age[y * pp.wp + x]) - pp.min_age + 2.0) / 2.0, 0.0, 1.0);
+        let k = clamp((f32(age[sy * pp.swp + sx]) - pp.min_age + 2.0) / 2.0, 0.0, 1.0);
         c = mix(c, own, k);
     }
     textureStore(dst, vec2<i32>(i32(x), i32(y)), vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));

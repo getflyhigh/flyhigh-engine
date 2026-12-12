@@ -68,6 +68,20 @@ impl Gpu {
         });
         Rc::new(self.memory.buffer(Kind::InitializedBuffers, raw))
     }
+    /// A constant f32 buffer on either path (weights the kernels read as f32). Constants never come from the arena,
+    /// whose buffers plan steps keep writing at run time.
+    pub fn buf_f32(&self, data: &[f32]) -> Rc<Buffer> {
+        let bytes: &[u8] = bytemuck::cast_slice(data);
+        if let Some(b) = self.small(bytes) {
+            return Rc::new(b);
+        }
+        let raw = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("fh_const"),
+            contents: bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        });
+        Rc::new(self.memory.buffer(Kind::InitializedBuffers, raw))
+    }
     /// A constant buffer of `n` zero elements. A new buffer is zero by the WebGPU rules, so nothing is filled,
     /// converted or uploaded; the size is the one `buf` gives, so plans list the same bindings.
     pub fn zeroed(&self, n: usize) -> Rc<Buffer> {

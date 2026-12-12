@@ -5,6 +5,59 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Added
+
+- `SessionOptions::refine` (C `FhSessionOptions.skip_refine` in place of `reserved`, ABI 1.9; browser `refine`, Python
+  `refine`): the residual head of the t-dependent network, on by default. Off is cheaper on slow GPUs and a little
+  softer on drawn content.
+- `flyhigh-dev texbench --auto` (the stage a Stream's warm-up keeps, `--budget`) and `--no-refine`; texbench also
+  reports the t-dependent network a pair runs once with `linear_t` and what a source frame costs at x2.
+- `FH_WIDTHS=1 flyhigh-dev microbench`: one 3x3 convolution per width and size, on the best kernel.
+- `StaticProtection::cell` (C `FhSessionOptions.static_cell`, ABI 1.10; browser and Python `cell` in the static
+  protection object): 2 tests and keeps cells of 2 x 2 pixels instead of each pixel, with the fast render and no
+  protection mask, for a quarter of the protection's GPU time. The stream report's `static_cell` says which ran.
+- Winograd F(4x4,3x3) convolution candidates for the autotune (`wino`, `wino64`, stride 1, every kernel class): a
+  quarter of the multiplies of the direct conv. They win most layers on GPUs without tensor cores and many on GPUs with
+  them; a conv they win is not bit-identical to before. `FH_NO_WINO=1` leaves them out.
+
+### Changed
+
+- The auto settings time what a source frame costs at x2 (the pair stage, the t-dependent network and one frame), not
+  the pair stage alone, so a stage that fits the budget fits the GPU. `precise_budget_ms` has that meaning and
+  defaults to 6 ms (it was 4 ms for the pair stage alone). Under `k` auto a Stream steps on below one pass: one pass
+  without the residual head, then that with static protection on 2 x 2 cells (with the fast render and no protection
+  mask), then, with `internal` auto, networks on 352 and on 264 lines of a 1080p frame, for GPUs that cannot afford
+  the 480-line rung. A game host that shares the GPU sets a lower budget.
+- The fast render's bicubic sampling takes 5 bilinear samples per source instead of 16 texels: the same Keys cubic
+  from 3 x 3 bilinear samples, the four corner ones left out (each weighs at most about 1 %, the rest renormalized),
+  with the sampler's interpolation weights (8 fractional bits on NVIDIA), so frames are not bit-identical to 0.19.
+  Faster where texture units limit the render.
+- The fast render reads its quarter-cell maps from a texture array (`pack_maps`, once per t-dependent network) with
+  the hardware's bilinear filter: three samples a pixel instead of forty loads and their interpolation. The filter's
+  weights are coarser than f32, so frames are not bit-identical to 0.19; on the f32 path the maps are stored in f16.
+- The autotune times `tiled8p` on GPUs without tensor cores, where it beats `tiled8`.
+- Static protection: the lock pass handles four tiles a workgroup and four pixels a thread, and the age pass stops
+  looking at a pixel's neighbours at the first one that shows texture. Frames unchanged.
+- The fast path's downscale of the source frames to the network's size filters each tile's input rows across once and
+  then down (`tex_down_sep`), the same separable weights in another order: half the cost at the 352- and 264-line
+  sizes. Downscales past about 4.5x keep the 2D window. Not bit-identical (summation order).
+- Convex upsampling's weights (a conv of the hidden state, which does not depend on t) are made once a pair instead of
+  in every in-between of the exact render. Frames unchanged.
+- The fast render's static protection reads one bit per source position from a mask built once a pair
+  (`static_mask`) instead of up to nine ages around it, which cost the most once ages build up under a HUD. Frames
+  unchanged.
+
+### Fixed
+
+- `compute_budget` capped only the exact modes (a target rate, the display rate). Auto and a fixed factor now keep to
+  it as well (Auto to 0.85 / 0.9 of it, as at the default), so a host that lowers it to leave a game the GPU gets
+  fewer in-betweens there too. At the default nothing changes.
+- A 175 Hz display was taken for 180 Hz (the nearest listed rate within 3 %), so Auto saw 60 fps as an even 3x and
+  played 2x, 120 frames on 175 ticks, instead of a frame on every tick; 170 Hz could read as 165. The 160, 170, 175,
+  185, 200, 280, 300 and 390 Hz panels are now listed.
+- The fine block's fused input (`fine_a`, `fine_b`) was left out of a plan whose concat output had been given the
+  buffer of an intermediate of the same run; the plan then ran the separate steps it replaces. Frames unchanged.
+
 ## [0.19.0] - 2026-12-11
 
 ### Added

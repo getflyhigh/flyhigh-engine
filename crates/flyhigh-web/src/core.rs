@@ -185,6 +185,8 @@ struct SessionOptionsJs {
     #[serde(default)]
     precise_iterations: Option<u32>,
     #[serde(default)]
+    refine: Option<bool>,
+    #[serde(default)]
     tune: Option<String>,
 }
 
@@ -224,11 +226,12 @@ impl SessionOptionsJs {
                     tolerance: m
                         .get("tolerance")
                         .map_or(Ok(d.tolerance), |v| u32_value(v, "staticProtection.tolerance"))?,
+                    cell: m.get("cell").map_or(Ok(d.cell), |v| u32_value(v, "staticProtection.cell"))?,
                 })
             }
             Some(v) => {
                 return Err(JsValue::from_str(&format!(
-                    "staticProtection must be a boolean or {{ frames, tolerance }}, got {v}"
+                    "staticProtection must be a boolean or {{ frames, tolerance, cell }}, got {v}"
                 )))
             }
         };
@@ -248,6 +251,9 @@ impl SessionOptionsJs {
         }
         if let Some(n) = self.precise_iterations {
             o.precise_iterations = n;
+        }
+        if let Some(r) = self.refine {
+            o.refine = r;
         }
         o.tune = self.tune.as_deref().filter(|t| !t.is_empty()).and_then(flyhigh_engine::tune_table_from);
         o.validate().map_err(err)?;

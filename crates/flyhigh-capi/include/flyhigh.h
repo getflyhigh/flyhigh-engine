@@ -27,7 +27,7 @@ extern "C" {
 #endif
 
 #define FH_ABI_MAJOR 1
-#define FH_ABI_MINOR 8
+#define FH_ABI_MINOR 10
 void         fh_abi_version(uint32_t* major, uint32_t* minor);
 /* ABI 1.4: the GPU scheduling priority of the whole process, 0 normal, 1 realtime (ahead of a game's frames). 1 set,
  * 0 where the platform has no such control (only Windows has), -1 error */
@@ -93,9 +93,14 @@ typedef struct FhSessionOptions {
     uint32_t precise_motion;    /* 1 = above 1280 px, motion on 400 lines refined on 800 (more GPU time per pair); 2 = auto
                                    (ABI 1.6): a stream keeps it when its pair fits precise_budget_ms, measured at fh_stream_warm_up (refined twice
                                    instead of three times when only that fits) */
-    double   precise_budget_ms; /* precise_motion 2 or k 0: the most GPU ms a pair may take (0 = the default, 4; ABI 1.6) */
+    double   precise_budget_ms; /* precise_motion 2 or k 0: the most GPU ms a source frame may cost at x2, pair stage,
+                                   t-dependent network and one frame (0 = the default, 6; ABI 1.6) */
     uint32_t precise_iterations; /* refinements of precise motion 1..3, 0 = three; precise_motion 2 starts there and steps
                                     down (ABI 1.8): a host that remembers the stage a device kept skips timing the ones above */
+    uint32_t skip_refine;       /* 1 = leave the residual head of the t-dependent network out: cheaper on slow GPUs, a
+                                   little softer on drawn content (ABI 1.9; 0 runs it, the default) */
+    uint32_t static_cell;       /* 2 = static protection tests and keeps cells of 2 x 2 pixels: a quarter of its GPU time,
+                                   fast_render only, no protection_mask (ABI 1.10; 0 or 1 = each pixel, the default) */
     uint32_t reserved;          /* 0 */
 } FhSessionOptions;
 

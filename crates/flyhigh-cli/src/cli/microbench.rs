@@ -130,8 +130,69 @@ fn tiled_bench(gpu: &Gpu) {
     }
 }
 
+fn width_sweep(gpu: &Gpu) {
+    let rep = |steps: &[Step], n: usize| -> Vec<Step> {
+        (0..n).flat_map(|_| steps.iter().map(flyhigh_engine::clone_step)).collect()
+    };
+    println!(
+        "
+-- width sweep: one 3x3 conv cin = cout = width, best kernel, GPU ms per conv --"
+    );
+    println!("  {:<12} {:>8} {:>8} {:>8} {:>8} {:>8}", "size", 32, 48, 64, 96, 128);
+    for (w, h) in [(88u32, 50u32), (176, 100), (352, 200)] {
+        let mut line = format!("  {:<12}", format!("{w}x{h}"));
+        for c in [32u32, 48, 64, 96, 128] {
+            let (cin, cout) = (c, c);
+            let xin: Vec<f32> = (0..(cin * h * w)).map(|i| ((i * 7919) % 1000) as f32 / 1000.0 - 0.5).collect();
+            let x = Tensor { buf: gpu.buf(&xin), c: cin, h, w, c0: 0, scale: 1.0 };
+            let wf: Vec<f32> =
+                (0..(cout * cin * 9)).map(|i| (((i * 104729) % 1000) as f32 / 1000.0 - 0.5) * 0.05).collect();
+            let bias = gpu.buf(&vec![0.01f32; cout as usize]);
+            let slope = gpu.buf(&vec![0.2f32; cout as usize]);
+            const N: usize = 40;
+            let mut best = f64::INFINITY;
+            if gpu.coop {
+                let (bb, kp, np) = gpu.buildb(&wf, cin, cout);
+                let a =
+                    ConvArgs { x: &x, weights: &bb, bias: &bias, slope: &slope, cin, cout, kp, np, cinp: 0, stride: 1 };
+                let (_, s) = gpu.conv_tc(&a);
+                best = best.min(gpu.gpu_time_ms(&rep(&s, N)) / N as f64);
+                let (bb4, kp4, np4, cinp) = gpu.buildb_tap(&wf, cin, cout);
+                let a4 = ConvArgs {
+                    x: &x,
+                    weights: &bb4,
+                    bias: &bias,
+                    slope: &slope,
+                    cin,
+                    cout,
+                    kp: kp4,
+                    np: np4,
+                    cinp,
+                    stride: 1,
+                };
+                let (_, s) = gpu.conv_direct(&a4);
+                best = best.min(gpu.gpu_time_ms(&rep(&s, N)) / N as f64);
+                let (_, s) = gpu.conv_tc4(&a4, 0);
+                best = best.min(gpu.gpu_time_ms(&rep(&s, N)) / N as f64);
+            } else {
+                let (bb, kp, np) = gpu.buildb(&wf, cin, cout);
+                let a =
+                    ConvArgs { x: &x, weights: &bb, bias: &bias, slope: &slope, cin, cout, kp, np, cinp: 0, stride: 1 };
+                let (_, s) = gpu.conv_tiled(&a);
+                best = best.min(gpu.gpu_time_ms(&rep(&s, N)) / N as f64);
+            }
+            line += &format!(" {:>8.4}", best);
+        }
+        println!("{line}");
+    }
+}
+
 pub fn run() -> Result<()> {
     let gpu = Gpu::new()?;
+    if std::env::var_os("FH_WIDTHS").is_some() {
+        width_sweep(&gpu);
+        return Ok(());
+    }
     if gpu.coop {
         fused_bench(&gpu);
     } else {

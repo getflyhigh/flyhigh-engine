@@ -74,6 +74,13 @@ pub fn run(cmd: Args) -> Result<bool> {
         if std::env::var_os("FH_Q_BILINEAR").is_some() {
             o.cubic = Some(false);
         }
+        if std::env::var_os("FH_Q_NOREFINE").is_some() {
+            o.refine = false;
+        }
+        if let Some(s) = std::env::var("FH_Q_SCALE").ok().and_then(|v| v.parse::<f64>().ok()) {
+            let r8 = |v: u32| ((v as f64 * s / 8.0).round() as u32 * 8).max(64);
+            o.internal = Some((r8(w).min(w), r8(h).min(h)));
+        }
         if let Some((iw, ih)) = std::env::var("FH_Q_INTERNAL").ok().and_then(|v| {
             let (a, b) = v.split_once('x')?;
             Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))
