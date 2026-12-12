@@ -597,7 +597,8 @@ impl SessionExt {
         let steps = lock.get_or_insert_with(|| {
             let p = StaticParams { planes: 2, ..StaticParams::new(&self.net, self.w, self.h, self.wp, self.hp) };
             let state = &self.env["static:state"].buf;
-            let lock = workgroups_2d(self.wp, self.hp, 1);
+            // four 8 x 8 tiles a workgroup (keep_static_lock.wgsl)
+            let lock = (self.wp.div_ceil(32), self.hp.div_ceil(8), 1);
             [gpu.compute_step_ex("keep_static_lock", &[state], bytemuck::bytes_of(&p), &age.buf, &[own], lock)]
         });
         s.extend(steps.iter().map(clone_step));

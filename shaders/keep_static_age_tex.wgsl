@@ -46,17 +46,18 @@ fn lock_tile(tile: u32, planes: u32) {
     let l = f32(state[at]);
     state[at] = f16(select(max(l - LOCK_DROP, 0.0), min(l + 1.0, LOCK_MAX), atomicLoad(&standing) >= TILE_MIN));
 }
-fn spread(t: vec2<i32>, hi: vec2<i32>) -> f32 {
+// whether the 3 x 3 around t varies by FLAT or more in either frame; done at the first neighbour that does, which on
+// the edges of an overlay is one of the first
+fn textured(t: vec2<i32>, hi: vec2<i32>) -> bool {
     let ca = textureLoad(tex_a, t, 0).rgb;
     let cb = textureLoad(tex_b, t, 0).rgb;
-    var m = 0.0;
-    for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
-        let q = clamp(t + vec2<i32>(dx, dy), vec2<i32>(0), hi);
+    for (var k = 0; k < 9; k++) {
+        let q = clamp(t + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), hi);
         let da = abs(textureLoad(tex_a, q, 0).rgb - ca);
         let db = abs(textureLoad(tex_b, q, 0).rgb - cb);
-        m = max(m, max(max(da.r, max(da.g, da.b)), max(db.r, max(db.g, db.b))));
-    } }
-    return m;
+        if (max(max(da.r, max(da.g, da.b)), max(db.r, max(db.g, db.b))) >= FLAT) { return true; }
+    }
+    return false;
 }
 fn changed(t: vec2<i32>) -> bool {
     return f32(pix[u32(t.y) * p.w + u32(t.x)]) > 0.5;
@@ -86,7 +87,7 @@ fn age(gid: vec3<u32>) {
     let o = gid.y * p.wp + gid.x;
     let same = !changed(t);
     var still = false;
-    if (same) { still = spread(t, hi) >= FLAT; }
+    if (same) { still = textured(t, hi); }
     var moved = false;
     if (still && f32(near[u32(t.y / 8) * ((p.w + 7u) / 8u) + u32(t.x / 8)]) > 0.0) {
         for (var k = 0; k < 9 && !moved; k++) {

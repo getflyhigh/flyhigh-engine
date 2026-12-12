@@ -742,7 +742,8 @@ pub(crate) fn build_network_with(
             bytemuck::bytes_of(&lock_p),
             age,
             &[&own],
-            workgroups_2d(wp, hp, 1),
+            // four 8 x 8 tiles a workgroup (keep_static_lock.wgsl)
+            (wp.div_ceil(32), hp.div_ceil(8), 1),
         ));
         let (th, tw) = (hp / 8, wp / 8);
         let tiles = gpu.frame_state((th * tw) as usize);
