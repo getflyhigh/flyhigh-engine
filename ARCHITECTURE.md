@@ -191,7 +191,8 @@ executable version of this paragraph.
 Inside, in the order a tick runs:
 
 1. **Display estimator** (`display.rs`). From tick intervals: the refresh floor (service interval, not the fastest
-   sample), the nominal rate (snapped to 360/240/180/165/144/120/100/90/75/72/60/50 within 3 %), stability (coefficient
+   sample), the nominal rate (snapped to the nearest of the common rates, 1000 Hz down to 50 Hz with the gaming panels'
+   160/170/175/185/200 among them, within 3 %), stability (coefficient
    of variation <= 0.12 over 32 samples), transitions in either direction (10 agreeing samples, a faster candidate
    survives 3 misses). Capacity = min(raw, nominal, the host's present limit). A tick gap above max(25 ms, 4 x floor) is
    a host stall. The tick period itself is the mean over the last 720 ticks (missed ticks counted as the periods they
