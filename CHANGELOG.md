@@ -32,8 +32,6 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   the hardware's bilinear filter: three samples a pixel instead of forty loads and their interpolation. The filter's
   weights are coarser than f32, so frames are not bit-identical to 0.19; on the f32 path the maps are stored in f16.
 - The autotune times `tiled8p` on GPUs without tensor cores, where it beats `tiled8`.
-- The static protection's age pass reads each 8x8 tile's neighbourhood of both frames into shared memory once
-  instead of nine texels a still pixel from the texture units. Frames unchanged.
 - The fast render's static protection reads one bit per source position from a mask built once a pair
   (`static_mask`) instead of up to nine ages around it, which cost the most once ages build up under a HUD. Frames
   unchanged.
