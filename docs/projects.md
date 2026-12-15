@@ -10,6 +10,7 @@ repository lists it there as well.
 | [OpenNOW](https://github.com/OpenCloudGaming/OpenNOW) | open-source cloud gaming client | frame generation for the game stream in the native client |
 | [Lichii](https://github.com/zortos293/Lichii) | open-source Nintendo Switch emulator | optional frame generation on Windows |
 | [yoru](https://github.com/Tons-7/yoru) | self-hosted anime streaming app | optional frame generation in its browser player |
+| [FluxScale](https://github.com/kldhsh123/FluxScale) | open-source Windows frame generation and upscaling app | generates intermediate frames for games and videos captured via WGC or DXGI |
 
 A badge, if you want one:
 
