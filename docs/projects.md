@@ -13,6 +13,7 @@ repository lists it there as well.
 | [FluxScale](https://github.com/kldhsh123/FluxScale) | open-source Windows frame generation and upscaling app | generates intermediate frames for games and videos captured via WGC or DXGI |
 | [Framegen Android](https://github.com/Abilzzx/Framegen-Android) | video player and browser for Android | frame generation for local and web videos in its high profile |
 | [SlipStream](https://github.com/getflyhigh/flyhigh-slipstream) | experimental remote frame generation | splits frame generation between a client and a GPU host that exchange only H.264 input and motion maps |
+| [ChihayaScaling](https://github.com/tomh500/ChihayaScaling) | open-source Windows app written in C++20 for real-time frame generation and upscaling | generates intermediate frames for applications, games and videos captured via WGC or DXGI |
 
 A badge, if you want one:
 
