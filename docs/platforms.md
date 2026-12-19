@@ -10,6 +10,33 @@ that model's golden (K 2, t 0.5), flow L1 in network pixels and render PSNR agai
 0.15.0 (`models/`) against its own golden on an RTX 4090, Vulkan, 2026-12-10: flow 0.0016 px, 72.60 dB with
 cooperative matrices, 72.55 dB on the portable kernels.
 
+## Where it runs, at a glance (0.25.0, 2026-12-19)
+
+Three kinds of answer. **Works**: run or measured on that hardware. **CI only**: passes on a virtual or software
+device, never on the real thing. **Not verified**: nothing in the engine is written for one vendor, but nobody has run
+it there for us; a report from any such row is welcome.
+
+| Where | Status | What that rests on |
+|---|---|---|
+| NVIDIA RTX 20 to RTX 50, Vulkan (Linux, Windows) | works | the whole test suite on an RTX 4090 for every release; RTX 2060, 3050, 3060 and 4060 at 0.20; daily use on an RTX 4060 Ti; an RTX 5070 Ti by a contributor |
+| NVIDIA GTX 10 and GTX 16, Vulkan | works | the whole suite of 0.25.0 on a GTX 1060 6GB (no tensor cores, no shader-f16: the f32 kernels); GTX 1060 3GB, 1070, 1660 Super and 1660 Ti at 0.20. What it costs there: [performance.md](performance.md) |
+| NVIDIA on DX12 (Windows) | works | measured below; D3D11 textures shared into the engine in daily use. New in 0.25.0 and run on a software adapter only: the engine by LUID, HDR textures through the D3D11 import |
+| AMD Radeon | not verified natively | in Chrome the extension runs on an RDNA 4 card (a user's log); no native run, and no integrated Radeon (an APU) at all |
+| Intel Arc and integrated Intel | not verified | no run of ours |
+| Apple silicon, Metal | CI only | every GPU test passes on GitHub's macOS runner, a virtual GPU; no real Mac measured. A pair under timestamp queries is not sliced there |
+| Software Vulkan (lavapipe), software DX12 (WARP) | CI only | correct, far too slow to use |
+| Android, iOS | not built by us | Framegen Android ([projects.md](projects.md)) runs the engine on Android; we have no build and no numbers of our own |
+| OpenGL | not a target | the row in the next table says why |
+
+| Browser | Status | What that rests on |
+|---|---|---|
+| Chrome and Edge on Windows | works | the extension's main target, measured on an RTX 4060 Ti at 240 Hz |
+| Chrome on Linux | works | run for every release on an RTX 4090 (Vulkan underneath) |
+| Firefox 142 and later on Windows | works | the same 240 Hz machine; the extension keeps fixed settings there (no stage search) and no HDR canvas |
+| Firefox on Linux and macOS, Safari, Chrome on macOS, Android and ChromeOS | not verified | |
+
+The tables below are the dated measurements behind the "works" rows.
+
 ## Native backends (wgpu)
 
 | Backend | Date | Kernel class | Parity | GPU time at 720p | Notes |
@@ -39,7 +66,8 @@ cooperative matrices, 72.55 dB on the portable kernels.
 
 ## Mobile
 
-Android (Vulkan) and iOS (Metal) builds and wasm in mobile browsers: not built yet, nothing measured.
+Android (Vulkan) and iOS (Metal) builds and wasm in mobile browsers: not built by us, nothing measured. Framegen
+Android ([projects.md](projects.md)) runs the engine on Android.
 
 ## Reproducing
 
