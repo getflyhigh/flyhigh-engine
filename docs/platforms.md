@@ -25,7 +25,8 @@ it there for us; a report from any such row is welcome.
 | Intel Arc and integrated Intel | not verified | no run of ours |
 | Apple silicon, Metal | CI only | every GPU test passes on GitHub's macOS runner, a virtual GPU; no real Mac measured. A pair under timestamp queries is not sliced there |
 | Software Vulkan (lavapipe), software DX12 (WARP) | CI only | correct, far too slow to use |
-| Android, iOS | not built by us | Framegen Android ([projects.md](projects.md)) runs the engine on Android; we have no build and no numbers of our own |
+| Android | runs, far too slow on a TV | built for 32-bit ARM and run on a TV with a Mali-G52 (Android 11, Vulkan 1.1, no timestamp queries, 2026-12-19): it starts and makes frames, at about half a second a source frame on a 640x360 picture with the lightest stage of FlyHighFG2s. Framegen Android ([projects.md](projects.md)) runs the engine on phones; no numbers of ours there |
+| iOS | not built by us | |
 | OpenGL | not a target | the row in the next table says why |
 
 | Browser | Status | What that rests on |
@@ -66,8 +67,9 @@ The tables below are the dated measurements behind the "works" rows.
 
 ## Mobile
 
-Android (Vulkan) and iOS (Metal) builds and wasm in mobile browsers: not built by us, nothing measured. Framegen
-Android ([projects.md](projects.md)) runs the engine on Android.
+Android (Vulkan): `cargo build --release -p flyhigh-cli --target armv7-linux-androideabi` with the NDK's clang as the
+linker builds as it is; the one run is the TV in the table above. iOS (Metal) and wasm in mobile browsers: not built by
+us, nothing measured.
 
 ## Reproducing
 
