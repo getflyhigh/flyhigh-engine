@@ -14,10 +14,15 @@ impl Gpu {
 
 impl Gpu {
     pub fn wait(&self) {
-        self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok();
+        if self.lost_reason().is_none() {
+            self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok();
+        }
     }
-    /// A lost device is reported here, not as a later map error.
+    /// A lost device is reported here, not as a later map error (and not as wgpu's fatal error on the wait).
     pub fn wait_idle(&self) -> Result<()> {
+        if let Some(why) = self.lost_reason() {
+            anyhow::bail!("the GPU device is lost: {why}");
+        }
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).context("device poll")?;
         Ok(())
     }
@@ -56,15 +61,48 @@ pub struct MapWait {
 // native: poll the device before awaiting
 pub fn map_read(buf: &wgpu::Buffer) -> MapWait {
     let st: MapState = std::sync::Arc::new(std::sync::Mutex::new((None, None)));
-    let st2 = st.clone();
-    buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-        let mut g = st2.lock().unwrap();
-        g.0 = Some(r);
-        if let Some(w) = g.1.take() {
-            w.wake();
-        }
-    });
+    map_into(buf, st.clone());
     MapWait { st }
+}
+
+fn map_into(buf: &wgpu::Buffer, st: MapState) {
+    buf.slice(..).map_async(wgpu::MapMode::Read, move |r| settle(&st, r));
+}
+
+fn settle(st: &MapState, r: Result<(), wgpu::BufferAsyncError>) {
+    let mut g = st.lock().unwrap();
+    g.0 = Some(r);
+    if let Some(w) = g.1.take() {
+        w.wake();
+    }
+}
+
+/// The mapping behind a `MapWait` made before the copy it reads is submitted: `start` it after that submit. Dropped
+/// unstarted, the wait fails.
+pub(crate) struct MapLater {
+    buf: wgpu::Buffer,
+    st: MapState,
+    started: bool,
+}
+
+impl MapLater {
+    pub(crate) fn new(buf: wgpu::Buffer) -> (MapLater, MapWait) {
+        let st: MapState = std::sync::Arc::new(std::sync::Mutex::new((None, None)));
+        (MapLater { buf, st: st.clone(), started: false }, MapWait { st })
+    }
+
+    pub(crate) fn start(mut self) {
+        self.started = true;
+        map_into(&self.buf, self.st.clone());
+    }
+}
+
+impl Drop for MapLater {
+    fn drop(&mut self) {
+        if !self.started {
+            settle(&self.st, Err(wgpu::BufferAsyncError));
+        }
+    }
 }
 impl std::future::Future for MapWait {
     type Output = Result<(), wgpu::BufferAsyncError>;
@@ -98,6 +136,11 @@ impl<T> Readback<T> {
     pub fn new(stage: wgpu::Buffer, decode: Decode<T>, done: Option<Done>) -> Self {
         let fut = map_read(&stage);
         Readback { stage, fut, decode, done, _allocation: None }
+    }
+    /// `new` for a copy not submitted yet: the mapping starts with the `MapLater`.
+    pub(crate) fn later(stage: wgpu::Buffer, decode: Decode<T>) -> (Self, MapLater) {
+        let (later, fut) = MapLater::new(stage.clone());
+        (Readback { stage, fut, decode, done: None, _allocation: None }, later)
     }
     pub(crate) fn tracked(stage: &super::memory::Buffer, decode: Decode<T>, done: Option<Done>) -> Self {
         let mut readback = Self::new(stage.raw().clone(), decode, done);

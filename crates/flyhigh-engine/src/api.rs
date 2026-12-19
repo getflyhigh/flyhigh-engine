@@ -184,15 +184,21 @@ impl Options {
             refine: self.refine,
             static_half: false,
             anchor: crate::options::anchor_default(),
+            // no stage search measures the hold here (`Anchor::Auto` with fixed settings)
+            anchor_hold: crate::options::anchor_hold_override().unwrap_or(false),
             blend: self.blend,
             pin: self.pin,
             contrail: self.contrail,
+            frames: crate::Frames::default(),
+            crosswind: crate::options::crosswind_default(),
+            vernier: crate::options::vernier_default(),
         }
     }
 }
-/// the 480-line rung for a frame size (aspect kept, multiples of 8), regardless of the 960 px threshold
+/// the 480-line rung for a frame size, 480 lines on the short side (aspect kept, multiples of 8), regardless of the
+/// 960 px threshold
 pub fn rung_for(w: u32, h: u32) -> (u32, u32) {
-    let s = (480.0 / h as f64).min(1.0);
+    let s = (480.0 / w.min(h) as f64).min(1.0);
     let rw = ((w as f64 * s / 8.0).round() as u32 * 8).max(64);
     let rh = ((h as f64 * s / 8.0).round() as u32 * 8).max(64);
     (rw, rh)
@@ -227,6 +233,17 @@ impl Generator {
         let gpu = &engine.gpu;
         let tune = crate::tune_table_from(&opts.tune);
         let mut to = opts.tex_options();
+        if to.precise && !engine.blob.lifts() {
+            to.precise = false;
+            // the size precise motion picked is no size for one level
+            let picked = [
+                Some(crate::options::precise_internal(opts.width, opts.height)),
+                crate::options::precise_full_internal(opts.width, opts.height),
+            ];
+            if picked.contains(&Some((to.iw, to.ih))) {
+                (to.iw, to.ih) = crate::default_internal(opts.width, opts.height);
+            }
+        }
         if opts.k == 0 {
             to.k = engine.blob.default_k.map_or(to.k, |d| to.k.min(d));
         }

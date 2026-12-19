@@ -1,7 +1,10 @@
 //! The Stream over C: frames with timestamps in, intervals out. Threads and errors: the crate documentation.
 use crate::core::{session_options_read, FhSessionOptions};
 use crate::{guard, options_init, options_read, set_err, write_json};
-use flyhigh_engine::stream::{Generated, HeldFrames, IntervalKind, Mode, SceneCut, Shown, Stream, StreamOptions};
+use flyhigh_engine::stream::classify::HeldTest;
+use flyhigh_engine::stream::{
+    Generated, HeldFrames, IntervalKind, Mode, Progress, SceneCut, Shown, Stream, StreamOptions,
+};
 use flyhigh_engine::warp::WarpOptions;
 use flyhigh_engine::{Engine, Model};
 use std::ffi::c_char;
@@ -111,28 +114,65 @@ pub unsafe extern "C" fn fh_stream_create(
     o: *const FhStreamOptions,
 ) -> *mut Stream {
     guard(std::ptr::null_mut(), || {
-        if e.is_null() || m.is_null() || so.is_null() || o.is_null() {
+        if m.is_null() {
             set_err("null argument");
             return std::ptr::null_mut();
         }
-        let opts = unsafe { session_options_read(so) }.and_then(|s| s.to_rust()).and_then(|s| {
-            unsafe { options_read(o, fh_stream_options_default()) }.and_then(|st| st.to_rust()).map(|st| (s, st))
-        });
-        let (session, stream) = match opts {
-            Ok(v) => v,
-            Err(err) => {
-                set_err(err);
-                return std::ptr::null_mut();
-            }
-        };
-        match Stream::open(unsafe { &*e }, unsafe { &*m }, &session, &stream) {
-            Ok(s) => Box::into_raw(Box::new(s)),
-            Err(err) => {
-                set_err(err);
-                std::ptr::null_mut()
-            }
-        }
+        unsafe { stream_create(e, std::slice::from_ref(&*m), so, o) }
     })
+}
+
+/// `fh_stream_create` with a ladder of `count` models, `models[0]` first (`Stream::open_ladder`): under the auto
+/// settings the warm-up goes on to a later model where it keeps a larger network within the budget. NULL on error.
+/// # Safety
+/// `e` is a live handle, `models` points to `count` live model handles; `so` and `o` as for `fh_stream_create`.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_create_ladder(
+    e: *const Engine,
+    models: *const *const Model,
+    count: usize,
+    so: *const FhSessionOptions,
+    o: *const FhStreamOptions,
+) -> *mut Stream {
+    guard(std::ptr::null_mut(), || {
+        let handles =
+            if models.is_null() || count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(models, count) } };
+        if handles.is_empty() || handles.iter().any(|m| m.is_null()) {
+            set_err("no model, or a null one");
+            return std::ptr::null_mut();
+        }
+        let list: Vec<Model> = handles.iter().map(|&m| unsafe { (*m).clone() }).collect();
+        unsafe { stream_create(e, &list, so, o) }
+    })
+}
+
+unsafe fn stream_create(
+    e: *const Engine,
+    models: &[Model],
+    so: *const FhSessionOptions,
+    o: *const FhStreamOptions,
+) -> *mut Stream {
+    if e.is_null() || so.is_null() || o.is_null() {
+        set_err("null argument");
+        return std::ptr::null_mut();
+    }
+    let opts = unsafe { session_options_read(so) }.and_then(|s| s.to_rust()).and_then(|s| {
+        unsafe { options_read(o, fh_stream_options_default()) }.and_then(|st| st.to_rust()).map(|st| (s, st))
+    });
+    let (session, stream) = match opts {
+        Ok(v) => v,
+        Err(err) => {
+            set_err(err);
+            return std::ptr::null_mut();
+        }
+    };
+    match Stream::open_ladder(unsafe { &*e }, models, &session, &stream) {
+        Ok(s) => Box::into_raw(Box::new(s)),
+        Err(err) => {
+            set_err(err);
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// # Safety
@@ -190,7 +230,8 @@ pub unsafe extern "C" fn fh_stream_next_input(s: *mut Stream, in_use: *const u32
     })
 }
 
-/// A frame (RGBA8, width * height * 4 bytes) into an input slot; 0 or -1.
+/// A frame (RGBA8, width * height * 4 bytes; HDR frames their texels, 8 bytes a pixel for rgba16float, 4 for
+/// rgb10a2unorm) into an input slot; 0 or -1.
 /// # Safety
 /// `s` is a live handle created on `e`; `rgba` points to `len` readable bytes.
 #[no_mangle]
@@ -213,9 +254,9 @@ pub unsafe extern "C" fn fh_stream_write_rgba(
             set_err(format!("bad input slot {slot} (not added, or removed)"));
             return -1;
         }
-        let (w, h) = (s.tex_options().w, s.tex_options().h);
-        if len != (w * h * 4) as usize {
-            set_err(format!("frame is {len} bytes, {w}x{h}x4 = {} expected", w * h * 4));
+        let (w, h, px) = (s.tex_options().w, s.tex_options().h, s.tex_options().frames.bytes_per_pixel());
+        if len != (w * h * px) as usize {
+            set_err(format!("frame is {len} bytes, {w}x{h}x{px} = {} expected", w * h * px));
             return -1;
         }
         gpu.queue.write_texture(
@@ -226,7 +267,7 @@ pub unsafe extern "C" fn fh_stream_write_rgba(
                 aspect: wgpu::TextureAspect::All,
             },
             unsafe { std::slice::from_raw_parts(rgba, len) },
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * px), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         0
@@ -301,6 +342,30 @@ pub unsafe extern "C" fn fh_stream_classify(
             }
             Err(err) => {
                 set_err(err);
+                -1
+            }
+        }
+    })
+}
+
+/// What makes a frame new rather than a repeat (`HeldTest`): the region `x`, `y`, `w`, `h` in frame pixels (`w` or
+/// `h` 0 = the whole frame) and, with `exact` 0 to 255, every pixel of it compared at that noise level in levels (-1 =
+/// the sampled test of `held_frames`); 0 or -1.
+/// # Safety
+/// `s` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_set_held_test(s: *mut Stream, x: u32, y: u32, w: u32, h: u32, exact: i32) -> i32 {
+    guard(-1, || {
+        live!(mut s);
+        let Ok(exact) = (exact >= 0).then(|| u8::try_from(exact)).transpose() else {
+            set_err(format!("exact {exact}: -1 or a noise level 0 to 255"));
+            return -1;
+        };
+        let region = (w > 0 && h > 0).then_some([x, y, w, h]);
+        match s.set_held_test(HeldTest { region, exact }) {
+            Ok(()) => 0,
+            Err(e) => {
+                set_err(e);
                 -1
             }
         }
@@ -388,6 +453,41 @@ pub unsafe extern "C" fn fh_stream_push_idle(
     })
 }
 
+/// Cuts the pair stage of the pushes from now on into `n` slices (`Stream::set_pair_slices`; 0 or 1 = whole):
+/// `fh_stream_push` submits the first, `fh_stream_slice` each next one; 0 or -1.
+/// # Safety
+/// `s` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_set_pair_slices(s: *mut Stream, n: u32) -> i32 {
+    guard(-1, || {
+        live!(mut s);
+        s.set_pair_slices(n);
+        0
+    })
+}
+
+/// Submits the next slice of the last pushed pair: the slices left after it (0: the pair is all submitted), or -1.
+/// # Safety
+/// `s` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_slice(s: *mut Stream) -> i32 {
+    guard(-1, || {
+        live!(mut s);
+        s.slice() as i32
+    })
+}
+
+/// Slices of the last pushed pair not submitted yet, or -1.
+/// # Safety
+/// `s` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_slices_left(s: *const Stream) -> i32 {
+    guard(-1, || {
+        live!(s);
+        s.slices_left() as i32
+    })
+}
+
 /// Video + cadence: waits for the pending pair statistics; 0 or -1.
 /// # Safety
 /// `s` is a live handle created on `e`.
@@ -437,7 +537,8 @@ pub unsafe extern "C" fn fh_stream_generate(s: *mut Stream, e: *const Engine, t:
     })
 }
 
-/// An output slot as RGBA8 bytes into `buf` (cap >= width * height * 4), waiting for the GPU; bytes written or -1.
+/// An output slot as RGBA8 bytes into `buf` (cap >= width * height * 4; HDR frames their texels), waiting for the GPU;
+/// bytes written or -1.
 /// # Safety
 /// `s` is a live handle created on `e`; `buf` points to `cap` writable bytes.
 #[no_mangle]
@@ -460,8 +561,8 @@ pub unsafe extern "C" fn fh_stream_read_rgba(
             set_err(format!("bad output slot {out} (not added, or removed)"));
             return -1;
         }
-        let (w, h) = (s.tex_options().w, s.tex_options().h);
-        let bpr = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let (w, h, px) = (s.tex_options().w, s.tex_options().h, s.tex_options().frames.bytes_per_pixel());
+        let bpr = (w * px).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let stage = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fh_stream_read"),
             size: (bpr * h) as u64,
@@ -486,7 +587,7 @@ pub unsafe extern "C" fn fh_stream_read_rgba(
         let rb = flyhigh_engine::gpu::readback::Readback::new(
             stage,
             Box::new(move |d: &[u8]| {
-                let row = (w * 4) as usize;
+                let row = (w * px) as usize;
                 let mut v = Vec::with_capacity(row * h as usize);
                 for y in 0..h as usize {
                     let o = y * bpr as usize;
@@ -532,6 +633,50 @@ pub unsafe extern "C" fn fh_stream_warm_up(s: *mut Stream, e: *const Engine) -> 
     })
 }
 
+/// `fh_stream_warm_up` in steps (`Stream::warm_up_begin`): the warm-up runs now, then `fh_stream_warm_up_step`
+/// until it returns 2. 0 or -1.
+/// # Safety
+/// `s` is a live handle created on `e`.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_warm_up_begin(s: *mut Stream, e: *const Engine) -> i32 {
+    guard(-1, || {
+        live!(mut s);
+        live!(e);
+        match s.warm_up_begin(e.gpu()) {
+            Ok(()) => 0,
+            Err(err) => {
+                set_err(err);
+                -1
+            }
+        }
+    })
+}
+
+/// One step of the warm-up (`Stream::warm_up_step`): 0 waiting on the GPU, 1 worked, 2 done, -1 error.
+/// # Safety
+/// `s` is a live handle created on `e`.
+#[no_mangle]
+pub unsafe extern "C" fn fh_stream_warm_up_step(s: *mut Stream, e: *const Engine) -> i32 {
+    guard(-1, || {
+        live!(mut s);
+        live!(e);
+        progress(s.warm_up_step(e.gpu()))
+    })
+}
+
+/// A step's answer to C: 0 waiting, 1 working, 2 done, -1 with the error set.
+pub(crate) fn progress(step: anyhow::Result<Progress>) -> i32 {
+    match step {
+        Ok(Progress::Waiting) => 0,
+        Ok(Progress::Working) => 1,
+        Ok(Progress::Done) => 2,
+        Err(err) => {
+            set_err(err);
+            -1
+        }
+    }
+}
+
 /// A seek, a decoder gap, a new source: forget the frames, keep the plans.
 /// # Safety
 /// `s` is a live handle.
@@ -544,9 +689,9 @@ pub unsafe extern "C" fn fh_stream_reset(s: *mut Stream) -> i32 {
     })
 }
 
-/// Mouse counts at time `t` for the camera warp (`Stream::mouse`): `t` on the clock of the `pts` given to
-/// `fh_stream_push`, which must then be the frames' arrival times in host milliseconds. The first call starts the warp;
-/// 0 or -1.
+/// Mouse counts at time `t` for the camera warp, experimental (`Stream::mouse`): `t` on the clock of the `pts` given
+/// to `fh_stream_push`, which must then be the frames' arrival times in host milliseconds. The first call starts the
+/// warp; 0 or -1.
 /// # Safety
 /// `s` is a live handle created on `e`.
 #[no_mangle]
@@ -709,7 +854,8 @@ pub unsafe extern "C" fn fh_stream_report_json(s: *const Stream, buf: *mut c_cha
 /// A D3D11 texture shared through an NT handle, imported into the engine's Vulkan device without a copy and added as
 /// an input slot of the stream's ring (Windows). Returns the slot, or -1 (on other platforms always: not supported).
 /// # Safety
-/// `s` is a live handle created on `e`; `handle` is an NT shared handle of an rgba8 texture of the stream's frame size.
+/// `s` is a live handle created on `e`; `handle` is an NT shared handle of an rgba8 texture of the stream's frame size
+/// (HDR frames: of the stream's frame format).
 #[no_mangle]
 pub unsafe extern "C" fn fh_stream_import_d3d11(
     s: *mut Stream,
@@ -725,7 +871,8 @@ pub unsafe extern "C" fn fh_stream_import_d3d11(
         {
             use flyhigh_engine::interop::{d3d11_shared_texture, SharedTexture};
             // SAFETY: the caller vouches for the handle (this function's contract)
-            let tex = unsafe { d3d11_shared_texture(e, handle, &SharedTexture::rgba8(width, height)) };
+            let format = s.tex_options().frames.texture_format();
+            let tex = unsafe { d3d11_shared_texture(e, handle, &SharedTexture { width, height, format }) };
             match tex.and_then(|t| s.add_input_texture(t)) {
                 Ok(slot) => slot as i32,
                 Err(err) => {
@@ -744,8 +891,9 @@ pub unsafe extern "C" fn fh_stream_import_d3d11(
 }
 
 /// A D3D11 texture shared through an NT handle as an output slot of the stream (Windows): the generator writes the
-/// in-betweens into it, no copy. rgba8unorm, the stream's frame size, created with `D3D11_BIND_UNORDERED_ACCESS` and
-/// `D3D11_BIND_SHADER_RESOURCE`. Returns the slot, or -1 (on other platforms always: not supported).
+/// in-betweens into it, no copy. rgba8unorm (HDR frames: the stream's frame format), the stream's frame size, created
+/// with `D3D11_BIND_UNORDERED_ACCESS` and `D3D11_BIND_SHADER_RESOURCE`. Returns the slot, or -1 (on other platforms
+/// always: not supported).
 /// # Safety
 /// `s` is a live handle created on `e`; `handle` is an NT shared handle of such a texture.
 #[no_mangle]
@@ -763,7 +911,8 @@ pub unsafe extern "C" fn fh_stream_import_output_d3d11(
         {
             use flyhigh_engine::interop::{d3d11_shared_output, SharedTexture};
             // SAFETY: the caller vouches for the handle (this function's contract)
-            let tex = unsafe { d3d11_shared_output(e, handle, &SharedTexture::rgba8(width, height)) };
+            let format = s.tex_options().frames.texture_format();
+            let tex = unsafe { d3d11_shared_output(e, handle, &SharedTexture { width, height, format }) };
             match tex.and_then(|t| s.add_output_texture(t)) {
                 Ok(slot) => slot as i32,
                 Err(err) => {

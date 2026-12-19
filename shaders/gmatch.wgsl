@@ -2,7 +2,7 @@ enable f16;
 // FlyHighFG2's global matching: every cell of one frame against every cell of the other, a softmax over the cosine
 // similarity times `s`, the expected displacement in cells and the peak probability. Workgroup y = 0: A against B
 // (channels 0, 1 and 4); 1: B against A (2, 3 and 5). Features of at most 64 channels, a multiple of 4.
-struct Par { c: u32, h: u32, w: u32, _a: u32, s: f32, _b: u32, _c: u32, _d: u32 };
+struct Par { c: u32, h: u32, w: u32, x0: u32, s: f32, _b: u32, _c: u32, _d: u32 };
 @group(0) @binding(0) var<storage, read> fa: array<f16>;
 @group(0) @binding(1) var<storage, read> fb: array<f16>;
 @group(0) @binding(2) var<storage, read_write> outp: array<f16>;
@@ -10,8 +10,8 @@ struct Par { c: u32, h: u32, w: u32, _a: u32, s: f32, _b: u32, _c: u32, _d: u32 
 
 // a workgroup takes QB queries, each over KL lanes with an online softmax per lane, merged at the end; the keys pass
 // through workgroup memory TK at a time as rows of vec4 shared by all QB queries, RS = 17 vec4 apart: at 16 every
-// lane would read the same bank. A key's cell coordinates come once per tile with its inverse norm (a u32 division
-// for every query and key was the largest cost), and a lane runs its two keys of a tile as independent dot chains.
+// lane would read the same bank. A key's cell coordinates come once per tile with its inverse norm, not from a u32
+// division for every query and key, and a lane runs its two keys of a tile as independent dot chains.
 // After the last tile the key memory holds the lanes' states for the merge.
 const QB: u32 = 16u;
 const KL: u32 = 16u;
@@ -35,9 +35,9 @@ fn key(dir: u32, i: u32) -> f32 {
 fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let cells = pp.h * pp.w; let dir = wg.y; let c4 = pp.c / 4u;
     let qi = li / KL; let lane = li % KL;
-    let n = wg.x * QB + qi;
+    let wx = wg.x + pp.x0; let n = wx * QB + qi;
     {
-        let a = li / 16u; let v4 = li % 16u; let nn = wg.x * QB + a;
+        let a = li / 16u; let v4 = li % 16u; let nn = wx * QB + a;
         var v = vec4<f32>(0.0);
         if (nn < cells && v4 < c4) {
             let c = 4u * v4;

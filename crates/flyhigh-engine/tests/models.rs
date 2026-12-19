@@ -213,6 +213,24 @@ fn a_graph_that_feeds_an_op_the_wrong_channels_is_refused_at_load() {
             1,
             "format_version 2",
         ),
+        (
+            "a head held at the middle in a format 2 model",
+            vec![zeros("p", 2), json!({ "op": "mul_t", "in": ["p"], "out": ["m"], "mode": "fwd", "phase": "middle" })],
+            2,
+            "format_version 3",
+        ),
+        (
+            "a phase no op takes",
+            vec![zeros("p", 2), json!({ "op": "mul_t", "in": ["p"], "out": ["m"], "mode": "fwd", "phase": "end" })],
+            3,
+            "only mul_t and contrail_plane",
+        ),
+        (
+            "an op that takes no phase",
+            vec![zeros("p", 2), json!({ "op": "neg", "in": ["p"], "out": ["m"], "phase": "middle" })],
+            3,
+            "only mul_t and contrail_plane",
+        ),
     ];
     let with_vis = |version: u64| {
         let mut m = man(version);

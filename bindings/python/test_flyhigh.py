@@ -5,6 +5,7 @@ and a Pacer driven by synthetic ticks. Run from the repository root after `cargo
 """
 import math
 import os
+import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +30,23 @@ def frame(dx: float) -> bytearray:
     return v
 
 
+def to_linear_half(rgba8: bytearray) -> bytes:
+    """RGBA8 sRGB bytes as rgba16float linear texels (scRGB), alpha 1."""
+    lin = [((c / 255 + 0.055) / 1.055) ** 2.4 if c / 255 > 0.04045 else c / 255 / 12.92 for c in range(256)]
+    return b"".join(struct.pack("<4e", lin[rgba8[i]], lin[rgba8[i + 1]], lin[rgba8[i + 2]], 1.0)
+                    for i in range(0, len(rgba8), 4))
+
+
+def from_linear_half(texels: bytes) -> bytearray:
+    def code(v):
+        v = min(max(v, 0.0), 1.0)
+        return round(255 * (12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055))
+    out = bytearray()
+    for r, g, b, a in struct.iter_unpack("<4e", texels):
+        out += bytes((code(r), code(g), code(b), 255))
+    return out
+
+
 def mae(a, b) -> float:
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
@@ -41,10 +59,49 @@ def check_inbetween(got, label):
 
 
 def main():
-    print("library:", flyhigh.library_path())
-    with flyhigh.Engine() as engine, flyhigh.Model(MODELS) as model:
-        print("engine:", engine.info())
+    print("library:", flyhigh.library_path(), "version", flyhigh.version())
+    listed = flyhigh.adapters()
+    print("adapters:", listed)
+    with flyhigh.Engine(adapter=listed[0]["selector"]) as engine, flyhigh.Model(MODELS) as model:
+        info = engine.info()
+        print("engine:", info)
+        assert info["adapter"]["selector"] == listed[0]["selector"], (info, listed)
+        assert engine.lost() is None
         print("model:", model.info())
+        estimate = engine.estimate(model, W, H)
+        assert estimate["pair_ms"] is None and estimate["bytes"] > 0, estimate
+        with flyhigh.Stream(engine, model, W, H) as st:
+            st.warm_up()
+            measured = st.measure_costs()
+            print("measured:", measured)
+            assert measured["pair_ms"] > 0 and engine.estimate(model, W, H) == measured
+            st.set_gpu_timing()
+            for i in range(3):
+                slot = st.next_input()
+                st.write(slot, frame(4.0 * i))
+                if i and st.classify_begin(slot - 1, slot):
+                    while st.classified() is None:
+                        pass
+                if st.push(slot, i * 16.7).ready:
+                    st.generate(0.5, 0)
+            st.read(0)
+            print("gpu times:", st.gpu_times())
+        with flyhigh.Stream(engine, model, W, H) as stepped:
+            stepped.warm_up_begin()
+            steps = 1
+            while not stepped.warm_up_step():
+                steps += 1
+            stepped.measure_costs_begin()
+            costs = None
+            while costs is None:
+                costs = stepped.measure_costs_step()
+            print(f"warmed up in {steps} steps, measured in steps:", costs)
+            assert costs["pair_ms"] > 0 and costs["bytes"] == measured["bytes"], (costs, measured)
+        recorded = engine.compiled_kernels()
+        with flyhigh.Engine(adapter=listed[0]["selector"]) as fresh:
+            compiled = sum(fresh.precompile([name]) for name in recorded)
+            assert compiled == len(recorded) and fresh.precompile(recorded + ["not a kernel"]) == 0, compiled
+            print(f"precompiled {compiled} kernels a name a call")
         with flyhigh.Session(engine, model, W, H) as s:
             a, b, out = s.add_input(), s.add_input(), s.add_output()
             s.write(a, frame(0.0))
@@ -70,6 +127,16 @@ def main():
             s.pair(a, b)
             s.mid(0.5, out)
             check_inbetween(s.read(out), "session, the games options")
+        hdr = dict(fast_render=True, linear_t=True,
+                   frames={"format": "rgba16float", "encoding": "linear", "headroom": 1})
+        with flyhigh.Session(engine, model, W, H, **hdr) as s:
+            a, b, out = s.add_input(), s.add_input(), s.add_output()
+            s.write(a, to_linear_half(frame(0.0)))
+            s.write(b, to_linear_half(frame(8.0)))
+            s.pair(a, b)
+            s.mid(0.5, out)
+            check_inbetween(from_linear_half(s.read(out)), "session, rgba16float linear frames")
+            assert s.report()["frames"]["format"] == "rgba16float", s.report()
         with flyhigh.Stream(engine, model, W, H) as st:
             s0 = st.next_input()
             st.write(s0, frame(0.0))

@@ -95,6 +95,17 @@ pub fn workgroups_2d(ow: u32, oh: u32, c: u32) -> (u32, u32, u32) {
     (ow.div_ceil(8), oh.div_ceil(8), c)
 }
 
+/// `groups` workgroups of a kernel that indexes them in one line, in rows of the most a dimension takes (65535): a
+/// network at a 5K frame's size passes it. The kernel's index is `gid.x + gid.y * num_workgroups.x * its width`.
+pub(crate) fn workgroups_1d(groups: u32) -> (u32, u32, u32) {
+    const MOST: u32 = 65535;
+    if groups <= MOST {
+        (groups, 1, 1)
+    } else {
+        (MOST, groups.div_ceil(MOST), 1)
+    }
+}
+
 impl Gpu {
     // build a bind group (ins at 0..n, out at n, uniform at n+1, extras at n+2..); it keeps its buffers alive
     pub fn bind(
@@ -183,6 +194,20 @@ impl Gpu {
     ) -> Step {
         let (bg, meta) = self.bind(pipe, ins, params, out, extra);
         Step::Compute { pipe, bg, groups, meta }
+    }
+    /// Every dispatch of `plan` within the workgroups the device takes a dimension; a network far above the sizes its
+    /// kernels were laid out for asks for more, which the device would refuse only when the plan runs.
+    pub(crate) fn check_groups(&self, plan: &[Step]) -> anyhow::Result<()> {
+        let most = self.device.limits().max_compute_workgroups_per_dimension;
+        for s in plan {
+            if let Step::Compute { pipe, groups: (x, y, z), .. } = s {
+                anyhow::ensure!(
+                    *x.max(y).max(z) <= most,
+                    "{pipe} at this internal size asks for {x} x {y} x {z} workgroups, the device takes {most} a side"
+                );
+            }
+        }
+        Ok(())
     }
 }
 

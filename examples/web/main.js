@@ -20,7 +20,7 @@ const stats = { presents: 0, mids: 0, drops: 0, ticks: 0, sources: 0, lastAt: 0,
 function pacerOptions() {
   const m = $('mode').value;
   const mode = m === 'auto' ? 'auto' : m === 'display_hz' ? 'display_hz' : m.startsWith('target:') ? { target: +m.slice(7) } : { factor: +m };
-  return { ...pacerDefaults(), mode, lookahead: $('smode').value === 'video' };
+  return { ...pacerDefaults(), mode, lookahead: $('smode').value === 'video', slicePair: true };
 }
 
 async function start() {
@@ -104,6 +104,7 @@ async function onVideoFrame(_now, metadata) {
     }
     const flush = pacer.sourceFrame(now, { id: slot, ptsMs: pts, kind, motion });   // mids of the previous pair go out before the pair changes
     generate(now, flush);
+    stream.obj.setPairSlices(pacer.pairSlices());                   // 1 = whole; more for a pair over 1.5 ticks
     const p = stream.costs.push(stream.obj, slot, pts);
     if (p.statsPending) await nudge.wrap(stream.obj.stats());
     stream.prev = slot;
@@ -121,7 +122,10 @@ function onTick(now, tick) {
     stats.presents++; if (tick.present.mid) stats.mids++;
   }
   stats.drops += tick.dropped;
-  generate(now, tick.generate);
+  let reqs = tick.generate;
+  // the next slice of a sliced pair goes behind this tick's present; its in-betweens wait for the last one
+  if (stream.obj.slicesLeft() > 0 && stream.obj.slice() === 0) reqs = reqs.concat(pacer.pairReady(now));
+  generate(now, reqs);
   if (now - stats.lastAt > 500) {
     const dt = (now - stats.lastAt) / 1000;
     const r = pacer.report();

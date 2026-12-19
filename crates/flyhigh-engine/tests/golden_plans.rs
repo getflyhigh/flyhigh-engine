@@ -99,6 +99,8 @@ fn dump_ext(e: &Engine, c: &Cfg) -> String {
     net.keep_static = c.keep_static;
     net.fast_render = c.fast;
     net.static_half = c.cell2;
+    // the plans with FH_Anchor's hold, which no default asks for
+    net.anchor_hold = true;
     if c.game {
         (net.decisive, net.coherent, net.pin, net.contrail, net.contrail_gate) = (true, true, true, true, true);
     }

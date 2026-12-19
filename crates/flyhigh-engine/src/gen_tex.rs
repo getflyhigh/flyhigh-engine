@@ -11,13 +11,14 @@
 //! Statistics come back through a tagged async readback. Hosts resolve it before the interval's first `generate`.
 use crate::gmhs::{CadenceScratch, PairStats, StatsRun};
 use crate::gpu::memory::Charge;
+use crate::gpu::slices::{slice_ends, split_step, step_weights, SliceTiming, Slices, StepCosts, StepKey};
 use crate::net::build::PlanResources;
 use crate::pan::PanRepair;
-use crate::{gmhs, Blob, Gpu, NetOpts, SessionExt, Step, TimedRun};
+use crate::{clone_step, gmhs, Blob, Gpu, NetOpts, SessionExt, Step, TimedRun};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -80,12 +81,20 @@ pub struct TexOptions {
     pub static_half: bool,
     /// FH_Anchor (`NetOpts::anchor`), with static protection and the fast render
     pub anchor: bool,
+    /// its hold (`NetOpts::anchor_hold`), off by default: only a stage search that times it runs it unasked
+    pub anchor_hold: bool,
     /// `SessionOptions::blend`, realtime only; FH_V1 needs the fast render, without it the blend is soft
     pub blend: crate::Blend,
     /// `SessionOptions::pin`, realtime with the fast render only
     pub pin: bool,
     /// `SessionOptions::contrail`, realtime only
     pub contrail: crate::Contrail,
+    /// `SessionOptions::frames`
+    pub frames: crate::Frames,
+    /// `SessionOptions::crosswind`, with the fast render and `linear_t`
+    pub crosswind: bool,
+    /// `SessionOptions::vernier`, with the fast render and `linear_t`
+    pub vernier: bool,
 }
 impl TexOptions {
     /// defaults: k 1, internal size `default_internal`, realtime, repair `DEFAULT_REPAIR`, no cadence, model sampler,
@@ -116,9 +125,13 @@ impl TexOptions {
             refine: true,
             static_half: false,
             anchor: crate::options::anchor_default(),
+            anchor_hold: crate::options::anchor_hold_override().unwrap_or(false),
             blend: crate::options::blend_default(),
             pin: crate::options::pin_default(),
             contrail: crate::options::contrail_default(),
+            frames: crate::Frames::default(),
+            crosswind: crate::options::crosswind_default(),
+            vernier: crate::options::vernier_default(),
         }
     }
 }
@@ -181,9 +194,21 @@ pub struct GenTex {
     pending: Option<PendingPairStats>,
     generation: Rc<()>,
     hist: VecDeque<PairStats>, // oldest first; back = the lookahead pair
-    half_done: bool,           // linear_t: the t = 0.5 maps of the current pair are computed
+    half_done: bool,           // linear_t or renders_middle: the t = 0.5 maps of the current pair are computed
     encoded: Option<usize>,    // realtime: the slot whose frame the session last took as frame B
     idle: bool,
+    /// The pair stage of the last push while its slices go out (`slice`); anything else that runs flushes it first.
+    slices: RefCell<Option<Slices>>,
+    /// What each step of the pair stage costs, by kernel and grid, for cutting it into slices; measured on the first
+    /// sliced pair.
+    step_costs: RefCell<HashMap<StepKey, f64>>,
+    measuring: RefCell<Option<StepCosts>>,
+    /// The parts of the steps a sliced pair runs in parts (`split_step`), by the step's meta and the slices.
+    parts: RefCell<HashMap<(usize, u32), Vec<Step>>>,
+    /// The GPU memory the build left reserved: the plans' buffers, textures and bind groups.
+    plan_bytes: u64,
+    /// HDR frames: the input slots' analysis views and pictures (`crate::hdr`)
+    hdr: Option<Rc<crate::hdr::HdrIn>>,
 }
 
 struct PairKey {
@@ -293,10 +318,40 @@ impl GenTex {
         opts: TexOptions,
         tune: Option<&crate::TuneTable>,
     ) -> Result<GenTex> {
+        let before = gpu.memory.report().live_bytes;
+        let mut gen = gpu.build_plans(|| gpu.checked(|| GenTex::build(gpu, blob, ops, opts, tune)))?;
+        gen.plan_bytes = gpu.memory.report().live_bytes.saturating_sub(before);
+        Ok(gen)
+    }
+
+    /// The GPU memory the generator reserves: its plans, the slots it made (not the host's textures), of HDR frames
+    /// every input slot's view and converted frame, and what FH_Crosswind and FH_Vernier keep of every
+    /// input slot from its first pair on.
+    pub fn bytes(&self) -> u64 {
+        let slots = self.in_slots.iter().chain(&self.out_slots).filter_map(|s| s._charge.as_ref()).map(|c| c.bytes);
+        // an HDR input slot's view and converted frame, made with its first frame, for the host's slots too
+        let inputs = self.in_slots.iter().filter(|s| !s.removed).count() as u64;
+        let hdr = self.hdr.as_ref().map_or(0, |h| h.slot_bytes() * inputs);
+        let planes = self.sess.iter().map(|s| s.motion_fix_plane_bytes()).sum::<u64>() * inputs;
+        self.plan_bytes + slots.sum::<u64>() + hdr + planes
+    }
+
+    fn build(
+        gpu: &Gpu,
+        blob: &Blob,
+        ops: &[Value],
+        opts: TexOptions,
+        tune: Option<&crate::TuneTable>,
+    ) -> Result<GenTex> {
         let mut opts = opts;
         opts.precise &= crate::options::precise_applies(opts.w, opts.h);
+        // a Session or a Stream opened from session options leaves it out before the internal size is picked
+        anyhow::ensure!(
+            !opts.precise || blob.lifts(),
+            "precise motion is not for this model: its meta gives no lifted level (lifted_iterations 0)"
+        );
         if let Some(n) = blob.lifted_iterations {
-            opts.precise_iterations = opts.precise_iterations.min(n);
+            opts.precise_iterations = opts.precise_iterations.min(n.max(1));
         }
         anyhow::ensure!((1..=3).contains(&opts.k), "k must be 1..3");
         if let Some((lo, hi)) = blob.k_range {
@@ -332,8 +387,11 @@ impl GenTex {
             coherent: opts.blend == crate::Blend::FhV1,
             contrail: opts.contrail != crate::Contrail::Off && opts.mode == TexMode::Realtime,
             contrail_gate: opts.contrail == crate::Contrail::Mouse,
-            // render_tex has no three-pair gate, and the ungated still test smears textured pans
-            still: crate::options::still_default() && opts.mode == TexMode::Realtime && !opts.fast_render,
+            // only behind static protection's three-pair gate (render_static_src); render_tex has none
+            still: crate::options::still_default()
+                && opts.keep_static
+                && opts.mode == TexMode::Realtime
+                && !opts.fast_render,
             pin: opts.pin && opts.mode == TexMode::Realtime && opts.fast_render,
             near: opts.near,
             cascade: crate::options::cascade_for(opts.precise, opts.precise_iterations).0,
@@ -341,8 +399,17 @@ impl GenTex {
             refine: opts.refine,
             static_half: opts.static_half,
             anchor: opts.anchor,
+            anchor_hold: opts.anchor_hold,
             vis4: blob.vis4,
+            frames: opts.frames,
+            // the stage corrects the maps of the middle, which only `linear_t` draws every frame from
+            motion_fix: if opts.fast_render && opts.linear_t && !cadence {
+                u32::from(opts.crosswind) | u32::from(opts.vernier) << 1
+            } else {
+                0
+            },
         };
+        gpu.check_frame((opts.w, opts.h), (opts.iw, opts.ih), &net)?;
         let mut sess = Vec::new();
         let mut resources = PlanResources::default();
         // Every mid consumes the render before the next one, including the compositor's saved background.
@@ -383,6 +450,14 @@ impl GenTex {
                 warmed_tune = Some(choices);
             }
         }
+        for s in &sess {
+            gpu.check_groups(&s.plan_pair)?;
+            gpu.check_groups(&s.plan_mid)?;
+        }
+        let hdr = net.frames.hdr().then(|| Rc::new(crate::hdr::HdrIn::new(gpu, net.frames, opts.w, opts.h)));
+        for s in &mut sess {
+            s.hdr = hdr.clone();
+        }
         let pan = (opts.repair == 2 && !opts.protection_mask)
             .then(|| RefCell::new(PanRepair::new(gpu, opts.w, opts.h, &sess)));
         let scratch = if cadence {
@@ -410,10 +485,17 @@ impl GenTex {
             half_done: false,
             encoded: None,
             idle: false,
+            slices: RefCell::new(None),
+            step_costs: RefCell::new(HashMap::new()),
+            measuring: RefCell::new(None),
+            parts: RefCell::new(HashMap::new()),
+            plan_bytes: 0,
+            hdr,
         })
     }
     pub fn add_input(&mut self, gpu: &Gpu) -> usize {
-        let t = gpu.input_texture_l(self.opts.w, self.opts.h, &format!("fh_vin_{}", self.ins.len()));
+        let format = self.opts.frames.texture_format();
+        let t = gpu.input_texture_f(self.opts.w, self.opts.h, format, &format!("fh_vin_{}", self.ins.len()));
         let charge = gpu.memory.rgba8_slot(&t);
         place(&mut self.ins, &mut self.in_slots, t, Some(charge))
     }
@@ -428,16 +510,13 @@ impl GenTex {
             self.opts.w,
             self.opts.h
         );
-        anyhow::ensure!(
-            matches!(tex.format(), wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm),
-            "input texture format {:?}: rgba8unorm or bgra8unorm",
-            tex.format()
-        );
+        crate::hdr::check_input(&self.opts.frames, tex.format())?;
         anyhow::ensure!(tex.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING), "input texture is not sampleable");
         Ok(place(&mut self.ins, &mut self.in_slots, tex, None))
     }
     pub fn add_output(&mut self, gpu: &Gpu) -> usize {
-        let t = gpu.output_texture_l(self.opts.w, self.opts.h, &format!("fh_vout_{}", self.outs.len()));
+        let format = self.opts.frames.texture_format();
+        let t = gpu.output_texture_f(self.opts.w, self.opts.h, format, &format!("fh_vout_{}", self.outs.len()));
         let charge = gpu.memory.rgba8_slot(&t);
         place(&mut self.outs, &mut self.out_slots, t, Some(charge))
     }
@@ -452,11 +531,7 @@ impl GenTex {
             self.opts.w,
             self.opts.h
         );
-        anyhow::ensure!(
-            tex.format() == wgpu::TextureFormat::Rgba8Unorm,
-            "output texture format {:?}: rgba8unorm",
-            tex.format()
-        );
+        crate::hdr::check_output(&self.opts.frames, tex.format())?;
         let need = OUTPUT_USAGE;
         anyhow::ensure!(tex.usage().contains(need), "output texture usage {:?}: {need:?} needed", tex.usage());
         Ok(place(&mut self.outs, &mut self.out_slots, tex, None))
@@ -474,6 +549,9 @@ impl GenTex {
         anyhow::ensure!(!self.slots.contains(&slot), "input slot {slot} holds a frame the generator still reads");
         self.ins[slot] = stand_in(gpu.input_texture_l(1, 1, "fh_removed"));
         self.in_slots[slot] = Slot { _charge: None, removed: true };
+        if let Some(h) = &self.hdr {
+            h.forget(slot);
+        }
         self.forget_slots();
         Ok(())
     }
@@ -496,6 +574,7 @@ impl GenTex {
     }
     /// Writes the protection mask (`TexOptions::protection_mask`) into every session of the generator.
     pub fn write_mask(&self, gpu: &Gpu, mask: &[u8]) -> Result<()> {
+        self.flush_slices();
         self.sess.iter().try_for_each(|s| s.write_mask(gpu, mask))
     }
     pub fn warmup(&self) -> usize {
@@ -507,6 +586,7 @@ impl GenTex {
     }
     /// Forget the pushed frames (seek, decoder gap): the next pushes warm up again; the pair contexts stay built.
     pub fn reset_history(&mut self) {
+        self.flush_slices();
         self.slots.clear();
         self.n_pushed = 0;
         self.stats = [PairStats::default(); 3];
@@ -536,6 +616,7 @@ impl GenTex {
     }
     /// The last pair's stage again, for its GPU time (`SessionExt::pair_rerun_steps`).
     fn last_pair_rerun(&self, gpu: &Gpu) -> Option<Vec<Step>> {
+        self.flush_slices();
         let n = self.slots.len();
         if n < 2 {
             return None;
@@ -566,13 +647,127 @@ impl GenTex {
     /// The host wrote the newest source frame into input slot `slot`: run its pair. Video + cadence: the pair's
     /// statistics readback is started; call `take_stats()` (native) or await it (browser) before generating.
     pub fn push_slot(&mut self, gpu: &Gpu, slot: usize) -> Result<PushInfo> {
-        self.push_slot_ex(gpu, slot, false).map(|(info, _)| info)
+        self.push_slot_ex(gpu, slot, 1, false).map(|(info, _)| info)
     }
 
     /// `push_slot` with the pair submitted under timestamp queries: the run to await for its GPU milliseconds (None
     /// without timestamps, or when no pair ran).
     pub fn push_slot_timed(&mut self, gpu: &Gpu, slot: usize) -> Result<(PushInfo, Option<TimedRun>)> {
-        self.push_slot_ex(gpu, slot, true)
+        self.push_slot_ex(gpu, slot, 1, true)
+    }
+
+    /// `push_slot` (realtime; video mode pushes whole) with the pair stage cut into `slices` of about equal GPU time:
+    /// the first is submitted now, `slice` submits each next one, and whatever else runs on the generator first
+    /// submits those left, so every frame comes out as from a whole pair. `timed`: the run to await for the GPU time
+    /// of all the slices (the device's deferred timestamp resolve, Metal, times a whole pair instead), None on the
+    /// sliced pair that measures what each step costs.
+    pub fn push_slot_sliced(
+        &mut self,
+        gpu: &Gpu,
+        slot: usize,
+        slices: u32,
+        timed: bool,
+    ) -> Result<(PushInfo, Option<TimedRun>)> {
+        self.push_slot_ex(gpu, slot, slices, timed)
+    }
+
+    /// Submits the next slice of the pair `push_slot_sliced` started; the slices left after it (0: the pair is all
+    /// submitted).
+    pub fn slice(&self) -> u32 {
+        let mut pending = self.slices.borrow_mut();
+        let Some(s) = pending.as_mut() else { return 0 };
+        if s.next() {
+            *pending = None;
+            return 0;
+        }
+        s.left() as u32
+    }
+
+    /// Slices of the last pair not submitted yet.
+    pub fn slices_left(&self) -> u32 {
+        self.slices.borrow().as_ref().map_or(0, |s| s.left() as u32)
+    }
+
+    /// Submits the slices left of the last pair at once.
+    pub fn flush_slices(&self) {
+        if let Some(s) = self.slices.borrow_mut().take() {
+            s.flush();
+        }
+    }
+
+    fn submit_sliced(&self, gpu: &Gpu, steps: &[Step], slices: u32, timed: bool) -> Option<TimedRun> {
+        if timed && gpu.defer_timing_resolve() {
+            return run(gpu, steps, true);
+        }
+        self.take_step_costs(gpu);
+        let steps = self.with_parts(gpu, steps, slices);
+        let measure = self.step_costs.borrow().is_empty() && self.measuring.borrow().is_none();
+        let timing = match (measure, timed) {
+            (true, _) => SliceTiming::Steps,
+            (false, true) => SliceTiming::Total,
+            (false, false) => SliceTiming::None,
+        };
+        let ends = slice_ends(&step_weights(&steps, &self.step_costs.borrow()), slices as usize);
+        let (mut sliced, run, costs) = gpu.record_slices(&steps, &ends, timing);
+        if costs.is_some() {
+            *self.measuring.borrow_mut() = costs;
+        }
+        if !sliced.next() {
+            *self.slices.borrow_mut() = Some(sliced);
+        }
+        run
+    }
+
+    /// `steps` with each step that can run in parts (`split_step`) cut into up to `slices`, the parts kept for the next
+    /// pairs (a browser collects every bind group made per frame).
+    fn with_parts(&self, gpu: &Gpu, steps: &[Step], slices: u32) -> Vec<Step> {
+        let mut cache = self.parts.borrow_mut();
+        let mut out = Vec::with_capacity(steps.len() + slices as usize);
+        for s in steps {
+            if let Step::Compute { meta, .. } = s {
+                let key = (Rc::as_ptr(meta) as usize, slices);
+                if let std::collections::hash_map::Entry::Vacant(v) = cache.entry(key) {
+                    if let Some(parts) = split_step(gpu, s, slices) {
+                        v.insert(parts);
+                    }
+                }
+                if let Some(parts) = cache.get(&key) {
+                    out.extend(parts.iter().map(clone_step));
+                    continue;
+                }
+            }
+            out.push(clone_step(s));
+        }
+        out
+    }
+
+    /// Takes the step costs of the measuring pair once they are back (a failed measurement is taken again).
+    fn take_step_costs(&self, gpu: &Gpu) {
+        let Some(rb) = self.measuring.borrow_mut().take() else { return };
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        #[cfg(target_arch = "wasm32")]
+        let _ = gpu;
+        match rb.try_finish() {
+            Err(rb) => *self.measuring.borrow_mut() = Some(rb),
+            Ok(Ok(costs)) => {
+                // a browser rounds timestamps (Chrome to 0.1 ms): a short step reads 0, and weighs less than any other
+                let valid = |ms: &f64| (0.0..1e3).contains(ms);
+                let least = costs.iter().map(|c| c.1).filter(|ms| valid(ms) && *ms > 0.0).fold(f64::INFINITY, f64::min);
+                let mut sum: HashMap<StepKey, (f64, u32)> = HashMap::new();
+                for (k, ms) in costs.into_iter().filter(|(_, ms)| valid(ms) && least.is_finite()) {
+                    let e = sum.entry(k).or_default();
+                    *e = (e.0 + ms.max(0.5 * least), e.1 + 1);
+                }
+                *self.step_costs.borrow_mut() = sum.into_iter().map(|(k, (ms, n))| (k, ms / n as f64)).collect();
+            }
+            Ok(Err(_)) => {}
+        }
+    }
+
+    /// Whether the step costs that cut a pair into slices are measured.
+    pub fn step_costs_known(&self) -> bool {
+        !self.step_costs.borrow().is_empty()
     }
 
     /// Realtime: the frame in `slot` follows the last one and nothing will be generated between the two (a cut, a
@@ -584,6 +779,8 @@ impl GenTex {
             return self.push_slot(gpu, slot);
         }
         anyhow::ensure!(self.has_input(slot), "bad input slot {slot}");
+        self.flush_slices();
+        let mut steps = self.converted(gpu, slot);
         let prev = self.slots.last().copied();
         self.slots.push(slot);
         if self.slots.len() > 3 {
@@ -594,17 +791,26 @@ impl GenTex {
         self.encoded = None;
         self.idle = true;
         let Some(prev) = prev else {
+            run(gpu, &steps, false);
             return Ok(PushInfo::default());
         };
-        let steps = self.sess[0].idle_steps(gpu, (prev, &self.ins[prev].1), (slot, &self.ins[slot].1));
+        steps.extend(self.sess[0].idle_steps(gpu, (prev, &self.ins[prev].1), (slot, &self.ins[slot].1)));
         if !steps.is_empty() {
             run(gpu, &steps, false);
         }
         Ok(PushInfo { ready: false, base_slot: prev, real_replaced: false })
     }
 
-    fn push_slot_ex(&mut self, gpu: &Gpu, slot: usize, timed: bool) -> Result<(PushInfo, Option<TimedRun>)> {
+    fn push_slot_ex(
+        &mut self,
+        gpu: &Gpu,
+        slot: usize,
+        slices: u32,
+        timed: bool,
+    ) -> Result<(PushInfo, Option<TimedRun>)> {
         anyhow::ensure!(self.has_input(slot), "bad input slot {slot}");
+        self.flush_slices();
+        let mut steps = self.converted(gpu, slot);
         let prev = self.slots.last().copied();
         self.slots.push(slot);
         if self.slots.len() > 3 {
@@ -614,15 +820,17 @@ impl GenTex {
         self.half_done = false;
         self.idle = false;
         let Some(prev) = prev else {
+            run(gpu, &steps, false);
             return Ok((PushInfo::default(), None));
         };
         match self.opts.mode {
             TexMode::Realtime => {
                 // a slot pushed twice in a row was rewritten in between: what was made of it is of the old frame
                 let carried = self.encoded == Some(prev) && prev != slot;
-                let steps = self.pair_steps_from(gpu, 0, prev, slot, carried);
+                steps.extend(self.pair_steps_from(gpu, 0, prev, slot, carried));
                 self.encoded = Some(slot);
-                let run = run(gpu, &steps, timed);
+                let run =
+                    if slices > 1 { self.submit_sliced(gpu, &steps, slices, timed) } else { run(gpu, &steps, timed) };
                 Ok((PushInfo { ready: true, base_slot: prev, real_replaced: false }, run))
             }
             TexMode::Video => {
@@ -632,7 +840,7 @@ impl GenTex {
                     self.order.swap(1, 2);
                 }
                 let sn = self.order[2];
-                let steps = self.pair_steps(gpu, sn, prev, slot);
+                steps.extend(self.pair_steps(gpu, sn, prev, slot));
                 let run = run(gpu, &steps, timed);
                 self.stats.rotate_left(1);
                 self.stats[2] = PairStats::default();
@@ -705,13 +913,24 @@ impl GenTex {
         self.retime_for(t)
     }
     /// GPU time (ms, timestamp queries) of one more generated frame of the current pair, written to output slot `out`:
-    /// the render alone with linear_t, else the t-dependent network plus the render. None before a pair exists or in
-    /// video mode.
+    /// the render alone with linear_t or `SessionExt::renders_middle`, else the t-dependent network plus the render.
+    /// None before a pair exists or in video mode.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn frame_cost_ms(&self, gpu: &Gpu, out: usize) -> Option<f64> {
-        if self.opts.mode != TexMode::Realtime || self.slots.len() < 2 || !self.has_output(out) {
+        if self.opts.mode != TexMode::Realtime {
             return None;
         }
+        Some(gpu.gpu_time_ms_n(&self.last_mid_steps(gpu, out)?, 5))
+    }
+
+    /// One more in-between of the last two frames pushed into output slot `out`, to run for its GPU time: the render
+    /// alone with linear_t or `SessionExt::renders_middle`, else the t-dependent network and the render. In video mode
+    /// the steps of the newest pair's context, which cost the same. None before two pushes.
+    pub fn last_mid_steps(&self, gpu: &Gpu, out: usize) -> Option<Vec<Step>> {
+        if self.slots.len() < 2 || !self.has_output(out) {
+            return None;
+        }
+        self.flush_slices();
         let s = &self.sess[0];
         let (sa, sb) = (self.slots[self.slots.len() - 2], self.slots[self.slots.len() - 1]);
         let (a, b, o) = ((sa, &self.ins[sa].1), (sb, &self.ins[sb].1), (out, &self.outs[out].1));
@@ -723,15 +942,41 @@ impl GenTex {
             s.mid_steps(gpu, out, o.1)
         };
         self.repair_pan(gpu, &mut steps, 0, (sa, sb), out, 0.5);
-        Some(gpu.gpu_time_ms_n(&steps, 5))
+        Some(steps)
     }
     /// The input and output slots of `other`, a generator of the same frame size: a rebuilt generator keeps the
     /// host's textures under the same slot numbers.
     pub fn take_slots(&mut self, other: &mut GenTex) {
+        other.flush_slices();
         self.ins = std::mem::take(&mut other.ins);
         self.outs = std::mem::take(&mut other.outs);
         self.in_slots = std::mem::take(&mut other.in_slots);
         self.out_slots = std::mem::take(&mut other.out_slots);
+        // what was made of the frames in the slots goes with them
+        if other.hdr.is_some() {
+            self.hdr = other.hdr.take();
+            for s in &mut self.sess {
+                s.hdr = self.hdr.clone();
+            }
+        }
+    }
+
+    /// HDR frames: what the generator does with them.
+    pub fn frames_report(&self) -> Option<crate::FramesReport> {
+        self.hdr.as_ref().map(|h| h.report())
+    }
+
+    /// HDR frames: the conversion of the frame a push takes, unless the classifier made it.
+    fn converted(&self, gpu: &Gpu, slot: usize) -> Vec<Step> {
+        self.hdr.as_ref().and_then(|h| h.convert_new(gpu, slot, &self.ins[slot].1)).into_iter().collect()
+    }
+
+    /// The views the classifier reads of the pair (`previous`, `slot`): of HDR frames the analysis views, the new
+    /// frame's made now.
+    pub fn classify_views(&self, gpu: &Gpu, previous: usize, slot: usize) -> [wgpu::TextureView; 2] {
+        let Some(h) = &self.hdr else { return [self.ins[previous].1.clone(), self.ins[slot].1.clone()] };
+        gpu.replay(&[h.convert_ahead(gpu, slot, &self.ins[slot].1)]);
+        [h.analysis(gpu, previous, &self.ins[previous].1), h.analysis(gpu, slot, &self.ins[slot].1)]
     }
 
     /// Frames pushed since the last reset that the generator still holds.
@@ -739,15 +984,22 @@ impl GenTex {
         self.slots.len()
     }
 
-    /// The pair stage over the last two frames pushed, to run again for its GPU time; None before two pushes.
+    /// The pair stage over the last two frames pushed and the work once a pair before its first in-between (the
+    /// t-dependent network at the middle with linear_t or `SessionExt::renders_middle`, with the stage of
+    /// `NetOpts::motion_fix`), to run again for its GPU time; None before two pushes.
     pub fn last_pair_steps(&self, gpu: &Gpu) -> Option<Vec<Step>> {
-        self.last_pair_rerun(gpu)
+        let mut steps = self.last_pair_rerun(gpu)?;
+        let s = &self.sess[0];
+        if (s.is_fast() && self.opts.linear_t) || (!s.is_fast() && s.renders_middle()) {
+            steps.extend(s.mid_map_steps_half(gpu));
+        }
+        Some(steps)
     }
 
-    /// What a source frame costs at x2 over the last two frames pushed, to run again for its GPU time: the pair stage,
-    /// the t-dependent network (once a pair with linear_t) and one frame written to output slot `out`. Realtime mode
-    /// only; None before two pushes.
-    pub fn last_source_frame_steps(&self, gpu: &Gpu, out: usize) -> Option<Vec<Step>> {
+    /// What a source frame costs over the last two frames pushed, to run again for its GPU time: the pair stage, the
+    /// t-dependent network (once a pair with linear_t or `SessionExt::renders_middle`, else with every frame) and
+    /// `frames` in-betweens written to output slot `out` (one at x2). Realtime mode only; None before two pushes.
+    pub fn last_source_frame_steps(&self, gpu: &Gpu, out: usize, frames: u32) -> Option<Vec<Step>> {
         let n = self.slots.len();
         if n < 2 || self.opts.mode != TexMode::Realtime || !self.has_output(out) {
             return None;
@@ -756,17 +1008,23 @@ impl GenTex {
         let mut steps = self.last_pair_rerun(gpu)?;
         let s = &self.sess[0];
         let (a, b, o) = ((sa, &self.ins[sa].1), (sb, &self.ins[sb].1), (out, &self.outs[out].1));
-        if s.is_fast() && self.opts.linear_t {
+        let linear = s.is_fast() && self.opts.linear_t;
+        if linear || (!s.is_fast() && s.renders_middle()) {
             steps.extend(s.mid_map_steps_half(gpu));
-            steps.push(s.render_tex_step(gpu, a, b, o, Some(0.5)));
-        } else if s.is_fast() {
-            s.set_t(gpu, 0.5);
-            steps.extend(s.mid_steps_fast(gpu, a, b, o));
-        } else {
-            s.set_t(gpu, 0.5);
-            steps.extend(s.mid_steps(gpu, out, o.1));
         }
-        self.repair_pan(gpu, &mut steps, 0, (sa, sb), out, 0.5);
+        if !linear {
+            s.set_t(gpu, 0.5);
+        }
+        for _ in 0..frames {
+            if linear {
+                steps.push(s.render_tex_step(gpu, a, b, o, Some(0.5)));
+            } else if s.is_fast() {
+                steps.extend(s.mid_steps_fast(gpu, a, b, o));
+            } else {
+                steps.extend(s.mid_steps(gpu, out, o.1));
+            }
+            self.repair_pan(gpu, &mut steps, 0, (sa, sb), out, 0.5);
+        }
         Some(steps)
     }
 
@@ -788,6 +1046,7 @@ impl GenTex {
 
     /// `SessionExt::set_contrail_gate` on every session.
     pub fn set_contrail_gate(&self, gpu: &Gpu, on: bool) {
+        self.flush_slices();
         for s in &self.sess {
             s.set_contrail_gate(gpu, on);
         }
@@ -806,7 +1065,7 @@ impl GenTex {
     }
 
     /// The steps of the in-between at `t` of session `si`'s pair of input slots into output `out`: the steps to run
-    /// once per pair first (the t = 0.5 maps of `linear_t`), then the frame's own.
+    /// once per pair first (the t = 0.5 maps of `linear_t` or `SessionExt::renders_middle`), then the frame's own.
     fn mid_steps_of(
         &mut self,
         gpu: &Gpu,
@@ -818,8 +1077,10 @@ impl GenTex {
         let s = &self.sess[si];
         let view = &self.outs[out].1;
         if !s.is_fast() {
+            let setup = if s.renders_middle() && !self.half_done { s.mid_map_steps_half(gpu) } else { Vec::new() };
+            self.half_done = true;
             s.set_t(gpu, t);
-            return (Vec::new(), s.mid_steps(gpu, out, view));
+            return (setup, s.mid_steps(gpu, out, view));
         }
         let (a, b) = ((sa, &self.ins[sa].1), (sb, &self.ins[sb].1));
         if !self.opts.linear_t {
@@ -833,6 +1094,7 @@ impl GenTex {
 
     fn generate_ex(&mut self, gpu: &Gpu, t: f32, out: usize, timed: bool) -> Result<(bool, Option<TimedRun>)> {
         anyhow::ensure!(self.has_output(out), "bad output slot {out}");
+        self.flush_slices();
         let view = &self.outs[out].1;
         match self.opts.mode {
             TexMode::Realtime => {

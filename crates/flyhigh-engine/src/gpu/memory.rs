@@ -78,7 +78,8 @@ impl Memory {
     }
 
     pub(crate) fn rgba8_slot(&self, texture: &wgpu::Texture) -> Charge {
-        self.charge(Kind::FrameTextures, u64::from(texture.width()) * u64::from(texture.height()) * 4)
+        let texel = u64::from(texture.format().block_copy_size(None).unwrap_or(4));
+        self.charge(Kind::FrameTextures, u64::from(texture.width()) * u64::from(texture.height()) * texel)
     }
 }
 

@@ -25,10 +25,10 @@ the options.
 | `play <input> <output> [--factor 2] [--mode realtime\|video] [--cadence] [--repair 1] [--k 1] [--internal WxH] [--fps N] [--max N] [--stats] [--skip-cuts]` | the `api::Generator` end to end through ffmpeg pipes (any ffmpeg input / output) |
 | `bench W H [--k K] [--internal WxH]` | GPU time per generated frame on procedural frames (`--k 0`, the default, sweeps 1, 2, 3) |
 | `quality <sets_dir> [--baseline file.json] [--save out.json] [--k 1] [--static] [--fast]` | quality regression on ground-truth triplets through `api::Generator`; exits 1 on a regression |
-| `texbench W H [--internal WxH] [--fast] [--linear] [--static] [--json]` | GPU time of the pair stage and of one generated frame on the texture path |
+| `texbench W H [--internal WxH] [--fast] [--linear] [--static] [--hold] [--json]` | GPU time of the pair stage and of one generated frame on the texture path (`--hold`: with FH_Anchor's hold, which fixed settings leave out) |
 | `phases <video> [--factor 4] [--max 240] [--fast] [--linear]` | PSNR per generated phase against the dropped frames of a high-frame-rate video |
 | `replay <trace.json>` | a recorded host trace through the Pacer: what it would present and generate, per second |
-| `classify <video> [--from S] [--seconds S] [--cadence] [--out file]` | every pair of a video through the Stream's classifier, one JSON line per pair |
+| `classify <video> [--from S] [--seconds S] [--cadence] [--scene-cut T] [--realtime] [--no-held] [--region x,y,w,h] [--exact N] [--out file]` | every pair of a video through the Stream's classifier, one JSON line per pair; `--realtime` as a realtime host (no bursts); `--region` / `--exact` the held test (`HeldTest`) |
 | `options-doc [path] [--check]` | writes `docs/options.md` from the option declarations (`#[derive(Options)]`); `--check` exits 1 when the file is stale, which CI runs |
 
 `flyhigh-player <input> [mode=auto|2..8|hz|target:N] [hz=N] [realtime|video] [cadence] [repair=1] [k=1] [IWxIH]
@@ -41,8 +41,8 @@ The model directory is `FH_MODEL_DIR`, else `models/` of this repo.
 The CLI tools read all of them; library hosts set options through the APIs instead ([options.md](options.md)). A
 library host reads the `EngineOptions` ones only when it calls `EngineOptions::from_env`, but the library itself reads
 the others in any host: `FH_COOP_ANY`, the rows from `FH_STILL` down, and the variables that change an option's default
-(`FH_ANCHOR`, `FH_BLEND`, `FH_CONTRAIL`, `FH_PIN`, `FH_MOUSE_MIDDLE`, `FH_NEAR`, `FH_PRECISE`; options.md names them in
-the option's row).
+(`FH_ANCHOR`, `FH_BLEND`, `FH_CONTRAIL`, `FH_CROSSWIND`, `FH_PIN`, `FH_MOUSE_MIDDLE`, `FH_NEAR`, `FH_PRECISE`,
+`FH_VERNIER`; options.md names them in the option's row).
 
 | Variable | Effect |
 |---|---|
@@ -59,7 +59,8 @@ the option's row).
 | `FH_NO_AUTOTUNE=1` | `EngineOptions::autotune = false` |
 | `FH_GMHS=0\|1\|2` | repair level of `frames` / `bench` sessions (default 0) |
 | `FH_CUBIC=0\|1` | render sampler of CLI sessions (default: the manifest's) |
-| `FH_STILL=0` | the exact render (Session, Stream realtime) without its still test, for comparisons |
+| `FH_STILL=0` | the exact render (Session, Stream realtime) with static protection, without its still test, for comparisons |
+| `FH_ANCHOR_HOLD=0\|1` | FH_Anchor without (0) or with (1) its hold cell by cell (`anchor_hold.wgsl`) whatever the options say, for comparisons; unset, only a Stream's stage search runs it unasked |
 | `FH_TUNE_VERBOSE=1` | print every autotune decision |
 | `FH_TRY_ALL=1` | also time the kernels that never won on the RTX 5090 (direct64, tiledm32, and tiled8p on GPUs with tensor cores) |
 | `FH_NO_WINO=1` | leave the Winograd candidates out of the autotune |

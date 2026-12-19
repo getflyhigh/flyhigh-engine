@@ -5,7 +5,7 @@ use flyhigh::{
     FhSourceFrame, FhTick,
 };
 use flyhigh_engine::pacer::trace::{Trace, TraceEvent};
-use flyhigh_engine::pacer::{Frame, IntervalKind, Pacer, PacerOptions, RateMode};
+use flyhigh_engine::pacer::{Frame, IntervalKind, Pacer, PacerOptions, RateMode, UnevenSource};
 
 #[test]
 fn options_round_trip_through_the_c_struct() {
@@ -22,11 +22,13 @@ fn options_round_trip_through_the_c_struct() {
             ..PacerOptions::default()
         },
         PacerOptions { low_latency: true, spread: 0.5, ..PacerOptions::default() },
+        PacerOptions { low_latency: true, uneven_source: UnevenSource::Even, ..PacerOptions::default() },
     ] {
         assert_eq!(FhPacerOptions::from_rust(&o).to_rust().unwrap(), o);
     }
     let bad = FhPacerOptions { mode: 9, ..fh_pacer_options_default() };
     assert!(bad.to_rust().is_err());
+    assert!(FhPacerOptions { uneven_source: 2, ..fh_pacer_options_default() }.to_rust().is_err());
 }
 
 fn pair_ready(rust: &mut Pacer, out: &mut u32, t: f64) {

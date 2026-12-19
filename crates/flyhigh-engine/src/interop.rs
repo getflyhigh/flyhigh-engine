@@ -13,10 +13,12 @@
 //! in the process's video memory.
 use crate::Engine;
 use anyhow::{Context, Result};
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{HANDLE, LUID};
 use windows::Win32::Graphics::Direct3D12::{ID3D12Fence, ID3D12Resource};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
 
-/// What the shared texture is: its size and one of `Rgba8Unorm` / `Bgra8Unorm`.
+/// What the shared texture is: its size and one of `Rgba8Unorm` / `Bgra8Unorm`, or for HDR frames (`Frames`)
+/// `Rgba16Float` (DXGI `R16G16B16A16_FLOAT`) / `Rgb10a2Unorm` (DXGI `R10G10B10A2_UNORM`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SharedTexture {
     pub width: u32,
@@ -48,9 +50,10 @@ pub fn d3d11_import_supported(engine: &Engine) -> bool {
 /// `handle` is an NT handle to a shared D3D11 texture on the engine's GPU, `desc` matches it, and the texture outlives
 /// the returned one.
 pub unsafe fn d3d11_shared_texture(engine: &Engine, handle: isize, desc: &SharedTexture) -> Result<wgpu::Texture> {
+    use wgpu::TextureFormat as F;
     anyhow::ensure!(
-        matches!(desc.format, wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm),
-        "shared texture format {:?}: rgba8unorm or bgra8unorm",
+        matches!(desc.format, F::Rgba8Unorm | F::Bgra8Unorm | F::Rgba16Float | F::Rgb10a2Unorm),
+        "shared texture format {:?}: rgba8unorm, bgra8unorm, rgba16float or rgb10a2unorm",
         desc.format
     );
     let uses = wgpu::TextureUses::RESOURCE | wgpu::TextureUses::COPY_SRC;
@@ -58,16 +61,22 @@ pub unsafe fn d3d11_shared_texture(engine: &Engine, handle: isize, desc: &Shared
     unsafe { import(engine, handle, desc, uses, usage) }
 }
 
-/// Imports the D3D11 texture behind `handle` as an output the engine writes the in-betweens into, no copy: rgba8unorm,
-/// created in D3D11 with `D3D11_BIND_UNORDERED_ACCESS` (the render writes it as a storage texture) beside
+/// Imports the D3D11 texture behind `handle` as an output the engine writes the in-betweens into, no copy: rgba8unorm
+/// (HDR frames: rgba16float, or rgb10a2unorm where the device writes it from a compute shader), created in D3D11 with `D3D11_BIND_UNORDERED_ACCESS` (the render writes it as a storage texture) beside
 /// `D3D11_BIND_SHADER_RESOURCE`. Add it to a session or a stream with `add_output_texture`.
 ///
 /// # Safety
 /// As `d3d11_shared_texture`.
 pub unsafe fn d3d11_shared_output(engine: &Engine, handle: isize, desc: &SharedTexture) -> Result<wgpu::Texture> {
+    use wgpu::TextureFormat as F;
     anyhow::ensure!(
-        desc.format == wgpu::TextureFormat::Rgba8Unorm,
-        "shared output format {:?}: rgba8unorm",
+        matches!(desc.format, F::Rgba8Unorm | F::Rgba16Float | F::Rgb10a2Unorm),
+        "shared output format {:?}: rgba8unorm, rgba16float or rgb10a2unorm",
+        desc.format
+    );
+    anyhow::ensure!(
+        crate::hdr::writes(engine.gpu(), desc.format),
+        "shared output format {:?}: this device cannot write it from a compute shader",
         desc.format
     );
     let uses = wgpu::TextureUses::RESOURCE
@@ -77,6 +86,42 @@ pub unsafe fn d3d11_shared_output(engine: &Engine, handle: isize, desc: &SharedT
         | wgpu::TextureUses::COPY_SRC
         | wgpu::TextureUses::COPY_DST;
     unsafe { import(engine, handle, desc, uses, crate::gen_tex::OUTPUT_USAGE) }
+}
+
+fn luid_u64(l: LUID) -> u64 {
+    (u64::from(l.HighPart as u32) << 32) | u64::from(l.LowPart)
+}
+
+/// The LUID of a DX12 adapter's GPU.
+pub(crate) fn dx12_luid(adapter: &wgpu::Adapter) -> Option<u64> {
+    let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Dx12>() }?;
+    let desc = unsafe { hal.raw_adapter().GetDesc2() }.ok()?;
+    Some(luid_u64(desc.AdapterLuid))
+}
+
+/// The LUID of the GPU a shared resource's NT handle belongs to, and that GPU's name.
+fn shared_resource_adapter(handle: isize) -> Option<(u64, String)> {
+    let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }.ok()?;
+    let luid = unsafe { factory.GetSharedResourceAdapterLuid(HANDLE(handle as *mut _)) }.ok()?;
+    let name = unsafe { factory.EnumAdapterByLuid::<IDXGIAdapter1>(luid) }
+        .and_then(|a| unsafe { a.GetDesc1() })
+        .map(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string())
+        .unwrap_or_default();
+    Some((luid_u64(luid), name))
+}
+
+/// A texture of another GPU than the engine's cannot be imported: the error names both.
+fn same_gpu(engine: &Engine, handle: isize) -> Result<()> {
+    let (Some(ours), Some((theirs, name))) = (engine.gpu().identity.luid, shared_resource_adapter(handle)) else {
+        return Ok(());
+    };
+    anyhow::ensure!(
+        ours == theirs,
+        "the texture is on another GPU: {name} (luid:{theirs:016x}), the engine on {} (luid:{ours:016x}); create \
+         the engine with adapter \"luid:{theirs:016x}\" to share textures with it",
+        engine.gpu().name
+    );
+    Ok(())
 }
 
 unsafe fn import(
@@ -91,6 +136,7 @@ unsafe fn import(
         d3d11_import_supported(engine),
         "this device cannot import D3D11 textures (DX12, or Vulkan with VK_KHR_external_memory_win32)"
     );
+    same_gpu(engine, handle)?;
     let device = &engine.gpu().device;
     let size = wgpu::Extent3d { width: desc.width, height: desc.height, depth_or_array_layers: 1 };
     let wgpu_desc = wgpu::TextureDescriptor {

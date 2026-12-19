@@ -6,7 +6,7 @@ use flyhigh_engine::pacer::rate::{presentation_delay_ms, target_fps};
 use flyhigh_engine::pacer::source::estimate_source_cadence;
 use flyhigh_engine::pacer::trace::{replay, Replay, Trace, TraceEvent};
 use flyhigh_engine::pacer::{
-    Frame, IntervalKind, Pacer, PacerOptions, RateMode, RateState, Request, SourceFrame, Stage,
+    Frame, IntervalKind, Pacer, PacerOptions, PacerReport, RateMode, RateState, Request, SourceFrame, Stage,
 };
 
 #[test]
@@ -1658,4 +1658,637 @@ fn low_latency_comes_back_from_a_rest_with_the_delay_it_had() {
             "a blinking cursor is not a 2 fps source: {back:.1} ms after the rest, {busy:.1} without"
         );
     }
+}
+
+struct SlicingRun {
+    pacer: Pacer,
+    slices: Vec<u32>,
+    // a request: when it was handed out, its due time, and the slices of its pair still unsubmitted then
+    handed: Vec<(f64, f64, u32)>,
+}
+
+// A 24 fps source on 240 Hz whose pair costs `pair_ms`: the host cuts each pair into `pair_slices()` slices, submits
+// the first with the push and one more after each tick's present, and calls `pair_ready` after the last (`ready`).
+fn slicing_host(opts: &PacerOptions, pair_ms: f64, ready: bool) -> SlicingRun {
+    let mut run = SlicingRun { pacer: Pacer::new(opts).unwrap(), slices: Vec::new(), handed: Vec::new() };
+    let tick = 1000.0 / 240.0;
+    let (mut outputs, mut left) = (0u32, 0u32);
+    let mut take = |p: &mut Pacer, now: f64, reqs: Vec<Request>, left: u32, handed: &mut Vec<(f64, f64, u32)>| {
+        for r in reqs {
+            handed.push((now, r.due_ms, left));
+            outputs += 1;
+            p.generated(now, r.id, Frame::Output(outputs));
+        }
+    };
+    for i in 0..2400u32 {
+        let now = 1000.0 + i as f64 * tick;
+        let p = &mut run.pacer;
+        if i % 10 == 5 {
+            p.cost_sample(now, Stage::Pair, pair_ms);
+            p.cost_sample(now, Stage::Mid, 1.0);
+            let n = i / 10;
+            let frame = SourceFrame {
+                id: n % 12,
+                pts_ms: n as f64 * 1000.0 / 24.0,
+                kind: IntervalKind::Motion,
+                motion: Some(10.0),
+                skipped: 0,
+            };
+            let flush = p.source_frame(now, frame);
+            take(p, now, flush, 0, &mut run.handed);
+            run.slices.push(p.pair_slices());
+            left = p.pair_slices() - 1;
+        }
+        let t = p.display_tick(now);
+        take(p, now, t.generate, left, &mut run.handed);
+        if left > 0 {
+            left -= 1;
+            if left == 0 && ready {
+                let due = p.pair_ready(now);
+                take(p, now, due, 0, &mut run.handed);
+            }
+        }
+    }
+    run
+}
+
+#[test]
+fn a_pair_over_a_tick_and_a_half_is_sliced_and_its_frames_wait_for_the_last_slice() {
+    for mode in [RateMode::DisplayHz, RateMode::Factor(10)] {
+        let opts = PacerOptions { mode, slice_pair: true, ..PacerOptions::default() };
+        let sliced = slicing_host(&opts, 20.0, true);
+        let whole = slicing_host(&PacerOptions { slice_pair: false, ..opts.clone() }, 20.0, true);
+        let steady = |r: &SlicingRun| r.slices[60..].to_vec();
+        assert!(steady(&whole).iter().all(|&n| n == 1), "{mode:?}: off by default");
+        let n = *sliced.slices.last().unwrap();
+        assert!((4..=8).contains(&n), "{mode:?}: 20 ms on 4.17 ms ticks in about half-tick slices: {n}");
+        assert!(steady(&sliced).iter().all(|&s| s > 1), "{mode:?}: {:?}", steady(&sliced));
+        assert_eq!(sliced.pacer.report().pair_slices, n);
+        assert!(
+            sliced.handed.iter().all(|&(_, _, left)| left == 0),
+            "{mode:?}: no in-between of a pair is asked for while its slices go out"
+        );
+        let late: Vec<_> = sliced.handed.iter().filter(|h| h.0 > 5000.0 && h.0 + 1.0 > h.1).collect();
+        assert!(late.is_empty(), "{mode:?}: every in-between is asked for in time: {late:?}");
+        let (ds, dw) = (sliced.pacer.report().delay_ms, whole.pacer.report().delay_ms);
+        assert!(ds > dw, "{mode:?}: the delay covers the ticks a pair spans: {ds:.1} against {dw:.1}");
+        let c = sliced.pacer.counters();
+        assert!(c.presented_mids > 8 * whole.pacer.counters().presented_mids / 10, "{mode:?}: {c:?}");
+    }
+}
+
+#[test]
+fn slices_stay_off_for_a_cheap_pair_and_with_lookahead() {
+    let opts = PacerOptions { mode: RateMode::DisplayHz, slice_pair: true, ..PacerOptions::default() };
+    assert!(slicing_host(&opts, 5.0, true).slices.iter().all(|&n| n == 1), "5 ms is under a tick and a half");
+    let video = PacerOptions { lookahead: true, ..opts };
+    assert!(slicing_host(&video, 20.0, true).slices.iter().all(|&n| n == 1), "video mode pushes whole");
+}
+
+#[test]
+fn a_host_that_does_not_call_pair_ready_gets_the_frames_a_tick_after_the_last_slice() {
+    let opts = PacerOptions { mode: RateMode::DisplayHz, slice_pair: true, ..PacerOptions::default() };
+    let run = slicing_host(&opts, 20.0, false);
+    assert!(*run.slices.last().unwrap() > 1);
+    assert!(run.handed.iter().all(|&(_, _, left)| left == 0));
+    assert!(run.pacer.counters().presented_mids > 1500, "{:?}", run.pacer.counters());
+}
+
+/// A game without a frame limiter: each interval anywhere from 12 to 42 ms, each frame handed over 0.3 to 2.3 ms after
+/// its capture. (arrival, capture time) per frame.
+fn uneven_game(seconds: f64) -> Vec<(f64, f64)> {
+    let mut seed = 2024u64;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let (mut t, mut frames) = (20.0, Vec::new());
+    while t < seconds * 1000.0 {
+        frames.push((t + 0.3 + 2.0 * rnd(), t));
+        t += 12.0 + 30.0 * rnd();
+    }
+    frames
+}
+
+/// Each present from `from_ms` on, (tick index, previous, current, phase; 1 for a source frame), with the frames handed
+/// over at their arrival with `pts` as their timestamps, and the report at the end.
+fn presents(
+    opts: &PacerOptions,
+    tick_ms: f64,
+    frames: &[(f64, f64)],
+    pts: &[f64],
+    from_ms: f64,
+) -> (Vec<(i64, u32, u32, f64)>, PacerReport) {
+    let mut p = Pacer::new(opts).unwrap();
+    let mut made: std::collections::HashMap<u32, Request> = std::collections::HashMap::new();
+    let (mut next, mut out, mut shown) = (0usize, 0u32, Vec::new());
+    let mut give = |p: &mut Pacer, now: f64, reqs: Vec<Request>, made: &mut std::collections::HashMap<u32, Request>| {
+        for r in reqs {
+            out += 1;
+            made.insert(out, r);
+            p.generated(now, r.id, Frame::Output(out));
+        }
+    };
+    let end = frames.last().unwrap().0;
+    for i in 0..(end / tick_ms) as i64 {
+        let now = i as f64 * tick_ms;
+        while next < frames.len() && frames[next].0 <= now {
+            let f = SourceFrame {
+                id: next as u32,
+                pts_ms: pts[next],
+                kind: IntervalKind::Motion,
+                motion: Some(20.0),
+                skipped: 0,
+            };
+            let flush = p.source_frame(frames[next].0, f);
+            give(&mut p, frames[next].0, flush, &mut made);
+            let soon = p.pair_ready(frames[next].0);
+            give(&mut p, frames[next].0, soon, &mut made);
+            next += 1;
+        }
+        let t = p.display_tick(now);
+        give(&mut p, now, t.generate, &mut made);
+        if let (Some(pr), true) = (t.present, now > from_ms) {
+            shown.push(match pr.frame {
+                Frame::Source(id) => (i, id, id, 1.0),
+                Frame::Output(o) => (i, made[&o].previous, made[&o].current, made[&o].t as f64),
+            });
+        }
+    }
+    (shown, p.report())
+}
+
+/// How even the presents are: the share a regular step apart, the screen standing 20 ms or more a second, and how far
+/// the picture's step strays from the screen's on average, with `at` the moment each frame shows.
+fn evenness(shown: &[(i64, u32, u32, f64)], tick_ms: f64, at: &[f64]) -> (f64, f64, f64) {
+    let content = |&(_, a, b, t): &(i64, u32, u32, f64)| at[a as usize] + t * (at[b as usize] - at[a as usize]);
+    let gaps: Vec<i64> = shown.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    let mut counts = std::collections::HashMap::new();
+    for g in &gaps {
+        *counts.entry(*g).or_insert(0usize) += 1;
+    }
+    let regular = *counts.values().max().unwrap() as f64 / gaps.len() as f64;
+    let span = (shown[shown.len() - 1].0 - shown[0].0) as f64 * tick_ms / 1000.0;
+    let stalls = gaps.iter().filter(|g| **g as f64 * tick_ms >= 20.0).count() as f64 / span;
+    let error = shown
+        .windows(2)
+        .map(|w| ((content(&w[1]) - content(&w[0])) - (w[1].0 - w[0].0) as f64 * tick_ms).abs())
+        .sum::<f64>()
+        / gaps.len() as f64;
+    (regular, stalls, error)
+}
+
+#[test]
+fn uneven_source_even_shows_an_uneven_game_at_an_even_pace() {
+    use flyhigh_engine::pacer::UnevenSource;
+    let frames = uneven_game(14.0);
+    let captured: Vec<f64> = frames.iter().map(|f| f.1).collect();
+    // the moment a frame of such a game shows: the arrival of the one before, when the game started it
+    let shows: Vec<f64> =
+        (0..frames.len()).map(|k| if k == 0 { frames[0].0 - 25.0 } else { frames[k - 1].0 }).collect();
+    let opts = |uneven_source| PacerOptions {
+        low_latency: true,
+        uneven_source,
+        mid_cost_seed_ms: 1.0,
+        pair_cost_seed_ms: 2.0,
+        ..PacerOptions::default()
+    };
+    for hz in [240.0, 144.0, 120.0] {
+        let tick = 1000.0 / hz;
+        // Auto takes the grid once its own factors generate: at 120 Hz a 12 ms interval is a rate whose double the
+        // display does not hold, and the factors come and go for the first seconds
+        let from = 6000.0;
+        let (fast, fast_report) = presents(&opts(UnevenSource::Fast), tick, &frames, &captured, from);
+        let (even, even_report) = presents(&opts(UnevenSource::Even), tick, &frames, &captured, from);
+        let (stamped, stamped_report) = presents(&opts(UnevenSource::Even), tick, &frames, &shows, from);
+        let (fast_delay, even_delay, stamped_delay) =
+            (fast_report.delay_ms, even_report.delay_ms, stamped_report.delay_ms);
+        let (f, e, s) =
+            (evenness(&fast, tick, &captured), evenness(&even, tick, &captured), evenness(&stamped, tick, &shows));
+        let by_game = evenness(&even, tick, &shows).2;
+        eprintln!(
+            "{hz} Hz: Fast {:.0} % at the regular step, {:.1} stands a second, step error {:.1} ms, \
+             delay {fast_delay:.1}; Even {:.0} %, {:.1}, {:.1} ms ({by_game:.1} by the game's time), delay \
+             {even_delay:.1}; Even on the game's time {:.0} %, {:.1}, {:.1} ms, delay {stamped_delay:.1}",
+            f.0 * 100.0,
+            f.1,
+            f.2,
+            e.0 * 100.0,
+            e.1,
+            e.2,
+            s.0 * 100.0,
+            s.1,
+            s.2
+        );
+        assert!(e.0 > 0.95 && e.1 < 0.5, "{hz} Hz: Even at the regular step {:.2}, {:.1} stands a second", e.0, e.1);
+        assert!(f.0 < e.0 - 0.2 && f.1 > 2.0, "{hz} Hz: Fast is the uneven side: {f:?}");
+        assert!(
+            e.2 < f.2 / 2.0,
+            "{hz} Hz: the picture's steps follow the screen's on the grid: {:.1} of {:.1}",
+            e.2,
+            f.2
+        );
+        assert!(s.2 < 1.0 && s.2 < by_game / 2.0, "{hz} Hz: timestamps at the game's own moments: {:.2}", s.2);
+        assert!(s.0 > 0.95 && s.1 < 0.5, "{hz} Hz: {s:?}");
+        // the price: the wait for the long intervals, about one interval of this source over Fast's delay
+        assert!(even_delay > fast_delay && even_delay < fast_delay + 45.0, "{even_delay:.1} against {fast_delay:.1}");
+    }
+}
+
+#[test]
+fn uneven_source_even_leaves_an_even_source_as_it_was() {
+    use flyhigh_engine::pacer::UnevenSource;
+    let opts = |uneven_source| PacerOptions { low_latency: true, uneven_source, ..PacerOptions::default() };
+    // regular sources whose capture times land on the display's ticks: 60 fps on 144 Hz comes 2 and 3 ticks apart
+    for (fps, hz) in [(60.0, 144.0), (100.0, 240.0), (50.0, 144.0), (40.0, 165.0)] {
+        let tick = 1000.0 / hz;
+        let frames: Vec<(f64, f64)> = (0..(12.0 * fps) as usize)
+            .map(|n| (n as f64 * 1000.0 / fps / tick).ceil() * tick)
+            .map(|captured| (captured + 0.5, captured))
+            .collect();
+        let pts: Vec<f64> = frames.iter().map(|f| f.1).collect();
+        let fast = presents(&opts(UnevenSource::Fast), tick, &frames, &pts, 3000.0);
+        assert_eq!(presents(&opts(UnevenSource::Even), tick, &frames, &pts, 3000.0), fast, "{fps} fps on {hz} Hz");
+    }
+    for name in [
+        "desktop-drag-low-latency",
+        "desktop-idle-drag-low-latency",
+        "desktop-idle-drag-x2-low-latency",
+        "game-capture-64fps-x2-low-latency",
+        "game-capture-even-64fps-x2-low-latency",
+        "video-capture-60fps-x8-low-latency",
+    ] {
+        let trace = recorded(name);
+        let fast = trace.options.clone().expect("the host recorded its options");
+        let even = PacerOptions { uneven_source: UnevenSource::Even, ..fast.clone() };
+        assert_eq!(run(&trace, &even), run(&trace, &fast), "{name}");
+    }
+}
+
+#[test]
+fn a_source_rate_change_on_the_grid_keeps_its_in_betweens() {
+    // 40 fps, 55 fps, 40 fps on 240 Hz in the display's rate: the rate is not measured again for eight frames a change
+    let mut frames = Vec::new();
+    let mut t = 20.0;
+    while t < 9000.0 {
+        frames.push((t + 1.0, t));
+        t += 1000.0 / if (3000.0..6000.0).contains(&t) { 55.0 } else { 40.0 };
+    }
+    let pts: Vec<f64> = frames.iter().map(|f| f.1).collect();
+    let opts = PacerOptions {
+        mode: RateMode::DisplayHz,
+        mid_cost_seed_ms: 1.0,
+        pair_cost_seed_ms: 2.0,
+        ..PacerOptions::default()
+    };
+    let (shown, report) = presents(&opts, 1000.0 / 240.0, &frames, &pts, 2000.0);
+    let with_mids: std::collections::HashSet<u32> = shown.iter().filter(|s| s.3 < 1.0).map(|s| s.2).collect();
+    let (first, last) = (shown[0].2, shown[shown.len() - 1].2);
+    let bare: Vec<u32> = (first + 1..last).filter(|k| !with_mids.contains(k)).collect();
+    assert!(report.counters.rate_transitions >= 2, "{:?}", report.counters);
+    assert!(bare.is_empty(), "pairs without in-betweens: {bare:?}");
+}
+
+#[test]
+fn the_queue_holds_what_a_fast_display_shows() {
+    // 24 entries at a 60 ms delay are 400 frames a second: x4 of 144 fps on 576 Hz showed nothing at all
+    for (fps, hz) in [(120.0, 480.0), (144.0, 576.0), (100.0, 500.0), (60.0, 520.0)] {
+        let trace = synth(10_000.0, fps, 0.3, 1.0, move |_| 1000.0 / hz);
+        for mode in [RateMode::Auto, RateMode::DisplayHz] {
+            let r = run(&trace, &PacerOptions { mode, ..PacerOptions::default() });
+            // the last second loses the frames due after the trace ends
+            let mut presents = presents_per_second(&r, 3);
+            presents.pop();
+            eprintln!("{fps} fps on {hz} Hz, {mode:?}: {presents:?} presents a second, {:?}", r.report.counters);
+            assert_eq!(r.report.counters.evicted, 0, "{fps} fps on {hz} Hz, {mode:?}");
+            assert!(presents.iter().all(|p| *p as f64 >= 0.9 * hz), "{fps} fps on {hz} Hz, {mode:?}: {presents:?}");
+        }
+    }
+}
+
+#[test]
+fn a_display_between_listed_rates_keeps_its_own() {
+    for hz in [288.0, 400.0, 610.0, 155.0] {
+        let m = measure_display_hz(1000.0 / hz, 0.0);
+        assert!((m.display_hz - hz).abs() < 0.01 && (m.capacity_hz - hz).abs() < 0.01, "{hz} Hz: {m:?}");
+    }
+    let auto = PacerOptions { mid_cost_seed_ms: 0.3, ..PacerOptions::default() };
+    for (fps, hz) in [(24.0, 288.0), (60.0, 288.0), (24.0, 400.0), (60.0, 400.0)] {
+        let s = shown(&auto, 1000.0 / hz, &regular(fps, 12.0), 1.0);
+        let off = off_pace(&s, 1000.0 / hz);
+        eprintln!("{fps} fps on {hz} Hz: {:.1} pictures a second, {:.2} % off pace", s.len() as f64 / 9.0, off * 100.0);
+        assert!(off < 0.01, "{fps} fps on {hz} Hz: {off:.3} off pace");
+    }
+}
+
+#[test]
+fn low_latency_waits_for_a_slow_game_that_moves() {
+    // under 10 fps a source was at rest whatever it showed: its delay stood at the start, short of an in-between's wait
+    for (fps, hz) in [(6.0, 60.0), (8.0, 60.0), (9.0, 144.0)] {
+        let trace = synth(14_000.0, fps, 1.0, 2.0, move |_| 1000.0 / hz);
+        let r = run(&trace, &PacerOptions { low_latency: true, ..PacerOptions::default() });
+        let first = (1.0 - 1.0 / r.report.factor as f64) * 1000.0 / fps;
+        eprintln!(
+            "{fps} fps on {hz} Hz at x{}: delay {:.1}, the first in-between waits {first:.1}",
+            r.report.factor, r.report.delay_ms
+        );
+        assert!(r.report.delay_ms >= first, "{fps} fps on {hz} Hz: delay {:.1}, {first:.1} needed", r.report.delay_ms);
+        assert!(r.steady(6).iter().all(|s| s.drops == 0 && s.mids > 0), "{fps} fps on {hz} Hz: {:?}", r.steady(6));
+    }
+}
+
+#[test]
+fn a_slow_source_on_the_factors_gets_its_in_betweens_in_time() {
+    use flyhigh_engine::pacer::trace::{replay_with, Compute};
+    // x8 of 12 fps: the first in-between waits seven eighths of an 83 ms interval, past the 60 ms video floor
+    for hz in [240.0, 480.0] {
+        let trace = synth(12_000.0, 12.0, 1.0, 2.0, move |_| 1000.0 / hz);
+        let r = replay_with(&trace, &PacerOptions::default(), Some(Compute { pair_ms: 2.0, mid_ms: 1.0 })).unwrap();
+        let c = &r.report.counters;
+        eprintln!("12 fps on {hz} Hz at x{}: delay {:.1}, {c:?}", r.report.factor, r.report.delay_ms);
+        assert!(c.late_fallbacks <= 8, "12 fps on {hz} Hz: {c:?}");
+        let seconds = r.steady(3);
+        let whole = &seconds[..seconds.len() - 1];
+        assert!(whole.iter().all(|s| s.mids >= 80), "12 fps on {hz} Hz: {whole:?}");
+    }
+}
+
+#[test]
+fn a_grid_the_gpu_limits_keeps_a_slot_on_each_source_frame() {
+    use flyhigh_engine::pacer::trace::{replay_with, Compute};
+    // the GPU allows three slots an interval, one of them the source frame; one uneven step of the source's clock (a
+    // browser's media time) moved the slots off the frames for good, each slot an in-between, one more than fits, and
+    // every interval was given up to its source frames. In video mode the slot on the frame is a re-time, free on
+    // moving content.
+    for lookahead in [false, true] {
+        for (fps, hz, pair, mid) in
+            [(24.0, 240.0, 24.0, 5.3), (30.0, 144.0, 18.5, 4.2), (24.0, 165.0, 24.0, 5.3), (25.0, 240.0, 22.0, 5.0)]
+        {
+            let mut trace = synth(14_000.0, fps, mid, pair, move |_| 1000.0 / hz);
+            let mut n = 0.0;
+            for e in &mut trace.events {
+                if let TraceEvent::Source { pts, .. } = e {
+                    if n >= 4.0 * fps {
+                        *pts += 2.33;
+                    }
+                    n += 1.0;
+                }
+            }
+            let opts = PacerOptions { mode: RateMode::DisplayHz, lookahead, ..PacerOptions::default() };
+            let r = replay_with(&trace, &opts, Some(Compute { pair_ms: pair, mid_ms: mid })).unwrap();
+            let plan = r.report.plan.as_ref().and_then(|p| p.output_hz).unwrap_or(0.0);
+            let per = (plan / fps).round();
+            let seconds = r.steady(6);
+            let whole = &seconds[..seconds.len() - 1];
+            let mids = whole.iter().map(|s| s.mids).sum::<u64>() as f64 / whole.len() as f64;
+            let c = &r.report.counters;
+            let case = format!("{fps} fps on {hz} Hz, lookahead {lookahead}");
+            eprintln!("{case}: plan {plan:.1}, {mids:.1} in-betweens a second, {c:?}");
+            assert!(per >= 3.0, "{case}: plan {plan:.1}");
+            assert!(mids >= 0.9 * (per - 1.0) * fps, "{case}: {mids:.1} of {:.0}", (per - 1.0) * fps);
+        }
+    }
+}
+
+#[test]
+fn video_mode_takes_a_looping_clip_without_standing_still() {
+    // a clip that loops steps its timestamps four frames on while its frames keep coming at their pace: the video
+    // mode's grid placed the interval before that frame the jump early, its slots in the past, and the picture stood
+    for hz in [240.0, 144.0] {
+        let tick_ms = 1000.0 / hz;
+        let mut frames = regular(24.0, 12.0);
+        for (n, f) in frames.iter_mut().enumerate() {
+            if n >= 150 {
+                f.1 += 4.0 * 1000.0 / 24.0;
+            }
+        }
+        let opts = PacerOptions {
+            mode: RateMode::DisplayHz,
+            lookahead: true,
+            mid_cost_seed_ms: 0.3,
+            ..PacerOptions::default()
+        };
+        let s = shown(&opts, tick_ms, &frames, 1.0);
+        let mut changes: Vec<i64> = Vec::new();
+        for w in s.windows(2) {
+            if (w[1].1 - w[0].1).abs() > 0.01 {
+                changes.push(w[1].0);
+            }
+        }
+        let stood = changes.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+        eprintln!("{hz} Hz: the picture stood {stood} ticks at most");
+        assert!(stood <= 2, "{hz} Hz: the picture stood {stood} ticks");
+    }
+}
+
+#[test]
+fn a_cost_that_rises_past_the_plan_lowers_it_at_once() {
+    // the in-between cost rising from 3.6 to 4.6 ms leaves four slots an interval over the GPU's share; the plan held
+    // for its sixteen frames gave up each one's in-betweens to the source frames meanwhile
+    let mut trace = synth(14_000.0, 24.0, 3.6, 24.2, |_| 1000.0 / 240.0);
+    for e in &mut trace.events {
+        if let TraceEvent::Cost { t, stage: Stage::Mid, ms } = e {
+            if *t >= 7000.0 {
+                *ms = 4.6;
+            }
+        }
+    }
+    let r = run(&trace, &PacerOptions { mode: RateMode::DisplayHz, ..PacerOptions::default() });
+    let plan = r.report.plan.as_ref().and_then(|p| p.output_hz).unwrap_or(0.0);
+    let c = &r.report.counters;
+    let last = &r.seconds[r.seconds.len() - 4..r.seconds.len() - 1];
+    let mids = last.iter().map(|s| s.mids).sum::<u64>() as f64 / last.len() as f64;
+    eprintln!("plan {plan:.1}, {mids:.1} in-betweens a second at the end, {c:?}");
+    assert_eq!(plan, 72.0, "three slots an interval fit the risen cost");
+    assert!(c.pairs_skipped_gpu <= 1, "{} intervals given up", c.pairs_skipped_gpu);
+    assert!(mids >= 0.9 * 48.0, "{mids:.1} in-betweens a second");
+}
+
+#[test]
+fn display_hz_does_not_run_over_a_fast_display() {
+    // within 1 % of the ratio alone 24 fps on 500 Hz counted as 21x: the grid ran at 504 a second, and four ticks a
+    // second had two frames for one
+    for (fps, hz) in [(24.0, 500.0), (12.0, 500.0), (20.0, 576.0), (23.976, 500.0)] {
+        let trace = synth(12_000.0, fps, 0.3, 1.0, move |_| 1000.0 / hz);
+        let r = run(&trace, &PacerOptions { mode: RateMode::DisplayHz, ..PacerOptions::default() });
+        let drops: u64 = r.steady(4).iter().map(|s| s.drops).sum();
+        let plan = r.report.plan.as_ref().and_then(|p| p.output_hz).unwrap_or(0.0);
+        eprintln!("{fps} fps on {hz} Hz: plan {plan:.1}, {drops} drops in the steady seconds");
+        assert!(plan <= hz && drops == 0, "{fps} fps on {hz} Hz: plan {plan:.1}, {drops} drops");
+    }
+}
+
+/// A game whose rate wanders around `fps` (a random walk of the rate, as far at 72 fps as at 120 in proportion; each
+/// interval 0.85 to 1.2 of it), costs measured.
+fn wandering_game(fps: f64, hz: f64, seconds: f64, seed: u64) -> Trace {
+    let mut seed = seed;
+    let mut random = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as f64 / (1_u64 << 31) as f64
+    };
+    let mut events = Vec::new();
+    let end = seconds * 1000.0;
+    let mut t = 1000.0 / hz;
+    while t < end {
+        events.push(TraceEvent::Tick { t });
+        t += 1000.0 / hz;
+    }
+    let (mut wander, mut next, mut id) = (0.0, 5.0, 0u32);
+    while next < end {
+        let pts = next;
+        events.push(TraceEvent::Source {
+            t: next,
+            id,
+            pts,
+            kind: IntervalKind::Motion,
+            motion: Some(12.0),
+            skipped: 0,
+        });
+        if id.is_multiple_of(4) {
+            events.push(TraceEvent::Cost { t: next + 4.0, stage: Stage::Pair, ms: 4.5 });
+            events.push(TraceEvent::Cost { t: next + 5.0, stage: Stage::Mid, ms: 1.6 });
+        }
+        id += 1;
+        wander = 0.97 * wander + (random() - 0.5) * 14.0 * fps / 120.0;
+        next += 1000.0 / (fps + wander) * (0.85 + 0.35 * random());
+    }
+    events.sort_by(|a, b| a.t().total_cmp(&b.t()));
+    Trace { version: 1, host: "synthetic".into(), notes: String::new(), options: None, events }
+}
+
+#[test]
+fn auto_keeps_x2_over_half_the_display_rate() {
+    use flyhigh_engine::pacer::trace::{replay_with, Compute};
+    // Auto allowed x2 only while twice the fastest recent interval's rate fit the display: a game wandering around
+    // half the display's rate went off and on 30 to 60 times a minute, x1 most of the time
+    for (fps, hz) in [(110.0, 240.0), (125.0, 240.0), (72.0, 144.0), (82.0, 165.0)] {
+        let trace = wandering_game(fps, hz, 40.0, 7);
+        let opts = PacerOptions { low_latency: true, ..PacerOptions::default() };
+        let r = replay_with(&trace, &opts, Some(Compute { pair_ms: 4.5, mid_ms: 1.6 })).unwrap();
+        let seconds = &r.steady(5)[..r.steady(5).len() - 1];
+        let at_x1 = seconds.iter().filter(|s| s.factor < 2).count();
+        let mids = seconds.iter().map(|s| s.mids).sum::<u64>() as f64 / seconds.len() as f64;
+        let drops: u64 = seconds.iter().map(|s| s.drops).sum();
+        eprintln!("{fps} fps on {hz} Hz: {at_x1} seconds at x1, {mids:.0} in-betweens a second, {drops} drops");
+        assert!(at_x1 == 0 && drops <= 1, "{fps} fps on {hz} Hz: {at_x1} seconds at x1, {drops} drops");
+        assert!(mids >= 0.8 * (hz - fps).min(fps), "{fps} fps on {hz} Hz: {mids:.0} in-betweens a second");
+    }
+}
+
+#[test]
+fn over_half_the_display_rate_x2_asks_only_for_in_betweens_with_a_tick() {
+    use flyhigh_engine::pacer::trace::{replay_with, Compute};
+    // 150 fps on 240 Hz is 1.6 ticks a frame: six pairs in ten have a tick between their frames' ticks
+    let mut trace = synth(14_000.0, 100.0, 1.0, 2.0, |_| 1000.0 / 240.0);
+    trace.events.retain(|e| !matches!(e, TraceEvent::Source { t, .. } if *t >= 4000.0));
+    let (mut t, mut id) = (4000.0, 1000u32);
+    while t < 14_000.0 {
+        trace.events.push(TraceEvent::Source {
+            t,
+            id,
+            pts: t,
+            kind: IntervalKind::Motion,
+            motion: Some(10.0),
+            skipped: 0,
+        });
+        id += 1;
+        t += 1000.0 / 150.0;
+    }
+    trace.events.sort_by(|a, b| a.t().total_cmp(&b.t()));
+    let opts = PacerOptions { low_latency: true, ..PacerOptions::default() };
+    let r = replay_with(&trace, &opts, Some(Compute { pair_ms: 2.0, mid_ms: 1.0 })).unwrap();
+    let seconds = &r.steady(6)[..r.steady(6).len() - 1];
+    let mids = seconds.iter().map(|s| s.mids).sum::<u64>() as f64 / seconds.len() as f64;
+    let requests = seconds.iter().map(|s| s.requests).sum::<u64>() as f64 / seconds.len() as f64;
+    let drops: u64 = seconds.iter().map(|s| s.drops).sum();
+    eprintln!("150 fps on 240 Hz: {mids:.0} in-betweens a second of {requests:.0} asked for, {drops} drops");
+    assert!(seconds.iter().all(|s| s.factor == 2 && s.presents <= 241), "{seconds:?}");
+    assert!(
+        drops == 0 && (80.0..=100.0).contains(&mids) && requests <= mids + 2.0,
+        "{mids:.0} of {requests:.0}, {drops} drops"
+    );
+}
+
+#[test]
+fn half_rate_fast_keeps_x1_over_half_the_display_rate() {
+    use flyhigh_engine::pacer::trace::{replay_with, Compute};
+    use flyhigh_engine::pacer::HalfRate;
+    // the least delay a host can ask for there without leaving Auto: x1 kept, not x1 and x2 by turns
+    for (fps, hz) in [(115.0, 240.0), (125.0, 240.0), (82.0, 165.0)] {
+        let trace = wandering_game(fps, hz, 40.0, 7);
+        let opts = |half_rate| PacerOptions { low_latency: true, half_rate, ..PacerOptions::default() };
+        let compute = Some(Compute { pair_ms: 4.5, mid_ms: 1.6 });
+        let fast = replay_with(&trace, &opts(HalfRate::Fast), compute).unwrap();
+        let smooth = replay_with(&trace, &opts(HalfRate::Smooth), compute).unwrap();
+        let seconds = &fast.steady(5)[..fast.steady(5).len() - 1];
+        let at_x2 = seconds.iter().filter(|s| s.factor >= 2).count();
+        let (fast_ms, smooth_ms) = (fast.latency.mean_ms, smooth.latency.mean_ms);
+        eprintln!("{fps} fps on {hz} Hz, Fast: {at_x2} s at x2, {fast_ms:.1} ms from arrival, Smooth {smooth_ms:.1}");
+        assert!(at_x2 <= 2, "{fps} fps on {hz} Hz: {at_x2} seconds at x2");
+        assert!(fast_ms < smooth_ms - 3.0, "{fps} fps on {hz} Hz: {fast_ms:.1} against {smooth_ms:.1}");
+    }
+}
+
+#[test]
+fn arrival_timestamps_show_an_uneven_game_at_its_own_moments() {
+    use flyhigh_engine::pacer::{Timestamps, UnevenSource};
+    // the host passes the capture times and says so; the game starts each frame as the one before is shown
+    let frames = uneven_game(14.0);
+    let captured: Vec<f64> = frames.iter().map(|f| f.1).collect();
+    let shows: Vec<f64> =
+        (0..frames.len()).map(|k| if k == 0 { frames[0].0 - 25.0 } else { frames[k - 1].0 }).collect();
+    let opts = |uneven_source, timestamps| PacerOptions {
+        low_latency: true,
+        uneven_source,
+        timestamps,
+        mid_cost_seed_ms: 1.0,
+        pair_cost_seed_ms: 2.0,
+        ..PacerOptions::default()
+    };
+    for hz in [240.0, 144.0] {
+        let tick = 1000.0 / hz;
+        let (content, _) = presents(&opts(UnevenSource::Even, Timestamps::Content), tick, &frames, &captured, 6000.0);
+        let (arrival, _) = presents(&opts(UnevenSource::Even, Timestamps::Arrival), tick, &frames, &captured, 6000.0);
+        let (by_host, _) = presents(&opts(UnevenSource::Even, Timestamps::Content), tick, &frames, &shows, 6000.0);
+        let (c, a, h) =
+            (evenness(&content, tick, &shows), evenness(&arrival, tick, &shows), evenness(&by_host, tick, &shows));
+        eprintln!(
+            "{hz} Hz, step error by the game's moments: capture times {:.2} ms, Arrival {:.2}, the host's own {:.2}",
+            c.2, a.2, h.2
+        );
+        assert!(a.2 < c.2 / 2.0 && a.2 < h.2 + 0.5, "{hz} Hz: {:.2} against {:.2} and {:.2}", a.2, c.2, h.2);
+        assert!(a.0 > 0.9 && a.1 < 0.5, "{hz} Hz: {a:?}");
+    }
+    // frames that come evenly keep their own timestamps: the same pictures as with Content
+    for (fps, hz) in [(60.0, 144.0), (100.0, 240.0), (40.0, 165.0)] {
+        let tick = 1000.0 / hz;
+        let frames: Vec<(f64, f64)> = (0..(12.0 * fps) as usize)
+            .map(|n| (n as f64 * 1000.0 / fps / tick).ceil() * tick)
+            .map(|captured| (captured + 0.5, captured))
+            .collect();
+        let pts: Vec<f64> = frames.iter().map(|f| f.1).collect();
+        for uneven in [UnevenSource::Fast, UnevenSource::Even] {
+            let content = presents(&opts(uneven, Timestamps::Content), tick, &frames, &pts, 3000.0);
+            assert_eq!(
+                presents(&opts(uneven, Timestamps::Arrival), tick, &frames, &pts, 3000.0),
+                content,
+                "{fps} on {hz}"
+            );
+        }
+    }
+}
+
+#[test]
+fn spread_auto_shows_the_source_frame_sooner_when_polled() {
+    // a polling host's half-tick spacing lets a game's source frame come 0.6 of a tick sooner; on ticks the floor of
+    // a tick apart keeps the even layout
+    let tick = 1000.0 / 144.0;
+    let frames: Vec<(f64, f64)> =
+        (0..600).map(|n| (n as f64 * 1000.0 / 60.0, n as f64 * 1000.0 / 60.0 - 0.5)).collect();
+    let pts: Vec<f64> = frames.iter().map(|f| f.1).collect();
+    let opts = |spread| PacerOptions { low_latency: true, spread, ..PacerOptions::default() };
+    assert!(PacerOptions { spread: 0.1, ..PacerOptions::default() }.validate().is_err());
+    let (even, _) = presents(&opts(1.0), tick, &frames, &pts, 3000.0);
+    let (auto, _) = presents(&opts(0.0), tick, &frames, &pts, 3000.0);
+    assert_eq!(auto, even, "on ticks");
 }

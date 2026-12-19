@@ -4,9 +4,10 @@ use crate::Gpu;
 use std::rc::Rc;
 
 // render.wgsl plus static protection at its "static hook": a source within 1 px of a protected pixel is an overlay,
-// so the other frame's is taken alone, or the unwarped average when both are; mode bit 3 binds the age tile maxima
+// so the other frame's is taken alone, or the unwarped average when both are; mode bit 3 binds the age tile maxima.
+// Its hooks and near_apply's are comments, which the embedded text does not have: a rule goes before the line after.
 pub(crate) fn render_static_src() -> String {
-    let src = include_str!("../../../../shaders/render.wgsl");
+    let src = shader!("render.wgsl");
     let helper = "@group(0) @binding(7) var<storage, read> age: array<f16>;\n\
 @group(0) @binding(8) var<storage, read> tiles: array<f16>;   // age_tiles.wgsl\n\
 fn on_static(gx: f32, gy: f32) -> bool {\n\
@@ -17,15 +18,15 @@ fn on_static(gx: f32, gy: f32) -> bool {\n\
     } }\n\
     return false;\n\
 }\n";
-    let hook = "    // static hook\n";
+    let hook = "var mv = ca * bwa + cb * bwb + cr * rk;\n";
     let rule = "    let sa = on_static(gxa, gya); let sb = on_static(gxb, gyb);\n\
     var raw = 0.0;\n\
     stillw = stillw * select(0.0, 1.0, abs(f32(age[y * pp.W + x])) >= STILL_RUN);\n\
     if (sa && sb) { rk = 0.0; raw = 1.0; } else if (sa) { rk = 0.0; bwa = 0.0; bwb = 1.0; } else if (sb) { rk = 0.0; bwa = 1.0; bwb = 0.0; }\n";
     // the static variant trusts the still test only where the pixel stayed for STILL_RUN pairs
-    let still_hook = "        // still hook\n";
+    let still_hook = "for (var dy = -1; dy <= 1 && open; dy++) {\n";
     let still_rule = "        open = abs(f32(age[y * pp.W + x])) >= STILL_RUN;\n";
-    let out_old = "        outp[(c * pp.H + y) * pp.W + x] = f16(o[c]);";
+    let out_old = "outp[(c * pp.H + y) * pp.W + x] = f16(o[c]);";
     let out_new = "        let i = (c * pp.H + y) * pp.W + x;\n\
         outp[i] = f16(clamp(mix(o[c], 0.5 * (f32(A[i]) + f32(B[i])), raw), 0.0, 1.0));";
     let anchor = "@group(0) @binding(6) var<uniform> pp: Par;\n";
@@ -34,14 +35,14 @@ fn on_static(gx: f32, gy: f32) -> bool {\n\
         "render.wgsl changed: update render_static_src"
     );
     src.replace(anchor, &format!("{anchor}{helper}"))
-        .replace(hook, rule)
-        .replace(still_hook, still_rule)
+        .replace(hook, &format!("{rule}{hook}"))
+        .replace(still_hook, &format!("{still_rule}{still_hook}"))
         .replace(out_old, out_new)
 }
 
 // pack_maps.wgsl with the coherent pick in the residual layer's free fourth channel
 fn pack_maps_pick_src() -> String {
-    let src = include_str!("../../../../shaders/pack_maps.wgsl");
+    let src = shader!("pack_maps.wgsl");
     let anchor = "@group(0) @binding(4) var<uniform> p: P;\n";
     let old = "f32(R_t[o + 2u * plane]), 0.0));";
     assert!(src.contains(anchor) && src.contains(old), "pack_maps.wgsl changed: update pack_maps_pick_src");
@@ -51,7 +52,7 @@ fn pack_maps_pick_src() -> String {
 
 // near_apply.wgsl under static protection: a pixel it holds, or the nearer source's sample of one, stays as rendered
 pub(crate) fn near_apply_static_src() -> String {
-    let src = include_str!("../../../../shaders/near_apply.wgsl");
+    let src = shader!("near_apply.wgsl");
     let helper = "@group(0) @binding(7) var<storage, read> age: array<f16>;
 @group(0) @binding(8) var<storage, read> tiles: array<f16>;   // age_tiles.wgsl
 fn held(gx: f32, gy: f32) -> bool {
@@ -65,14 +66,13 @@ fn held(gx: f32, gy: f32) -> bool {
     return false;
 }
 ";
-    let hook = "    // static hook
-";
+    let hook = "let ax = i32(floor(gx));";
     let rule = "    if (held(f32(x), f32(y)) || held(gx, gy)) { return; }
 ";
     let anchor = "@group(0) @binding(6) var<uniform> pp: Par;
 ";
     assert!(src.contains(anchor) && src.contains(hook), "near_apply.wgsl changed: update near_apply_static_src");
-    src.replace(anchor, &format!("{anchor}{helper}")).replace(hook, rule)
+    src.replace(anchor, &format!("{anchor}{helper}")).replace(hook, &format!("{rule}{hook}"))
 }
 
 /// The f32 variant of a shader: tensors are f16 everywhere in the sources, so the type is swapped as a whole word and
@@ -154,6 +154,7 @@ const KERNELS: &[&str] = &[
     "anchor_edges",
     "anchor_spread",
     "anchor_raise",
+    "anchor_hold",
     "photo_stats",
     "pack_maps",
     "tex_down",
@@ -174,6 +175,7 @@ const KERNELS: &[&str] = &[
     "classify_cells",
     "classify_move",
     "classify_sum",
+    "classify_exact",
     "implicit2",
     "epilogue",
     "fused",
@@ -203,6 +205,7 @@ const KERNELS: &[&str] = &[
     "pick_cols",
     "pack_maps_pick",
     "contrail_save",
+    "contrail_cadence",
     "contrail_k",
     "contrail_tau",
     "contrail_feats",
@@ -223,105 +226,140 @@ const KERNELS: &[&str] = &[
     "pan_search",
     "pan_select",
     "pan_apply",
+    "plane_luma",
+    "plane_high",
+    "plane_high_next",
+    "crosswind_score",
+    "crosswind_select",
+    "crosswind_cost",
+    "crosswind_votes",
+    "crosswind_box",
+    "crosswind_pick",
+    "crosswind_grow",
+    "vernier_products",
+    "vernier_solve",
+    "vernier_smooth",
+    "maps_apply",
 ];
 
 fn kernel_name(name: &str) -> Option<&'static str> {
-    KERNELS.iter().copied().chain(crate::gmhs::PIPES.iter().map(|(k, _, _)| *k)).find(|k| *k == name)
+    KERNELS
+        .iter()
+        .copied()
+        .chain(crate::gmhs::PIPES.iter().map(|(k, _, _)| *k))
+        .chain(crate::hdr::KERNELS.iter().copied())
+        .find(|k| *k == name)
 }
 
 pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
     fn plain(src: &str, ep: &'static str) -> Option<(String, &'static str)> {
         Some((src.to_string(), ep))
     }
-    const TILED: &str = include_str!("../../../../shaders/conv_tiled.wgsl");
-    const WINO_GEMM: &str = include_str!("../../../../shaders/wino_gemm.wgsl");
+    const TILED: &str = shader!("conv_tiled.wgsl");
+    const WINO_GEMM: &str = shader!("wino_gemm.wgsl");
     match name {
-        "conv" => plain(include_str!("../../../../shaders/conv.wgsl"), "main"),
-        "interp" => plain(include_str!("../../../../shaders/interp.wgsl"), "main"),
-        "avgpool" => plain(include_str!("../../../../shaders/avgpool.wgsl"), "main"),
-        "warp" => plain(include_str!("../../../../shaders/warp.wgsl"), "main"),
-        "binary" => plain(include_str!("../../../../shaders/binary.wgsl"), "main"),
-        "unary" => plain(include_str!("../../../../shaders/unary.wgsl"), "main"),
-        "luma" => plain(include_str!("../../../../shaders/luma.wgsl"), "luma"),
-        "grad" => plain(include_str!("../../../../shaders/luma.wgsl"), "grad"),
-        "sad" => plain(include_str!("../../../../shaders/sad.wgsl"), "main"),
-        "convex" => plain(include_str!("../../../../shaders/convex.wgsl"), "main"),
-        "film" => plain(include_str!("../../../../shaders/film.wgsl"), "main"),
-        "blend" => plain(include_str!("../../../../shaders/blend.wgsl"), "main"),
-        "render" => plain(include_str!("../../../../shaders/render.wgsl"), "main"),
-        "rgba_in" => plain(include_str!("../../../../shaders/rgba_in.wgsl"), "main"),
-        "rgba_out" => plain(include_str!("../../../../shaders/rgba_out.wgsl"), "main"),
-        "chcopy" => plain(include_str!("../../../../shaders/chcopy.wgsl"), "main"),
-        "chcopy_odd" => plain(include_str!("../../../../shaders/chcopy_odd.wgsl"), "main"),
-        "fine_a" => plain(include_str!("../../../../shaders/fine_a.wgsl"), "main"),
-        "fine_b" => plain(include_str!("../../../../shaders/fine_b.wgsl"), "plain"),
-        "fine_b_shifted" => plain(include_str!("../../../../shaders/fine_b.wgsl"), "shifted"),
-        "blendmix" => plain(include_str!("../../../../shaders/blendmix.wgsl"), "main"),
-        "keep_static" => plain(include_str!("../../../../shaders/keep_static.wgsl"), "apply"),
-        "render_tex" => plain(include_str!("../../../../shaders/render_tex.wgsl"), "main"),
-        "pin_stats" => plain(include_str!("../../../../shaders/pin_stats.wgsl"), "main"),
-        "anchor_motion" => plain(include_str!("../../../../shaders/anchor_motion.wgsl"), "main"),
-        "anchor_edges" => plain(include_str!("../../../../shaders/anchor_edges.wgsl"), "main"),
-        "anchor_spread" => plain(include_str!("../../../../shaders/anchor_spread.wgsl"), "main"),
-        "anchor_raise" => plain(include_str!("../../../../shaders/anchor_raise.wgsl"), "main"),
-        "photo_stats" => plain(include_str!("../../../../shaders/photo_stats.wgsl"), "main"),
-        "pack_maps" => plain(include_str!("../../../../shaders/pack_maps.wgsl"), "main"),
-        "tex_down" => plain(include_str!("../../../../shaders/tex_down.wgsl"), "main"),
-        "tex_down_sep" => plain(include_str!("../../../../shaders/tex_down_sep.wgsl"), "main"),
-        "tex_down_h" => plain(include_str!("../../../../shaders/tex_down_h.wgsl"), "main"),
-        "tex_down_v" => plain(include_str!("../../../../shaders/tex_down_v.wgsl"), "main"),
-        "keep_static_age_tex" => plain(include_str!("../../../../shaders/keep_static_age_tex.wgsl"), "main"),
-        "age_tiles" => plain(include_str!("../../../../shaders/age_tiles.wgsl"), "main"),
-        "keep_static_age" => plain(include_str!("../../../../shaders/keep_static_age.wgsl"), "age"),
-        "keep_static_lock" => plain(include_str!("../../../../shaders/keep_static_lock.wgsl"), "main"),
-        "keep_static_change" => plain(include_str!("../../../../shaders/keep_static_change.wgsl"), "main"),
-        "keep_static_change_tex" => plain(include_str!("../../../../shaders/keep_static_change_tex.wgsl"), "main"),
-        "keep_static_near" => plain(include_str!("../../../../shaders/keep_static_near.wgsl"), "main"),
-        "tex_in" => plain(include_str!("../../../../shaders/tex_in.wgsl"), "main"),
-        "tex_out" => plain(include_str!("../../../../shaders/tex_out.wgsl"), "main"),
-        "classify" => plain(include_str!("../../../../shaders/classify.wgsl"), "main"),
-        "classify_cells" => plain(include_str!("../../../../shaders/classify_cells.wgsl"), "main"),
-        "classify_move" => plain(include_str!("../../../../shaders/classify_move.wgsl"), "main"),
-        "classify_sum" => plain(include_str!("../../../../shaders/classify_sum.wgsl"), "main"),
-        "pan_search" => plain(include_str!("../../../../shaders/pan_search.wgsl"), "main"),
-        "pan_select" => plain(include_str!("../../../../shaders/pan_select.wgsl"), "main"),
-        "pan_apply" => plain(include_str!("../../../../shaders/pan_apply.wgsl"), "main"),
-        "implicit2" => plain(include_str!("../../../../shaders/conv_implicit2.wgsl"), "main"),
-        "epilogue" => plain(include_str!("../../../../shaders/conv_epilogue.wgsl"), "main"),
-        "fused" => plain(include_str!("../../../../shaders/conv_fused.wgsl"), "main"),
-        "fused2" => plain(include_str!("../../../../shaders/conv_fused2.wgsl"), "main"),
-        "fused4" => plain(include_str!("../../../../shaders/conv_fused4.wgsl"), "main"),
-        "xshift" => plain(include_str!("../../../../shaders/xshift3.wgsl"), "main"),
-        "fdirect" => plain(include_str!("../../../../shaders/conv_fused_direct.wgsl"), "main"),
-        "fdirect32" => plain(include_str!("../../../../shaders/conv_fused_direct32.wgsl"), "main"),
-        "fdirect32k2" => plain(include_str!("../../../../shaders/conv_fused_direct32k2.wgsl"), "main"),
-        "tconv" => plain(include_str!("../../../../shaders/conv_tiled.wgsl"), "main"),
-        "tconv8" => plain(include_str!("../../../../shaders/conv_tiled8.wgsl"), "main"),
-        "tconv88" => plain(include_str!("../../../../shaders/conv_tiled88.wgsl"), "main"),
-        "tconv8p" => plain(include_str!("../../../../shaders/conv_tiled8p.wgsl"), "main"),
-        "fdirect64" => plain(include_str!("../../../../shaders/conv_fused_direct64.wgsl"), "main"),
-        "skreduce" => plain(include_str!("../../../../shaders/splitk_reduce.wgsl"), "main"),
-        "wino4_in" => plain(include_str!("../../../../shaders/wino4_in.wgsl"), "main"),
-        "static_mask_bits" => plain(include_str!("../../../../shaders/static_mask_bits.wgsl"), "main"),
-        "gmatch" => plain(include_str!("../../../../shaders/gmatch.wgsl"), "main"),
-        "wino4_out" => plain(include_str!("../../../../shaders/wino4_out.wgsl"), "main"),
+        "conv" => plain(shader!("conv.wgsl"), "main"),
+        "interp" => plain(shader!("interp.wgsl"), "main"),
+        "avgpool" => plain(shader!("avgpool.wgsl"), "main"),
+        "warp" => plain(shader!("warp.wgsl"), "main"),
+        "binary" => plain(shader!("binary.wgsl"), "main"),
+        "unary" => plain(shader!("unary.wgsl"), "main"),
+        "luma" => plain(shader!("luma.wgsl"), "luma"),
+        "grad" => plain(shader!("luma.wgsl"), "grad"),
+        "sad" => plain(shader!("sad.wgsl"), "main"),
+        "convex" => plain(shader!("convex.wgsl"), "main"),
+        "film" => plain(shader!("film.wgsl"), "main"),
+        "blend" => plain(shader!("blend.wgsl"), "main"),
+        "render" => plain(shader!("render.wgsl"), "main"),
+        "rgba_in" => plain(shader!("rgba_in.wgsl"), "main"),
+        "rgba_out" => plain(shader!("rgba_out.wgsl"), "main"),
+        "chcopy" => plain(shader!("chcopy.wgsl"), "main"),
+        "chcopy_odd" => plain(shader!("chcopy_odd.wgsl"), "main"),
+        "fine_a" => plain(shader!("fine_a.wgsl"), "main"),
+        "fine_b" => plain(shader!("fine_b.wgsl"), "plain"),
+        "fine_b_shifted" => plain(shader!("fine_b.wgsl"), "shifted"),
+        "blendmix" => plain(shader!("blendmix.wgsl"), "main"),
+        "keep_static" => plain(shader!("keep_static.wgsl"), "apply"),
+        "render_tex" => plain(shader!("render_tex.wgsl"), "main"),
+        "pin_stats" => plain(shader!("pin_stats.wgsl"), "main"),
+        "anchor_motion" => plain(shader!("anchor_motion.wgsl"), "main"),
+        "anchor_edges" => plain(shader!("anchor_edges.wgsl"), "main"),
+        "anchor_spread" => plain(shader!("anchor_spread.wgsl"), "main"),
+        "anchor_raise" => plain(shader!("anchor_raise.wgsl"), "main"),
+        "anchor_hold" => plain(shader!("anchor_hold.wgsl"), "main"),
+        "photo_stats" => plain(shader!("photo_stats.wgsl"), "main"),
+        "pack_maps" => plain(shader!("pack_maps.wgsl"), "main"),
+        "tex_down" => plain(shader!("tex_down.wgsl"), "main"),
+        "tex_down_sep" => plain(shader!("tex_down_sep.wgsl"), "main"),
+        "tex_down_h" => plain(shader!("tex_down_h.wgsl"), "main"),
+        "tex_down_v" => plain(shader!("tex_down_v.wgsl"), "main"),
+        "keep_static_age_tex" => plain(shader!("keep_static_age_tex.wgsl"), "main"),
+        "age_tiles" => plain(shader!("age_tiles.wgsl"), "main"),
+        "keep_static_age" => plain(shader!("keep_static_age.wgsl"), "age"),
+        "keep_static_lock" => plain(shader!("keep_static_lock.wgsl"), "main"),
+        "keep_static_change" => plain(shader!("keep_static_change.wgsl"), "main"),
+        "keep_static_change_tex" => plain(shader!("keep_static_change_tex.wgsl"), "main"),
+        "keep_static_near" => plain(shader!("keep_static_near.wgsl"), "main"),
+        "tex_in" => plain(shader!("tex_in.wgsl"), "main"),
+        "tex_out" => plain(shader!("tex_out.wgsl"), "main"),
+        "classify" => plain(shader!("classify.wgsl"), "main"),
+        "classify_cells" => plain(shader!("classify_cells.wgsl"), "main"),
+        "classify_move" => plain(shader!("classify_move.wgsl"), "main"),
+        "classify_sum" => plain(shader!("classify_sum.wgsl"), "main"),
+        "classify_exact" => plain(shader!("classify_exact.wgsl"), "main"),
+        "pan_search" => plain(shader!("pan_search.wgsl"), "main"),
+        "pan_select" => plain(shader!("pan_select.wgsl"), "main"),
+        "pan_apply" => plain(shader!("pan_apply.wgsl"), "main"),
+        "plane_luma" => plain(shader!("plane_luma.wgsl"), "main"),
+        "plane_high" => plain(shader!("plane_high.wgsl"), "main"),
+        "plane_high_next" => plain(shader!("plane_high.wgsl"), "with_next"),
+        "crosswind_score" => plain(shader!("crosswind_score.wgsl"), "main"),
+        "crosswind_select" => plain(shader!("crosswind_select.wgsl"), "main"),
+        "crosswind_cost" => plain(shader!("crosswind_cost.wgsl"), "main"),
+        "crosswind_votes" => plain(shader!("crosswind_votes.wgsl"), "main"),
+        "crosswind_box" => plain(shader!("crosswind_box.wgsl"), "main"),
+        "crosswind_pick" => plain(shader!("crosswind_pick.wgsl"), "main"),
+        "crosswind_grow" => plain(shader!("crosswind_grow.wgsl"), "main"),
+        "vernier_products" => plain(shader!("vernier_products.wgsl"), "main"),
+        "vernier_solve" => plain(shader!("vernier_solve.wgsl"), "main"),
+        "vernier_smooth" => plain(shader!("vernier_smooth.wgsl"), "main"),
+        "maps_apply" => plain(shader!("maps_apply.wgsl"), "main"),
+        "implicit2" => plain(shader!("conv_implicit2.wgsl"), "main"),
+        "epilogue" => plain(shader!("conv_epilogue.wgsl"), "main"),
+        "fused" => plain(shader!("conv_fused.wgsl"), "main"),
+        "fused2" => plain(shader!("conv_fused2.wgsl"), "main"),
+        "fused4" => plain(shader!("conv_fused4.wgsl"), "main"),
+        "xshift" => plain(shader!("xshift3.wgsl"), "main"),
+        "fdirect" => plain(shader!("conv_fused_direct.wgsl"), "main"),
+        "fdirect32" => plain(shader!("conv_fused_direct32.wgsl"), "main"),
+        "fdirect32k2" => plain(shader!("conv_fused_direct32k2.wgsl"), "main"),
+        "tconv" => plain(shader!("conv_tiled.wgsl"), "main"),
+        "tconv8" => plain(shader!("conv_tiled8.wgsl"), "main"),
+        "tconv88" => plain(shader!("conv_tiled88.wgsl"), "main"),
+        "tconv8p" => plain(shader!("conv_tiled8p.wgsl"), "main"),
+        "fdirect64" => plain(shader!("conv_fused_direct64.wgsl"), "main"),
+        "skreduce" => plain(shader!("splitk_reduce.wgsl"), "main"),
+        "wino4_in" => plain(shader!("wino4_in.wgsl"), "main"),
+        "static_mask_bits" => plain(shader!("static_mask_bits.wgsl"), "main"),
+        "gmatch" => plain(shader!("gmatch.wgsl"), "main"),
+        "wino4_out" => plain(shader!("wino4_out.wgsl"), "main"),
         "wino_gemm" => plain(WINO_GEMM, "main"),
         "wino_gemm64" => {
             let anchor = "const TX: u32 = 16u; const TY: u32 = 16u;";
             assert!(WINO_GEMM.contains(anchor), "wino_gemm TX/TY line not found");
             Some((WINO_GEMM.replace(anchor, "const TX: u32 = 8u; const TY: u32 = 16u;"), "main"))
         }
-        "warp_cells" => plain(include_str!("../../../../shaders/warp_cells.wgsl"), "main"),
-        "warp_shift" => plain(include_str!("../../../../shaders/warp_shift.wgsl"), "main"),
-        "warp_refine" => plain(include_str!("../../../../shaders/warp_refine.wgsl"), "main"),
-        "warp_dilate" => plain(include_str!("../../../../shaders/warp_dilate.wgsl"), "main"),
-        "warp_best" => plain(include_str!("../../../../shaders/warp_best.wgsl"), "main"),
-        "warp_lock" => plain(include_str!("../../../../shaders/warp_lock.wgsl"), "main"),
-        "near_d" => plain(include_str!("../../../../shaders/near_d.wgsl"), "main"),
-        "near_k" => plain(include_str!("../../../../shaders/near_k.wgsl"), "main"),
-        "near_t" => plain(include_str!("../../../../shaders/near_t.wgsl"), "main"),
-        "near_apply" => plain(include_str!("../../../../shaders/near_apply.wgsl"), "main"),
-        "warp_render" => plain(include_str!("../../../../shaders/warp_render.wgsl"), "main"),
+        "warp_cells" => plain(shader!("warp_cells.wgsl"), "main"),
+        "warp_shift" => plain(shader!("warp_shift.wgsl"), "main"),
+        "warp_refine" => plain(shader!("warp_refine.wgsl"), "main"),
+        "warp_dilate" => plain(shader!("warp_dilate.wgsl"), "main"),
+        "warp_best" => plain(shader!("warp_best.wgsl"), "main"),
+        "warp_lock" => plain(shader!("warp_lock.wgsl"), "main"),
+        "near_d" => plain(shader!("near_d.wgsl"), "main"),
+        "near_k" => plain(shader!("near_k.wgsl"), "main"),
+        "near_t" => plain(shader!("near_t.wgsl"), "main"),
+        "near_apply" => plain(shader!("near_apply.wgsl"), "main"),
+        "warp_render" => plain(shader!("warp_render.wgsl"), "main"),
         // narrow tiled-conv variants for small cout, and a 32 px x 64 ch one for mid-size convs that would need split-K
         "tconv32" | "tconv16" | "tconvn8" | "tconvm32" => {
             let (tx, ty) = match name {
@@ -336,20 +374,25 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         }
         "render_static" => Some((render_static_src(), "main")),
         "pack_maps_pick" => Some((pack_maps_pick_src(), "main")),
-        "contrail_save" => plain(include_str!("../../../../shaders/contrail.wgsl"), "save"),
-        "contrail_tau" => plain(include_str!("../../../../shaders/contrail.wgsl"), "tau"),
-        "contrail_k" => plain(include_str!("../../../../shaders/contrail_k.wgsl"), "main"),
-        "contrail_feats" => plain(include_str!("../../../../shaders/contrail_feats.wgsl"), "main"),
-        "contrail_gate" => plain(include_str!("../../../../shaders/contrail_gate.wgsl"), "main"),
-        "pick_rows" => plain(include_str!("../../../../shaders/pick.wgsl"), "rows"),
-        "pick_cols" => plain(include_str!("../../../../shaders/pick.wgsl"), "cols"),
+        "contrail_save" => plain(shader!("contrail.wgsl"), "save"),
+        "contrail_cadence" => plain(shader!("contrail.wgsl"), "cadence"),
+        "contrail_tau" => plain(shader!("contrail.wgsl"), "tau"),
+        "contrail_k" => plain(shader!("contrail_k.wgsl"), "main"),
+        "contrail_feats" => plain(shader!("contrail_feats.wgsl"), "main"),
+        "contrail_gate" => plain(shader!("contrail_gate.wgsl"), "main"),
+        "pick_rows" => plain(shader!("pick.wgsl"), "rows"),
+        "pick_cols" => plain(shader!("pick.wgsl"), "cols"),
         "near_apply_static" => Some((near_apply_static_src(), "main")),
         "tex_out_bgra" => Some((
-            include_str!("../../../../shaders/tex_out.wgsl")
+            shader!("tex_out.wgsl")
                 .replace("texture_storage_2d<rgba8unorm, write>", "texture_storage_2d<bgra8unorm, write>"),
             "main",
         )),
-        _ => crate::gmhs::PIPES.iter().find(|(k, _, _)| *k == name).map(|(_, src, ep)| (src.to_string(), *ep)),
+        _ => crate::gmhs::PIPES
+            .iter()
+            .find(|(k, _, _)| *k == name)
+            .map(|(_, src, ep)| (src.to_string(), *ep))
+            .or_else(|| crate::hdr::kernel_source(name)),
     }
 }
 

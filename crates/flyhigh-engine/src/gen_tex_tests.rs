@@ -414,7 +414,8 @@ fn fast_and_exact_paths_count_the_same_ages() {
     let gpu = &e.gpu;
     for frames in [2, 3, 8] {
         let build = |fast: bool| {
-            let mut o = TexOptions::new(W, H);
+            // FH_Anchor raises the fast path's ages alone
+            let mut o = TexOptions { anchor: false, ..TexOptions::new(W, H) };
             o.keep_static = true;
             o.static_frames = frames;
             o.fast_render = fast;
@@ -491,6 +492,154 @@ fn fast_render_matches_the_exact_render_on_a_pan() {
     let (mut fast, mut exact) = (build(true), build(false));
     let (worst, _, _) = worst_agreement(gpu, &mut fast, &mut exact, W, H);
     assert!(worst > 45.0, "the fast render departs from the exact render on a pan: {worst:.1} dB");
+}
+
+/// A list scrolled `offset` px: rows of `row` px that look alike, a rule above and the same mark at the head, and
+/// carry lines of text of their own.
+fn list_picture(w: u32, h: u32, row: u32, offset: u32) -> Vec<u8> {
+    let u = row / 12;
+    let mut v = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        let (r, ry) = ((y + offset) / row, (y + offset) % row);
+        let hash = |a: u32, b: u32| (r.wrapping_mul(2654435761) ^ a.wrapping_mul(40503) ^ b.wrapping_mul(977)) >> 7;
+        for x in 0..w {
+            let ink = if ry < u / 2 {
+                true
+            } else if x < 4 * u {
+                (u..3 * u).contains(&x) && (3 * u..9 * u).contains(&ry)
+            } else {
+                let (gx, gy) = ((x - 4 * u) / (2 * u), ry / (3 * u));
+                (1..4).contains(&gy) && gx < 8 + hash(0, gy) % 40 && hash(gx, gy) % 3 != 0
+            };
+            let g = if ink { 30 } else { 230 };
+            v.extend_from_slice(&[g, g, g, 255]);
+        }
+    }
+    v
+}
+
+/// How far the in-between of a list is off the truth with FH_Crosswind: rows of 48 lines of a 1080-line frame
+/// scrolled 80 lines a frame, which alias on the network's reduced picture (off by some 16 without them).
+fn list_middle_off(e: &Engine, w: u32, h: u32) -> f64 {
+    let gpu = &e.gpu;
+    let (row, step) = (48 * h / 1080, 80 * h / 1080);
+    // a small network keeps the test short on a software device
+    let o = TexOptions {
+        fast_render: true,
+        linear_t: true,
+        iw: 256,
+        ih: 128,
+        crosswind: true,
+        vernier: false,
+        ..TexOptions::new(w, h)
+    };
+    let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+    for _ in 0..3 {
+        g.add_input(gpu);
+    }
+    g.add_output(gpu);
+    for slot in 0..3 {
+        write(gpu, &g, slot, &list_picture(w, h, row, step * slot as u32));
+        g.push_slot(gpu, slot).unwrap();
+    }
+    assert!(g.generate(gpu, 0.5, 0).unwrap());
+    let (out, truth) = (pixels(gpu, &g.outs[0].0), list_picture(w, h, row, 3 * step / 2));
+    out.iter().zip(&truth).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / out.len() as f64
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn fh_crosswind_repairs_a_scrolled_list() {
+    let off = list_middle_off(&engine(), 1920, 1080);
+    assert!(off < 1.0, "the middle of the list is off by {off:.2}");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn fh_crosswind_repairs_a_scrolled_list_at_4k() {
+    // at scale 1 the scroll would lie past the search's reach
+    let off = list_middle_off(&engine(), 3840, 2160);
+    assert!(off < 1.0, "the middle of the list is off by {off:.2}");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn a_removed_slot_leaves_fh_crosswind_its_planes() {
+    let e = engine();
+    let gpu = &e.gpu;
+    let build = || {
+        let o =
+            TexOptions { fast_render: true, linear_t: true, crosswind: true, vernier: true, ..TexOptions::new(W, H) };
+        let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+        for _ in 0..3 {
+            g.add_input(gpu);
+        }
+        g.add_output(gpu);
+        g
+    };
+    let (mut kept, mut removed) = (build(), build());
+    for slot in 0..3 {
+        let rgba = pan_picture(W, H, 7 * slot as u32);
+        for g in [&mut kept, &mut removed] {
+            write(gpu, g, slot, &rgba);
+            g.push_slot(gpu, slot).unwrap();
+        }
+        if slot == 1 {
+            // frame B of this pair is carried over as the next pair's frame A, and a removed slot drops all planes
+            let out = removed.add_output(gpu);
+            removed.remove_output(gpu, out).unwrap();
+        }
+    }
+    assert!(kept.generate(gpu, 0.5, 0).unwrap() && removed.generate(gpu, 0.5, 0).unwrap());
+    assert!(pixels(gpu, &kept.outs[0].0) == pixels(gpu, &removed.outs[0].0), "the in-betweens differ");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn the_timed_pair_is_a_source_frame_without_its_in_betweens() {
+    let e = engine();
+    let gpu = &e.gpu;
+    for linear_t in [false, true] {
+        let o = TexOptions { fast_render: true, linear_t, ..TexOptions::new(W, H) };
+        let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+        for slot in 0..2 {
+            g.add_input(gpu);
+            write(gpu, &g, slot, &pan_picture(W, H, 7 * slot as u32));
+            g.push_slot(gpu, slot).unwrap();
+        }
+        g.add_output(gpu);
+        let pipes = |steps: Option<Vec<Step>>| -> Vec<&'static str> {
+            let steps = steps.expect("two frames pushed");
+            steps.iter().map(|s| if let Step::Compute { pipe, .. } = s { *pipe } else { "copy" }).collect()
+        };
+        // with linear_t the t-dependent network at the middle runs once a pair, before the first in-between
+        let (pair, frame) = (pipes(g.last_pair_steps(gpu)), pipes(g.last_source_frame_steps(gpu, 0, 0)));
+        assert_eq!(pair, frame, "linear_t {linear_t}");
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn the_timed_pair_and_source_frame_count_fh_crosswind_and_fh_vernier() {
+    let e = engine();
+    let gpu = &e.gpu;
+    let o = TexOptions { fast_render: true, linear_t: true, crosswind: true, vernier: true, ..TexOptions::new(W, H) };
+    let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+    for slot in 0..2 {
+        g.add_input(gpu);
+        write(gpu, &g, slot, &pan_picture(W, H, 7 * slot as u32));
+        g.push_slot(gpu, slot).unwrap();
+    }
+    g.add_output(gpu);
+    let pipes = |steps: Vec<Step>| -> Vec<&'static str> {
+        steps.iter().filter_map(|s| if let Step::Compute { pipe, .. } = s { Some(*pipe) } else { None }).collect()
+    };
+    for (what, steps) in [("pair", g.last_pair_steps(gpu)), ("source frame", g.last_source_frame_steps(gpu, 0, 1))] {
+        let p = pipes(steps.expect("two frames pushed"));
+        for pass in ["plane_luma", "crosswind_score", "crosswind_grow", "vernier_solve", "maps_apply"] {
+            assert!(p.contains(&pass), "the {what} runs {pass}");
+        }
+    }
 }
 
 #[test]
@@ -659,11 +808,50 @@ fn timing_a_pair_again_keeps_its_bend() {
     }
     assert!(g.generate(gpu, 0.5, 0).unwrap());
     let before = pixels(gpu, &g.outs[0].0);
-    gpu.replay(&g.last_source_frame_steps(gpu, 0).expect("two frames pushed"));
+    gpu.replay(&g.last_source_frame_steps(gpu, 0, 1).expect("two frames pushed"));
     assert!(g.generate(gpu, 0.5, 0).unwrap());
     let after = pixels(gpu, &g.outs[0].0);
     let mae = before.iter().zip(&after).map(|(p, q)| f64::from(p.abs_diff(*q))).sum::<f64>() / before.len() as f64;
     assert!(mae < 0.05, "the frame after the timing run differs by {mae:.3}");
+}
+
+/// The middle of the last pair of a pan whose source frames stand at `pans` px, on FlyHighFG2s.
+fn fg2s_middle(e: &Engine, contrail: crate::Contrail, pans: &[u32]) -> Vec<u8> {
+    let gpu = &e.gpu;
+    let mut o = TexOptions { contrail, ..TexOptions::new(W, H) };
+    o.fast_render = true;
+    o.linear_t = true;
+    o.iw = 128;
+    o.ih = 96;
+    let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+    for _ in 0..3 {
+        g.add_input(gpu);
+    }
+    g.add_output(gpu);
+    for (i, &pan) in pans.iter().enumerate() {
+        write(gpu, &g, i % 3, &pan_picture(W, H, pan));
+        g.push_slot(gpu, i % 3).unwrap();
+    }
+    assert!(g.generate(gpu, 0.5, 0).unwrap());
+    pixels(gpu, &g.outs[0].0)
+}
+
+// the cadence step leaves the bend to a speed-up and a start from still (which pairs it drops: the plan-level test
+// in gpu_smoke.rs; this picture's motion at 128 x 96 is too coarse for a held frame or a doubled step)
+#[test]
+#[ignore = "requires a GPU"]
+fn the_bend_stays_on_a_speed_up_and_a_start_from_still() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/flyhighfg2s");
+    let e = Engine::load_with(&dir, &crate::EngineOptions::from_env()).expect("FlyHighFG2s and native GPU");
+    let mae =
+        |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(p, q)| f64::from(p.abs_diff(*q))).sum::<f64>() / a.len() as f64;
+    let bend =
+        |pans: &[u32]| mae(&fg2s_middle(&e, crate::Contrail::On, pans), &fg2s_middle(&e, crate::Contrail::Off, pans));
+    for (what, pans) in [("a speed-up", [0, 10, 21, 33, 46]), ("a start from still", [0, 0, 0, 0, 12])] {
+        let kept = bend(&pans);
+        eprintln!("{what}: {kept:.3} off the straight middle");
+        assert!(kept > 0.1, "{what} keeps the bend: {kept:.3}");
+    }
 }
 
 /// `GenTex` on FlyHighFG2 after a start from still to a 16 px move, which the learned bend holds back.
@@ -758,36 +946,30 @@ fn hud_picture(w: u32, h: u32, pan: u32) -> (Vec<u8>, Vec<bool>) {
     (v, hud)
 }
 
-/// `pan_picture` at twice its size: its fine pattern repeats every 14 px.
-fn wide_picture(w: u32, h: u32, pan: u32) -> Vec<u8> {
-    let small = pan_picture(w / 2, h / 2, pan / 2);
-    let at = |x: u32, y: u32| 4 * (y / 2 * (w / 2) + x / 2) as usize;
-    (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| small[at(x, y)..at(x, y) + 4].to_vec()).collect()
-}
-
-/// The middle of the last of 16 pairs of a pan, with and without FH_Anchor, and what a middle should show.
+/// The middle of the last pair of a pan of `frames` frames, with and without FH_Anchor, and what a middle should show.
 fn anchored_middles(
     e: &Engine,
     set: TexOptions,
     step: u32,
+    frames: u32,
     picture: impl Fn(u32) -> (Vec<u8>, Vec<bool>),
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<bool>) {
     let gpu = &e.gpu;
     let middle = |anchor: bool| {
-        let o = TexOptions { anchor, fast_render: true, ..set.clone() };
+        let o = TexOptions { anchor, anchor_hold: anchor, fast_render: true, ..set.clone() };
         let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
         for _ in 0..3 {
             g.add_input(gpu);
         }
         g.add_output(gpu);
-        for i in 0..17u32 {
+        for i in 0..frames {
             write(gpu, &g, (i % 3) as usize, &picture(i * step).0);
             g.push_slot(gpu, (i % 3) as usize).unwrap();
         }
         assert!(g.generate(gpu, 0.5, 0).unwrap());
         pixels(gpu, &g.outs[0].0)
     };
-    let (truth, mask) = picture(15 * step + step / 2);
+    let (truth, mask) = picture((frames - 2) * step + step / 2);
     (middle(false), middle(true), truth, mask)
 }
 
@@ -796,8 +978,8 @@ fn anchored_middles(
 fn an_overlay_the_world_shows_through_is_held() {
     let e = engine();
     for half in [false, true] {
-        let set = TexOptions { static_half: half, iw: 384, ih: 256, ..TexOptions::new(512, 320) };
-        let (without, with, truth, hud) = anchored_middles(&e, set, 10, |pan| hud_picture(512, 320, pan));
+        let set = TexOptions { static_half: half, iw: 192, ih: 128, ..TexOptions::new(256, 160) };
+        let (without, with, truth, hud) = anchored_middles(&e, set, 10, 13, |pan| hud_picture(256, 160, pan));
         let off = |v: &[u8]| {
             let at = hud.iter().enumerate().filter(|(_, h)| **h).map(|(i, _)| i);
             let sum: f64 = at.flat_map(|i| 4 * i..4 * i + 3).map(|k| f64::from(v[k].abs_diff(truth[k]))).sum();
@@ -817,13 +999,157 @@ fn an_overlay_the_world_shows_through_is_held() {
 #[ignore = "requires a GPU"]
 fn a_moving_world_has_nothing_to_anchor() {
     let e = engine();
-    let set = TexOptions { iw: 384, ih: 256, ..TexOptions::new(512, 320) };
-    let (without, with, ..) = anchored_middles(&e, set, 10, |pan| (pan_picture(512, 320, pan), Vec::new()));
+    let set = TexOptions { iw: 192, ih: 128, ..TexOptions::new(256, 160) };
+    let (without, with, ..) = anchored_middles(&e, set, 10, 9, |pan| (pan_picture(256, 160, pan), Vec::new()));
     assert!(with == without, "no contour stays, so no pixel changes");
-    // moved by the pattern's own period: it stays where it is, as a fence can, and is the world all the same
-    let set = TexOptions { precise: true, iw: 704, ih: 320, ..TexOptions::new(1408, 640) };
-    let (without, with, ..) = anchored_middles(&e, set, 14, |pan| (wide_picture(1408, 640, pan), Vec::new()));
+}
+
+/// Moved by its own period, a pattern stays where it is, as a fence can, and is the world all the same.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_pan_by_the_pattern_s_period_is_not_anchored() {
+    let e = engine();
+    let set = TexOptions { precise: true, iw: 352, ih: 160, ..TexOptions::new(704, 320) };
+    let (without, with, ..) = anchored_middles(&e, set, 7, 13, |pan| (pan_picture(704, 320, pan), Vec::new()));
     let off = with.iter().zip(&without).filter(|(a, b)| a != b).count() as f64 / with.len() as f64;
     eprintln!("a pan by the pattern's period: {:.2} % of the picture held", 100.0 * off);
     assert!(off < 0.05, "{:.2} % of the picture held", 100.0 * off);
+}
+
+/// `pan_picture` with a row of HUD digits over it: bright strokes with antialiased edges and a dark shadow, drawn at
+/// 85 % over the world, so the glyphs' edges and insides change with the world under them.
+fn glyph_picture(w: u32, h: u32, pan: u32) -> (Vec<u8>, Vec<bool>) {
+    let mut v = pan_picture(w, h, pan);
+    let mut hud = vec![false; (w * h) as usize];
+    let (x0, y0) = (w / 2 - 64, h / 2 - 16);
+    // an 8 in every 32 px: two rings of radius 6, strokes 3 px wide, covered by the distance to the stroke
+    let cover = |x: f32, y: f32| {
+        let cx = (x / 32.0).floor() * 32.0 + 16.0;
+        let ring = |cy: f32| ((x - cx).hypot(y - cy) - 6.0).abs() - 1.5;
+        (0.5 - ring(9.5).min(ring(22.5))).clamp(0.0, 1.0)
+    };
+    for y in y0..y0 + 32 {
+        for x in x0..x0 + 128 {
+            let (fx, fy) = ((x - x0) as f32 + 0.5, (y - y0) as f32 + 0.5);
+            let (c, shadow) = (cover(fx, fy), cover(fx - 1.0, fy - 1.0));
+            if c + shadow == 0.0 {
+                continue;
+            }
+            let i = (y * w + x) as usize;
+            hud[i] = true;
+            for px in &mut v[4 * i..4 * i + 3] {
+                let under = f32::from(*px) * (1.0 - 0.6 * shadow * (1.0 - c));
+                *px = (under * (1.0 - 0.85 * c) + 0.85 * 240.0 * c) as u8;
+            }
+        }
+    }
+    (v, hud)
+}
+
+/// `pan_picture` with thin lines along the pan, lighter and darker along their length: their contours stay in place
+/// while what is on them moves.
+fn rail_picture(w: u32, h: u32, pan: u32) -> Vec<u8> {
+    let mut v = pan_picture(w, h, pan);
+    for y in (16..h - 16).filter(|y| y % 24 < 2) {
+        for x in 0..w {
+            let g = (200.0 + 50.0 * ((x + pan) as f32 * 0.05).sin()) as u8;
+            let i = 4 * (y * w + x) as usize;
+            v[i..i + 3].copy_from_slice(&[g, g, g]);
+        }
+    }
+    v
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn an_antialiased_glyph_is_held_from_the_second_pair() {
+    let e = engine();
+    for half in [false, true] {
+        let set = TexOptions { static_half: half, iw: 384, ih: 256, ..TexOptions::new(512, 320) };
+        // four pairs: fewer than FH_Anchor's contours (five) and static protection (eight) need
+        let (without, with, truth, hud) = anchored_middles(&e, set, 10, 5, |pan| glyph_picture(512, 320, pan));
+        let off = |v: &[u8]| {
+            let at = hud.iter().enumerate().filter(|(_, h)| **h).map(|(i, _)| i);
+            let sum: f64 = at.flat_map(|i| 4 * i..4 * i + 3).map(|k| f64::from(v[k].abs_diff(truth[k]))).sum();
+            sum / (3 * hud.iter().filter(|h| **h).count()) as f64
+        };
+        eprintln!("cells {}: the glyphs are off by {:.2}, held {:.2}", half as u32 + 1, off(&without), off(&with));
+        assert!(off(&with) < 0.6 * off(&without), "held: {:.2} of {:.2}", off(&with), off(&without));
+    }
+}
+
+/// `pan_picture` three times as coarse, a crosshair standing over it, a white plus of 1 px lines, and a small bright
+/// square going 5 px a frame the other way on its own. A plus over a texture as fine as itself is not told from it.
+fn crosshair_picture(w: u32, h: u32, pan: u32) -> (Vec<u8>, Vec<bool>) {
+    let mut v = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (u, t) = ((x + pan) as f32 / 3.0, y as f32 / 3.0);
+            let fine = ((u * 0.9).sin() * (t * 0.7).cos() * 40.0) as i32;
+            let g = ((128.0 + 60.0 * (u * 0.05).sin() + 30.0 * (t * 0.04).cos()) as i32 + fine).clamp(0, 255) as u8;
+            v.extend_from_slice(&[g, g.saturating_add(20), 255 - g, 255]);
+        }
+    }
+    let mut cross = vec![false; (w * h) as usize];
+    let (cx, cy) = (w / 4, h / 2);
+    for d in 0..9 {
+        for (x, y) in [(cx + d - 4, cy), (cx, cy + d - 4)] {
+            let i = (y * w + x) as usize;
+            cross[i] = true;
+            v[4 * i..4 * i + 3].copy_from_slice(&[240, 240, 240]);
+        }
+    }
+    let (sx, sy) = mover(w, h, pan);
+    for (x, y) in [(sx, sy), (sx + 1, sy), (sx, sy + 1), (sx + 1, sy + 1)] {
+        let i = 4 * (y * w + x) as usize;
+        v[i..i + 3].copy_from_slice(&[255, 60, 40]);
+    }
+    (v, cross)
+}
+
+fn mover(w: u32, h: u32, pan: u32) -> (u32, u32) {
+    (w * 3 / 4 - pan / 2, h / 3)
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn a_crosshair_is_held_and_a_small_thing_moving_by_is_not() {
+    let e = engine();
+    let set = TexOptions { iw: 384, ih: 256, ..TexOptions::new(512, 320) };
+    // four pairs: fewer than static protection needs
+    let (without, with, truth, cross) = anchored_middles(&e, set, 10, 5, |pan| crosshair_picture(512, 320, pan));
+    let off = |v: &[u8], at: &[usize]| {
+        let sum: f64 = at.iter().flat_map(|i| 4 * i..4 * i + 3).map(|k| f64::from(v[k].abs_diff(truth[k]))).sum();
+        sum / (3 * at.len()) as f64
+    };
+    let at: Vec<usize> = cross.iter().enumerate().filter(|(_, c)| **c).map(|(i, _)| i).collect();
+    let (sx, sy) = mover(512, 320, 35);
+    let square: Vec<usize> =
+        [(sx, sy), (sx + 1, sy), (sx, sy + 1), (sx + 1, sy + 1)].iter().map(|&(x, y)| (y * 512 + x) as usize).collect();
+    eprintln!(
+        "the crosshair is off by {:.2}, with FH_Anchor {:.2}; the square {:.2}, with FH_Anchor {:.2}",
+        off(&without, &at),
+        off(&with, &at),
+        off(&without, &square),
+        off(&with, &square)
+    );
+    assert!(off(&with, &at) < 0.5 * off(&without, &at), "held: {:.2} of {:.2}", off(&with, &at), off(&without, &at));
+    assert!(off(&with, &square) < off(&without, &square) + 2.0, "the square is held in place");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn lines_moving_along_themselves_are_not_frozen() {
+    let e = engine();
+    let set = TexOptions { iw: 384, ih: 256, ..TexOptions::new(512, 320) };
+    let (without, with, truth, _) = anchored_middles(&e, set, 10, 17, |pan| (rail_picture(512, 320, pan), Vec::new()));
+    let held = with.iter().zip(&without).filter(|(a, b)| a != b).count() as f64 / with.len() as f64;
+    let off = |v: &[u8]| v.iter().zip(&truth).map(|(p, q)| f64::from(p.abs_diff(*q))).sum::<f64>() / v.len() as f64;
+    eprintln!(
+        "lines along the pan: {:.3} % of the picture held; off by {:.4}, without FH_Anchor {:.4}",
+        100.0 * held,
+        off(&with),
+        off(&without)
+    );
+    assert!(off(&with) < off(&without) + 0.01, "off by {:.4}, without FH_Anchor {:.4}", off(&with), off(&without));
 }

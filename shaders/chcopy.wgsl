@@ -18,8 +18,8 @@ fn scl(v: u32, s: f32) -> u32 {
 }
 
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
+fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+    let i = gid.x + gid.y * nwg.x * 256u;
     if (i >= p.ctot * p.hw2) { return; }
     let c = i / p.hw2; let r = i - c * p.hw2;
     var v: u32;

@@ -1,13 +1,15 @@
 // Where each 8 x 6 tile of one frame is found in the other: the best of 33 x 25 shifts by rgb SAD, both directions
-struct Par { gw: u32, gh: u32, floor: u32, cut: u32, flash: u32, luma: u32, _a: u32, _b: u32 };
-@group(0) @binding(0) var<storage, read_write> stats: array<atomic<u32>, 10>;
+struct Par {
+    gw: u32, gh: u32, floor: u32, cut: u32, flash: u32, luma: u32, flip: u32, cells_w: u32,
+    taps: u32, step: f32, cell_taps: u32, cell_step: f32, pick: f32, cell_pick: f32, noise: u32, _a: u32,
+    region: vec4<u32>, pixels: vec4<u32>,
+};
+@group(0) @binding(0) var<storage, read_write> stats: array<atomic<u32>, 16>;
 @group(0) @binding(1) var<storage, read> cells: array<u32>;
 @group(0) @binding(2) var<storage, read_write> tiles: array<u32>;
 @group(0) @binding(3) var<uniform> pp: Par;
 
-const W = 96;
 const H = 54;
-const TILES_X = 12;
 const TILES_Y = 9;
 const RX = 16;
 const RY = 12;
@@ -24,7 +26,7 @@ var<workgroup> still: atomic<u32>;
 var<workgroup> skip: u32;
 
 fn cell(layer: i32, x: i32, y: i32) -> vec3<f32> {
-    return unpack4x8unorm(cells[(layer * H + y) * W + x]).rgb * 255.0;
+    return unpack4x8unorm(cells[(layer * H + y) * i32(pp.cells_w) + x]).rgb * 255.0;
 }
 
 @compute @workgroup_size(64)
@@ -35,12 +37,13 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
     }
     if (workgroupUniformLoad(&skip) != 0u) { return; }
     let layer = i32(wg.z);
+    let w = i32(pp.cells_w);
     let x0 = i32(wg.x) * 8;
     let y0 = i32(wg.y) * 6;
     for (var s = i32(lane); s < SHIFTS; s += 64) {
         let dx = s % SPAN - RX;
         let dy = s / SPAN - RY;
-        if (x0 + dx < 0 || y0 + dy < 0 || x0 + dx + 8 > W || y0 + dy + 6 > H) { continue; }
+        if (x0 + dx < 0 || y0 + dy < 0 || x0 + dx + 8 > w || y0 + dy + 6 > H) { continue; }
         var sum = 0.0;
         for (var i = 0; i < 48; i++) {
             let x = x0 + i % 8;
@@ -70,7 +73,7 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
             texture += d.r + d.g + d.b;
         }
         let textured = select(0u, 0x20000000u, texture > TEXTURED);
-        tiles[(layer * TILES_Y + i32(wg.y)) * TILES_X + i32(wg.x)] =
+        tiles[(layer * TILES_Y + i32(wg.y)) * (w / 8) + i32(wg.x)] =
             lost | changed | textured | u32((dy + RY) * 64 + dx + RX);
     }
 }

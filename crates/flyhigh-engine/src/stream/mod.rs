@@ -8,14 +8,19 @@ pub use classify::{Classification, Classifier, Thresholds};
 
 use crate::gen_tex::{FinishedPairStats, GenTex, PendingPairStats, Retime, TexMode, TexOptions};
 use crate::gpu::readback::Readback;
+use crate::gpu::timing::TimingParts;
 use crate::gpu::Release;
 use crate::options::Options;
 use crate::warp::{CameraWarp, WarpOptions, WarpReport};
-use crate::{Blob, Engine, Gpu, Model, SessionOptions, Step, TimedRun, TuneTable};
+use crate::{Blob, Costs, Engine, Gpu, Model, SessionOptions, Step, TimedRun, TuneTable};
+use crate::{BudgetTiming, Timing};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
 
 /// What the interval between the previous source frame and this one holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -169,6 +174,9 @@ pub struct StreamCounters {
     /// Frames the camera warp turned.
     #[serde(default)]
     pub warped: u64,
+    /// Pairs whose pair stage went out in slices (`set_pair_slices`).
+    #[serde(default)]
+    pub pairs_sliced: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -205,6 +213,10 @@ pub struct StreamReport {
     /// a stage auto kept below one pass without the residual head ask for it), 0 without static protection.
     #[serde(default)]
     pub static_cell: u32,
+    /// FH_Anchor in effect (`StaticProtection::anchor`, or less where a stage auto kept below static protection on
+    /// 2 x 2 cells gave its hold or all of it up); `Off` without static protection or the fast render.
+    #[serde(default = "anchor_off")]
+    pub anchor: crate::Anchor,
     /// `SessionOptions::blend` in effect: FH_V1 needs the fast render, video mode keeps soft.
     #[serde(default = "soft")]
     pub blend: crate::Blend,
@@ -215,24 +227,182 @@ pub struct StreamReport {
     /// plane of phases.
     #[serde(default)]
     pub contrail: bool,
+    /// FH_Crosswind runs: `SessionOptions::crosswind` with the fast render and `linear_t`, on a frame above 128 px on
+    /// the short side.
+    #[serde(default)]
+    pub crosswind: bool,
+    /// FH_Vernier runs: `SessionOptions::vernier`, as `crosswind`.
+    #[serde(default)]
+    pub vernier: bool,
+    /// Slices the pair stage of the next push is cut into (`set_pair_slices`), 1 = whole.
+    #[serde(default = "one")]
+    pub pair_slices: u32,
+    /// What each step of the pair stage costs is measured (on the first sliced pair); until then slices are even in
+    /// steps.
+    #[serde(default)]
+    pub slice_costs: bool,
+    /// The stream's GPU times as last measured (`measure_costs`, or the latest `gpu_times` brought back, the pair's
+    /// with the work once a pair as `Costs` counts it) and the GPU memory it reserves now.
+    #[serde(default)]
+    pub costs: Costs,
+    /// The model that runs (`ModelInfo::name`): of a ladder (`Stream::open_ladder`), the one the auto settings kept.
+    #[serde(default)]
+    pub model: String,
+    /// Its place in the ladder, 0 for the first (and only) model.
+    #[serde(default)]
+    pub model_index: usize,
+    /// HDR frames: their format and encoding as the stream runs them (`SessionOptions::frames`); none for rgba8
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<crate::FramesReport>,
+}
+
+/// The GPU times `Stream::gpu_times` has back: the latest pair stage's and in-between's milliseconds (None until the
+/// first comes back) and how many of each came back so far, so a host passes each new one to the Pacer's
+/// `cost_sample` once. The work once a pair before its first in-between (with `linear_t`, or FlyHighFG2's exact render,
+/// the t-dependent network at the middle) runs with that in-between and counts with the pair, as `Costs` has it: an
+/// in-between's time is its own (`TimingParts::frame_ms`), so pair + (factor - 1) in-betweens is a source frame's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct GpuTimes {
+    pub pair_ms: Option<f64>,
+    pub pairs: u64,
+    pub mid_ms: Option<f64>,
+    pub mids: u64,
+}
+
+type TimingWait = Pin<Box<dyn Future<Output = Option<TimingParts>>>>;
+
+/// The timed runs of a stream with `set_gpu_timing` on, pair stages marked true, in the order they went out.
+#[derive(Default)]
+struct GpuTiming {
+    pending: VecDeque<(bool, TimingWait)>,
+    times: GpuTimes,
+    /// the latest work once a pair before its first in-between (`TimingParts::setup_ms`), which the next pair's time
+    /// carries: it runs with that in-between, after the pair's own time came back
+    once_ms: f64,
+}
+
+/// Timed runs a stream keeps waiting on: a host that never asks holds no more.
+const TIMING_PENDING: usize = 16;
+
+/// What `Engine::estimate` and a stream's measured costs are remembered by: the model, the session options but the
+/// autotune table, and the stream options.
+pub(crate) fn cost_key(model: &Model, session: &SessionOptions, opts: &StreamOptions) -> String {
+    let info = model.info();
+    let session = SessionOptions { tune: None, ..session.clone() };
+    format!("{} {} | {session:?} | {opts:?}", info.name, info.train_step)
 }
 
 fn yes() -> bool {
     true
 }
 
+fn one() -> u32 {
+    1
+}
+
 fn soft() -> crate::Blend {
     crate::Blend::Soft
+}
+
+fn anchor_off() -> crate::Anchor {
+    crate::Anchor::Off
 }
 
 /// What the auto settings (`precise_motion`, `k`) need until the warm-up has timed the pair: the cheaper stages to
 /// step down to, cheapest last, and the host's mask to write into a rebuilt generator.
 struct AutoTiers {
-    model: Model,
-    rest: VecDeque<TexOptions>,
+    /// the models of the ladder (`Stream::open_ladder`); each stage names its own
+    models: Vec<Model>,
+    /// the key of each model's measured costs (`cost_key`), for the one that runs
+    cost_keys: Vec<String>,
+    rest: VecDeque<Staged>,
     tune: Option<TuneTable>,
+    /// `precise_budget_ms` at the source's frame interval
     budget_ms: f64,
+    /// the in-betweens a source frame's cost counts
+    frames: u32,
+    /// precise motion on the frame's own size and the time of the stage it would replace below which it can fit
+    /// (`full_bound`): built only once that stage is timed below it
+    full: Option<(Staged, f64)>,
+    /// the stage the full one is tried from, its model and its time, back when the full one does not fit
+    fitted: Option<(GenTex, usize, f64)>,
+    /// the key of these options in the device's kept stages (`Gpu::kept_stages`) and the stages they list
+    memory: (String, Vec<String>),
+    /// the 800-line stage is timed down to the bound of the frame's own size, not only to the budget: on a first
+    /// open, where a time at the GPU's idle clocks would fit the budget and keep the frame's own size from ever being
+    /// tried; a reopen starts from what a warm-up timed before
+    chase_bound: bool,
     mask: std::cell::RefCell<Option<Vec<u8>>>,
+}
+
+impl AutoTiers {
+    /// The generator of stage `tex` of the ladder's model `m`.
+    fn build(&self, gpu: &Gpu, m: usize, tex: TexOptions) -> Result<GenTex> {
+        GenTex::new(gpu, self.models[m].blob(), self.models[m].ops(), tex, self.tune.as_ref())
+    }
+}
+
+/// A stage of a ladder (`Stream::open_ladder`): its model's place and its options.
+type Staged = (usize, TexOptions);
+
+/// What `Stream::open_ladder` starts from: precise motion on the frame's own size set aside (`start_tiers`), the
+/// stages from the first to build, the key of the device's memory of them, their names and the one it remembers.
+struct Plan {
+    full: Option<Staged>,
+    tiers: VecDeque<Staged>,
+    key: String,
+    stages: Vec<String>,
+    kept: Option<usize>,
+}
+
+/// Precise motion on the frame's own size (`SessionOptions::tiers`).
+fn is_full(t: &TexOptions) -> bool {
+    t.precise && crate::options::precise_full_internal(t.w, t.h) == Some((t.iw, t.ih))
+}
+
+/// The stage `Stream::open` builds first and the ones after it, from the stage a warm-up with the same options on the
+/// device kept before (`kept`, its index in `tiers`), else from the first; and precise motion on the frame's own size
+/// set aside, to try once the 800-line rung is timed below its bound (`full_bound_ms`), unless that comes first.
+fn start_tiers(mut tiers: VecDeque<Staged>, kept: Option<usize>) -> (Option<Staged>, VecDeque<Staged>) {
+    let first_full = tiers.len() > 1 && is_full(&tiers[0].1);
+    match kept.filter(|&i| i < tiers.len()) {
+        Some(0) => (None, tiers),
+        Some(i) => {
+            let first = tiers.pop_front();
+            tiers.drain(..i - 1);
+            ((first_full && i == 1).then_some(first).flatten(), tiers)
+        }
+        None => (first_full.then(|| tiers.pop_front()).flatten(), tiers),
+    }
+}
+
+/// The stages of a ladder of models (`per_model`, each model's own list) in the order the auto search tries them: the
+/// larger network first, and at one size the models in their order. A model's own order stays: each stage counts at
+/// the smallest network of its model's stages so far. Precise motion on the frame's own size is the first model's only:
+/// it is tried after that model's 800-line stage (`start_tiers`), where a later model's would come first.
+fn ladder_tiers(per_model: Vec<Vec<TexOptions>>) -> Vec<Staged> {
+    if per_model.len() == 1 {
+        return per_model.into_iter().flatten().map(|t| (0, t)).collect();
+    }
+    let mut all = Vec::new();
+    for (m, tiers) in per_model.into_iter().enumerate() {
+        let mut area = u64::MAX;
+        for (i, t) in tiers.into_iter().enumerate() {
+            if m > 0 && is_full(&t) {
+                continue;
+            }
+            area = area.min(u64::from(t.iw) * u64::from(t.ih));
+            all.push((std::cmp::Reverse(area), m, i, t));
+        }
+    }
+    all.sort_by_key(|&(area, m, i, _)| (area, m, i));
+    all.into_iter().map(|(_, m, _, t)| (m, t)).collect()
+}
+
+/// The time of the 800-line stage below which precise motion on the frame's own size, `area` times its network's
+/// area, can fit `share`: it costs at least the 800-line stage's time times 1 + `PRECISE_FULL_GROWTH` x (`area` - 1).
+fn full_bound_ms(share: f64, area: f64) -> f64 {
+    share / (1.0 + crate::options::PRECISE_FULL_GROWTH * (area - 1.0))
 }
 
 pub struct Stream {
@@ -252,10 +422,82 @@ pub struct Stream {
     interval: Option<Interval>,
     auto_tiers: Option<AutoTiers>,
     precise_pair_ms: Option<f64>,
+    pair_slices: u32,
+    timing: Option<GpuTiming>,
+    classifying: Option<Readback<Classification>>,
+    cost_key: String,
+    costs: Costs,
+    /// the place of the running model in the ladder (`open_ladder`) and its name
+    model: (usize, String),
+    stepping: Option<Stepping>,
     _release: Release,
 }
 
-/// Runs of the pair `precise_probe` asks for in one batch of `Gpu::gpu_time_for_budget_ms_async`.
+/// What a step of `Stream::warm_up_step` or `Stream::measure_costs_step` did: nothing, as the GPU still has the runs
+/// it times (`Waiting`: call again after other work), a piece of work (`Working`), or the last (`Done`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Progress {
+    Waiting,
+    Working,
+    Done,
+}
+
+/// A warm-up or a measurement taken in steps.
+enum Stepping {
+    WarmUp(Warming),
+    Measure(Measuring),
+}
+
+struct Warming {
+    /// the pair of the stage under timing (`precise_probe`) and its timing
+    timing: Option<(Vec<Step>, BudgetTiming)>,
+    /// the time to settle on (`precise_settle`), the next step
+    settle: Option<f64>,
+    ramp: f64,
+    /// timed runs on the GPU at once (`BudgetTiming::step`)
+    ahead: usize,
+    clock: Clock,
+}
+
+impl Warming {
+    fn new(ahead: usize) -> Warming {
+        Warming { timing: None, settle: None, ramp: PRECISE_PROBE_RAMP_MS, ahead, clock: Clock::new() }
+    }
+}
+
+struct Measuring {
+    steps: Vec<Step>,
+    timing: BudgetTiming,
+    /// the in-between's steps, after the pair's; the pair's time once it is in
+    mid: Option<Vec<Step>>,
+    pair_ms: f64,
+    clock: Clock,
+}
+
+/// The clock that times a device without timestamp queries: the process's on native; the browser module has none.
+struct Clock {
+    #[cfg(not(target_arch = "wasm32"))]
+    start: std::time::Instant,
+}
+
+impl Clock {
+    fn new() -> Clock {
+        Clock {
+            #[cfg(not(target_arch = "wasm32"))]
+            start: std::time::Instant::now(),
+        }
+    }
+
+    fn ms(&self) -> f64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.start.elapsed().as_secs_f64() * 1e3;
+        #[cfg(target_arch = "wasm32")]
+        f64::NAN
+    }
+}
+
+/// Runs of the pair `precise_probe` asks for in one batch of `Gpu::time_for_budget_ms_async`.
 pub const PRECISE_PROBE_RUNS: usize = 5;
 /// GPU time of load before the first stage over the budget is given up: a desktop GPU that idled 2 s reaches its
 /// clocks after about 300 ms of it. The stages after it find them up.
@@ -322,36 +564,116 @@ impl Stream {
             interval: None,
             auto_tiers: None,
             precise_pair_ms: None,
+            pair_slices: 1,
+            timing: None,
+            classifying: None,
+            cost_key: String::new(),
+            costs: Costs::default(),
+            model: (0, String::new()),
+            stepping: None,
             _release: Release::new(gpu),
         })
     }
 
-    /// The Stream of `model` on `engine` with the session options (ARCHITECTURE.md) (the mode fields come from `opts`).
+    /// The Stream of `model` on `engine` with the session options (ARCHITECTURE.md) (the mode fields come from `opts`):
+    /// `open_ladder` with one model.
     pub fn open(engine: &Engine, model: &Model, session: &SessionOptions, opts: &StreamOptions) -> Result<Stream> {
-        session.validate()?;
-        let mut tiers: VecDeque<TexOptions> = session.model_tiers(model.blob()).into();
-        // cadence smoothing renders at full resolution, where the protection stays per pixel: the stage that only
-        // halves it would cost the same as the one before
-        if opts.cadence {
-            let all: Vec<TexOptions> = tiers.drain(..).collect();
-            for (i, t) in all.iter().enumerate() {
-                if !(t.static_half && i > 0 && !all[i - 1].static_half) {
-                    tiers.push_back(TexOptions { static_half: false, ..t.clone() });
-                }
+        Stream::open_ladder(engine, std::slice::from_ref(model), session, opts)
+    }
+
+    /// The Stream of the first of `models` that keeps the larger network within the budget: under `precise_motion`
+    /// auto or `k` auto the warm-up walks the stages of all of them, the larger network first and at one size the
+    /// models in their order (`ladder_tiers`), so a later, cheaper model takes over where the first would step below
+    /// the size the later one holds. A model's network is built only when the walk reaches one of its stages. Without
+    /// the auto settings, the first model. `report().model` names the model that runs. The stage a warm-up kept is
+    /// remembered on the device, with a tune cache directory for the next process too, and the next open with the
+    /// same models and options starts there.
+    pub fn open_ladder(
+        engine: &Engine,
+        models: &[Model],
+        session: &SessionOptions,
+        opts: &StreamOptions,
+    ) -> Result<Stream> {
+        let Plan { full, mut tiers, key, stages, kept } = Stream::plan(engine, models, session, opts)?;
+        let (mut m, mut stage) = tiers.pop_front().expect("a session has a pair stage");
+        let rung = (m, stage.iw, stage.ih);
+        let mut stream = loop {
+            let model = &models[m];
+            match Stream::new(engine.gpu(), model.blob(), model.ops(), stage, opts, session.tune.as_ref()) {
+                Ok(s) => break s,
+                // the auto settings step down past a stage the device cannot hold (a network at a 4K frame's own size)
+                Err(_) if !tiers.is_empty() => (m, stage) = tiers.pop_front().expect("not empty"),
+                Err(e) => return Err(e),
             }
-        }
-        let first = tiers.pop_front().expect("a session has a pair stage");
-        let mut stream = Stream::new(engine.gpu(), model.blob(), model.ops(), first, opts, session.tune.as_ref())?;
-        if !tiers.is_empty() {
+        };
+        let cost_keys: Vec<String> = models.iter().map(|model| cost_key(model, session, opts)).collect();
+        stream.model = (m, models[m].info().name.clone());
+        stream.cost_key = cost_keys[m].clone();
+        let fps = if session.source_fps > 0.0 { session.source_fps } else { 60.0 };
+        let budget_ms = session.precise_budget_ms * 60.0 / fps;
+        let built = (m, stream.gen.opts.iw, stream.gen.opts.ih);
+        let full = full.filter(|_| built == rung).and_then(|(fm, t)| {
+            stream.full_bound(engine.gpu(), &t, budget_ms).map(|bound| ((fm, stream_tex(t, opts)), bound))
+        });
+        if !tiers.is_empty() || full.is_some() {
             stream.auto_tiers = Some(AutoTiers {
-                model: model.clone(),
-                rest: tiers.into_iter().map(|t| stream_tex(t, opts)).collect(),
+                models: models.to_vec(),
+                cost_keys,
+                rest: tiers.into_iter().map(|(m, t)| (m, stream_tex(t, opts))).collect(),
                 tune: session.tune.clone(),
-                budget_ms: session.precise_budget_ms,
+                budget_ms,
+                frames: session.factor.max(2) - 1,
+                full,
+                fitted: None,
+                memory: (key, stages),
+                chase_bound: kept.is_none(),
                 mask: std::cell::RefCell::new(None),
             });
         }
         Ok(stream)
+    }
+
+    /// The model a stream of the ladder `models` with these options starts on, on this device: of the stage a warm-up
+    /// kept here, else the first model (`Engine::estimate_ladder`).
+    pub(crate) fn ladder_start(
+        engine: &Engine,
+        models: &[Model],
+        session: &SessionOptions,
+        opts: &StreamOptions,
+    ) -> Result<usize> {
+        let plan = Stream::plan(engine, models, session, opts)?;
+        Ok(plan.tiers.front().map_or(0, |&(m, _)| m))
+    }
+
+    /// The stages `open_ladder` walks, from the one it starts at, and the device's memory of them.
+    fn plan(engine: &Engine, models: &[Model], session: &SessionOptions, opts: &StreamOptions) -> Result<Plan> {
+        session.validate()?;
+        anyhow::ensure!(!models.is_empty(), "a stream needs a model");
+        let per_model = models
+            .iter()
+            .map(|model| {
+                let tiers = session.model_tiers(model.blob());
+                // cadence smoothing renders at full resolution, where the protection stays per pixel: the stage that
+                // only halves it would cost the same as the one before
+                if !opts.cadence {
+                    return tiers;
+                }
+                let mut kept = Vec::new();
+                for (i, t) in tiers.iter().enumerate() {
+                    if !(t.static_half && i > 0 && !tiers[i - 1].static_half) {
+                        kept.push(TexOptions { static_half: false, ..t.clone() });
+                    }
+                }
+                kept
+            })
+            .collect();
+        let tiers: VecDeque<Staged> = ladder_tiers(per_model).into();
+        let infos: Vec<_> = models.iter().map(|m| m.info()).collect();
+        let key = format!("{:?}|{:?}|{:?}|{}", infos, session, opts.mode, opts.cadence);
+        let stages: Vec<String> = tiers.iter().map(|(m, t)| format!("{m} {:?}", stream_tex(t.clone(), opts))).collect();
+        let kept = engine.gpu().kept_stage(&key, stages.len());
+        let (full, tiers) = start_tiers(tiers, kept);
+        Ok(Plan { full, tiers, key, stages, kept })
     }
 
     pub fn options(&self) -> &StreamOptions {
@@ -504,15 +826,42 @@ impl Stream {
     /// Classifies the pair (`previous`, `slot`) before it is pushed: the kind the Pacer wants with the frame. None
     /// when the Stream has no classifier or every readback is in flight; the host then takes the pair as motion.
     pub fn classify(&mut self, gpu: &Gpu, previous: usize, slot: usize) -> Option<Readback<Classification>> {
+        self.classifier.as_ref()?;
+        let [a, b] = self.gen.classify_views(gpu, previous, slot);
         let c = self.classifier.as_mut()?;
-        let (a, b) = (&self.gen.ins[previous].1, &self.gen.ins[slot].1);
-        match c.begin(gpu, (previous, a), (slot, b)) {
+        let held = [&self.gen.ins[previous].1, &self.gen.ins[slot].1];
+        match c.begin_held(gpu, (previous, &a), (slot, &b), held) {
             Some(r) => {
                 self.counters.classified += 1;
                 Some(r)
             }
             None => {
                 self.counters.classify_busy += 1;
+                None
+            }
+        }
+    }
+
+    /// `classify` for a host that cannot hold a readback (the C ABI): the stream keeps it for `classified`. False when
+    /// the stream has no classifier or every readback is in flight: the host takes the pair as motion. Refused while
+    /// the one begun before is not back: each classification feeds the ones after it.
+    pub fn classify_begin(&mut self, gpu: &Gpu, previous: usize, slot: usize) -> Result<bool> {
+        anyhow::ensure!(self.classifying.is_none(), "the classification begun before is not back yet (classified)");
+        self.classifying = self.classify(gpu, previous, slot);
+        Ok(self.classifying.is_some())
+    }
+
+    /// The classification `classify_begin` started, once it is back; None while it is still on its way, an error
+    /// when none was started. Never waits.
+    pub fn classified(&mut self, gpu: &Gpu) -> Option<Result<Classification>> {
+        let Some(waiting) = self.classifying.take() else {
+            return Some(Err(anyhow::anyhow!("no classification started (classify_begin)")));
+        };
+        poll_device(gpu);
+        match waiting.try_finish() {
+            Ok(done) => Some(done),
+            Err(waiting) => {
+                self.classifying = Some(waiting);
                 None
             }
         }
@@ -531,10 +880,14 @@ impl Stream {
     }
 
     fn push_ex(&mut self, gpu: &Gpu, slot: usize, pts: f64, timed: bool) -> Result<(Push, Option<TimedRun>)> {
-        let (info, run) =
-            if timed { self.gen.push_slot_timed(gpu, slot)? } else { (self.gen.push_slot(gpu, slot)?, None) };
+        self.not_stepping()?;
+        let (info, run) = self.gen.push_slot_sliced(gpu, slot, self.pair_slices, timed || self.timing.is_some())?;
+        let run = self.keep_timed(true, run, timed);
         if self.pushed.back().is_some() {
             self.counters.pairs += 1;
+        }
+        if self.gen.slices_left() > 0 {
+            self.counters.pairs_sliced += 1;
         }
         self.note_pushed(gpu, slot, pts);
         let interval = info.ready.then(|| {
@@ -568,6 +921,7 @@ impl Stream {
     /// would have. Until the next push `generate` answers `SourceIsEnough`. In video mode every pair feeds the
     /// cadence statistics: there this is `push`.
     pub fn push_idle(&mut self, gpu: &Gpu, slot: usize, pts: f64) -> Result<Push> {
+        self.not_stepping()?;
         if self.opts.mode == Mode::Video {
             return self.push(gpu, slot, pts);
         }
@@ -578,6 +932,32 @@ impl Stream {
         self.note_pushed(gpu, slot, pts);
         self.interval = None;
         Ok(Push { interval: None, stats_pending: false })
+    }
+
+    /// Cuts the pair stage of the pushes from now on into `n` slices of about equal GPU time (1, the default, or 0:
+    /// whole), so a host's presents go between them instead of waiting behind the whole pair (ARCHITECTURE.md, Pair
+    /// slices; the Pacer's `pair_slices` says how many). `push` submits the first; call `slice` once per display tick,
+    /// after the present, for each next one. Anything else run on the stream first submits the slices left (a
+    /// `generate`, a push, `reset`, `write_mask`), so every frame comes out as from a whole pair. Realtime mode; video
+    /// mode pushes whole. The first sliced pair also measures what each step costs; until then the slices are even in
+    /// steps.
+    pub fn set_pair_slices(&mut self, n: u32) {
+        self.pair_slices = n.max(1);
+    }
+
+    pub fn pair_slices(&self) -> u32 {
+        self.pair_slices
+    }
+
+    /// Submits the next slice of the last pushed pair; the slices left after it, 0 once the pair is all submitted (the
+    /// Pacer's `pair_ready` then).
+    pub fn slice(&mut self) -> u32 {
+        self.gen.slice()
+    }
+
+    /// Slices of the last pushed pair not submitted yet.
+    pub fn slices_left(&self) -> u32 {
+        self.gen.slices_left()
     }
 
     /// Video + cadence: the pending statistics readback; await `finish` and pass the result to `set_stats`.
@@ -629,6 +1009,8 @@ impl Stream {
     }
 
     fn generate_ex(&mut self, gpu: &Gpu, t: f32, out: usize, timed: bool) -> Result<(Generated, Option<TimedRun>)> {
+        self.not_stepping()?;
+        self.gen.flush_slices();
         // a held interval the cadence does not re-time would only generate copies of the frame the host already has
         let copy = t > 0.0 && self.opts.mode == Mode::Video && self.interval_is_held() && self.gen.retime(t).is_none();
         let cam = self.middle_camera(gpu, t);
@@ -638,11 +1020,12 @@ impl Stream {
         }
         let (written, run) = if copy {
             (false, None)
-        } else if timed {
+        } else if timed || self.timing.is_some() {
             self.gen.generate_timed(gpu, t, out)?
         } else {
             (self.gen.generate(gpu, t, out)?, None)
         };
+        let run = self.keep_timed(false, run, timed);
         if written {
             if let Some(i) = self.interval {
                 self.out_pts.insert(out, i.start_pts + t as f64 * (i.end_pts - i.start_pts));
@@ -674,6 +1057,149 @@ impl Stream {
         }
     }
 
+    /// From now on `push` and `generate` go out under timestamp queries where the device has them, and `gpu_times`
+    /// brings the GPU times back without waiting: what a host that cannot await each timed run (`push_timed`,
+    /// `generate_timed`) feeds the Pacer's `cost_sample` with. A sliced pair is timed over all its slices; the pair
+    /// that measures the slices' costs and a cadence composite are not timed. Off by default.
+    pub fn set_gpu_timing(&mut self, on: bool) {
+        self.timing = on.then(GpuTiming::default);
+    }
+
+    /// The GPU times of the pushes and in-betweens timed so far (`set_gpu_timing`) that have come back; never waits.
+    pub fn gpu_times(&mut self, gpu: &Gpu) -> GpuTimes {
+        let Some(timing) = &mut self.timing else { return GpuTimes::default() };
+        poll_device(gpu);
+        let mut cx = Context::from_waker(Waker::noop());
+        let (times, once_ms) = (&mut timing.times, &mut timing.once_ms);
+        timing.pending.retain_mut(|(pair, wait)| match wait.as_mut().poll(&mut cx) {
+            Poll::Pending => true,
+            Poll::Ready(parts) => {
+                if let Some(p) = parts {
+                    if *pair {
+                        times.pair_ms = Some(p.total_ms + *once_ms);
+                        times.pairs += 1;
+                    } else {
+                        times.mid_ms = Some(p.frame_ms);
+                        times.mids += 1;
+                        *once_ms = p.setup_ms.unwrap_or(*once_ms);
+                    }
+                }
+                false
+            }
+        });
+        let times = timing.times;
+        if times.pair_ms.is_some() || times.mid_ms.is_some() {
+            self.costs = Costs {
+                pair_ms: times.pair_ms.or(self.costs.pair_ms),
+                mid_ms: times.mid_ms.or(self.costs.mid_ms),
+                bytes: self.gen.bytes(),
+            };
+            gpu.remember_costs(&self.cost_key, self.costs, false);
+        }
+        times
+    }
+
+    /// `run` back to a caller that asked for it (`timed`), else kept for `gpu_times`.
+    fn keep_timed(&mut self, pair: bool, run: Option<TimedRun>, timed: bool) -> Option<TimedRun> {
+        if timed {
+            return run;
+        }
+        if let (Some(timing), Some(run)) = (&mut self.timing, run) {
+            if timing.pending.len() == TIMING_PENDING {
+                timing.pending.pop_front();
+            }
+            timing.pending.push_back((pair, Box::pin(run.finish_parts())));
+        }
+        None
+    }
+
+    /// Measures what the stream costs on its current stage: the GPU time of its pair stage and of one in-between,
+    /// on the frames it holds (on warm-up frames when it holds none), by timestamp queries or, on a device without
+    /// them, by the host's clock `now` in milliseconds, as the warm-up times the auto settings
+    /// (`Gpu::time_for_budget_ms_async`, the first for `PRECISE_PROBE_RAMP_MS` of GPU time so the clocks come up).
+    /// The device remembers the result for `Engine::estimate`, with `tune_cache` across runs too, and the report
+    /// shows it. About half a second of GPU work; it ends with `reset`, so call it after `warm_up` and before the
+    /// first real frame, as a settings screen's benchmark does. NaN times (a device that cannot time) come back None.
+    pub async fn measure_costs_async(&mut self, gpu: &Gpu, now: &dyn Fn() -> f64) -> Result<Costs> {
+        self.not_stepping()?;
+        let (pair, mid) = self.measure_steps(gpu)?;
+        let pair_ms = gpu.time_for_budget_ms_async(&pair, PRECISE_PROBE_RUNS, 0.0, PRECISE_PROBE_RAMP_MS, now).await;
+        let mid_ms = gpu.time_for_budget_ms_async(&mid, PRECISE_PROBE_RUNS, 0.0, 0.0, now).await;
+        Ok(self.measured(gpu, pair_ms, mid_ms))
+    }
+
+    /// `measure_costs_async`'s first half, for a host that must not hold the stream while the GPU times come back: the
+    /// pair stage and one in-between to time.
+    pub fn measure_steps(&mut self, gpu: &Gpu) -> Result<(Vec<Step>, Vec<Step>)> {
+        if self.gen.frames_held() < 2 {
+            self.warm_up_runs(gpu)?;
+        }
+        let out = match (0..self.gen.outs.len()).find(|&o| self.gen.has_output(o)) {
+            Some(o) => o,
+            None => self.gen.add_output(gpu),
+        };
+        let pair = self.gen.last_pair_steps(gpu);
+        let mid = self.gen.last_mid_steps(gpu, out);
+        pair.zip(mid).ok_or_else(|| anyhow::anyhow!("no pair to measure"))
+    }
+
+    /// Its second half: the times of `measure_steps`' steps (NaN: not measured) into the report and the device's
+    /// memory.
+    pub fn measured(&mut self, gpu: &Gpu, pair_ms: f64, mid_ms: f64) -> Costs {
+        self.reset();
+        let measured = |ms: f64| ms.is_finite().then_some(ms);
+        self.costs = Costs { pair_ms: measured(pair_ms), mid_ms: measured(mid_ms), bytes: self.gen.bytes() };
+        gpu.remember_costs(&self.cost_key, self.costs, true);
+        self.costs
+    }
+
+    /// `measure_costs` in steps (`measure_costs_step`), as `warm_up_begin` takes the warm-up.
+    pub fn measure_costs_begin(&mut self, gpu: &Gpu) -> Result<()> {
+        self.not_stepping()?;
+        let (pair, mid) = self.measure_steps(gpu)?;
+        let timing = gpu.budget_timing(PRECISE_PROBE_RUNS, 0.0, PRECISE_PROBE_RAMP_MS);
+        let m = Measuring { steps: pair, timing, mid: Some(mid), pair_ms: f64::NAN, clock: Clock::new() };
+        self.stepping = Some(Stepping::Measure(m));
+        Ok(())
+    }
+
+    /// One step of the measurement `measure_costs_begin` started, bounded as a step of `warm_up_step`; at `Done` the
+    /// costs are in (`report().costs`) and remembered, as by `measure_costs`.
+    pub fn measure_costs_step(&mut self, gpu: &Gpu) -> Result<Progress> {
+        let mut m = match self.stepping.take() {
+            Some(Stepping::Measure(m)) => m,
+            other => {
+                self.stepping = other;
+                anyhow::bail!("no measurement begun (measure_costs_begin)");
+            }
+        };
+        let progress = match m.timing.step(gpu, &m.steps, 1, &|| m.clock.ms()) {
+            Timing::Waiting => Progress::Waiting,
+            Timing::Working => Progress::Working,
+            Timing::Done(ms) => {
+                if let Some(mid) = m.mid.take() {
+                    m.steps = mid;
+                    m.pair_ms = ms;
+                    m.timing = gpu.budget_timing(PRECISE_PROBE_RUNS, 0.0, 0.0);
+                    Progress::Working
+                } else {
+                    self.measured(gpu, m.pair_ms, ms);
+                    return Ok(Progress::Done);
+                }
+            }
+        };
+        self.stepping = Some(Stepping::Measure(m));
+        Ok(progress)
+    }
+
+    /// Native: `measure_costs_async` on the process's clock.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn measure_costs(&mut self, gpu: &Gpu) -> Result<Costs> {
+        let start = std::time::Instant::now();
+        let now = move || start.elapsed().as_secs_f64() * 1e3;
+        pollster::block_on(self.measure_costs_async(gpu, &now))
+    }
+
     /// GPU time of one more generated frame of the current pair (realtime, timestamp queries).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn frame_cost_ms(&self, gpu: &Gpu, out: usize) -> Option<f64> {
@@ -691,6 +1217,7 @@ impl Stream {
     /// host calls this and awaits the queue before playback. With `precise_motion` auto it also settles precise
     /// motion on native (`settle_precise`); in a browser the host awaits `settle_precise` after it.
     pub fn warm_up(&mut self, gpu: &Gpu) -> Result<()> {
+        self.not_stepping()?;
         self.warm_up_runs(gpu)?;
         #[cfg(not(target_arch = "wasm32"))]
         if self.auto_tiers.is_some() {
@@ -704,25 +1231,109 @@ impl Stream {
     /// `precise_budget_ms`, else rebuilds the generator with the plain pair stage, the slots and the mask kept, and
     /// warms that up. Ends with `reset`. Nothing to do for the other settings or once settled. `precise_probe` and
     /// `precise_settle` are its two halves, for a host that must not hold the stream while the GPU time comes back.
+    /// A device without timestamp queries is timed by the host's clock instead (`Gpu::time_for_budget_ms_async`).
     pub async fn settle_precise(&mut self, gpu: &Gpu) -> Result<()> {
-        let mut ramp = PRECISE_PROBE_RAMP_MS;
-        while let Some(steps) = self.precise_probe(gpu)? {
-            let budget = self.probe_budget_ms();
-            let ms = gpu.gpu_time_for_budget_ms_async(&steps, PRECISE_PROBE_RUNS, budget, ramp).await;
-            ramp = 0.0;
-            self.precise_settle(gpu, ms)?;
+        self.settle_begin(PRECISE_PROBE_RUNS)?;
+        loop {
+            match self.warm_up_step(gpu)? {
+                Progress::Done => return Ok(()),
+                Progress::Working => {}
+                Progress::Waiting => gpu.gpu_done().await,
+            }
+        }
+    }
+
+    /// `warm_up` in steps, for a host that keeps other streams of the engine, or its own loop, going meanwhile: the
+    /// warm-up runs now, then `warm_up_step` until it returns `Done`. Without the auto settings the first step is the
+    /// last. The stream is ready for frames once a step returns `Done`, as after `warm_up`, with the same stage kept.
+    pub fn warm_up_begin(&mut self, gpu: &Gpu) -> Result<()> {
+        self.not_stepping()?;
+        self.warm_up_runs(gpu)?;
+        if self.auto_tiers.is_none() {
+            self.reset();
+        }
+        self.settle_begin(1)
+    }
+
+    /// One step of the warm-up `warm_up_begin` started: a stage's pair taken to be timed, a timed run of it submitted
+    /// or found back, a batch of runs applied, or the next stage built from a time. No step waits on the GPU, and
+    /// it holds at most one timed run of the stream at a time, so other work submitted between steps waits behind
+    /// one pair at most; on a device without timestamp queries a timing step waits for its batch, which the clock has
+    /// to see back to back. The longest step builds a stage: tens of milliseconds, more where its kernels are new to
+    /// the device (`Gpu::precompile`) and, with autotune, where its convolution shapes are, which it times then.
+    /// Until `Done` the stream takes no frames (`push`, `generate` refuse); other streams of the engine take anything
+    /// between steps.
+    pub fn warm_up_step(&mut self, gpu: &Gpu) -> Result<Progress> {
+        let mut w = match self.stepping.take() {
+            Some(Stepping::WarmUp(w)) => w,
+            None => return Ok(Progress::Done),
+            other => {
+                self.stepping = other;
+                anyhow::bail!("the stream is measuring its costs (measure_costs_step)");
+            }
+        };
+        let progress = self.warming_step(gpu, &mut w)?;
+        if progress != Progress::Done {
+            self.stepping = Some(Stepping::WarmUp(w));
+        }
+        Ok(progress)
+    }
+
+    /// `settle_precise` in steps (`warm_up_step`), for a host that ran `warm_up` before it, as the browser module does:
+    /// a whole batch of timed runs goes out at once, as `settle_precise` sends it. A browser's turn between steps costs
+    /// milliseconds, a run at a time would add one to each of the first stage's hundred runs.
+    pub fn settle_precise_begin(&mut self) -> Result<()> {
+        self.settle_begin(PRECISE_PROBE_RUNS)
+    }
+
+    /// The settling of the auto settings in steps, `ahead` timed runs on the GPU at once; nothing to do without them.
+    fn settle_begin(&mut self, ahead: usize) -> Result<()> {
+        self.not_stepping()?;
+        if self.auto_tiers.is_some() {
+            self.stepping = Some(Stepping::WarmUp(Warming::new(ahead)));
         }
         Ok(())
     }
 
-    /// What a source frame costs at x2 on the current stage (the pair stage, the t-dependent network and one frame),
-    /// to time for `precise_settle` (as `Gpu::gpu_time_for_budget_ms_async` times it against `probe_budget_ms`, with
-    /// `PRECISE_PROBE_RAMP_MS` for the first stage), after warm-up pushes when the stream holds none; None when there
-    /// is nothing to settle.
-    pub fn precise_probe(&mut self, gpu: &Gpu) -> Result<Option<Vec<Step>>> {
-        if self.auto_tiers.is_none() {
-            return Ok(None);
+    fn warming_step(&mut self, gpu: &Gpu, w: &mut Warming) -> Result<Progress> {
+        if let Some(ms) = w.settle.take() {
+            self.precise_settle(gpu, ms)?;
+            return Ok(if self.auto_tiers.is_some() { Progress::Working } else { Progress::Done });
         }
+        if w.timing.is_none() {
+            let Some(steps) = self.precise_probe(gpu)? else { return Ok(Progress::Done) };
+            let timing = gpu.budget_timing(PRECISE_PROBE_RUNS, self.probe_budget_ms(), w.ramp);
+            w.timing = Some((steps, timing));
+            w.ramp = 0.0;
+        }
+        let clock = &w.clock;
+        let Some((steps, timing)) = w.timing.as_mut() else { unreachable!("set above") };
+        Ok(match timing.step(gpu, steps, w.ahead, &|| clock.ms()) {
+            Timing::Waiting => Progress::Waiting,
+            Timing::Working => Progress::Working,
+            Timing::Done(ms) => {
+                w.timing = None;
+                w.settle = Some(ms);
+                Progress::Working
+            }
+        })
+    }
+
+    /// A warm-up or a measurement in steps owns the stream's slots and plans until it is done.
+    fn not_stepping(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.stepping.is_none(),
+            "the stream is warming up or measuring in steps: step it to the end first"
+        );
+        Ok(())
+    }
+
+    /// What a source frame costs on the current stage (the pair stage, the t-dependent network and the in-betweens
+    /// of `SessionOptions::factor`, one at x2), to time for `precise_settle` (as `Gpu::time_for_budget_ms_async` times
+    /// it against `probe_budget_ms`, with `PRECISE_PROBE_RAMP_MS` for the first stage), after warm-up pushes when the
+    /// stream holds none; None when there is nothing to settle.
+    pub fn precise_probe(&mut self, gpu: &Gpu) -> Result<Option<Vec<Step>>> {
+        let Some(frames) = self.auto_tiers.as_ref().map(|a| a.frames) else { return Ok(None) };
         if self.gen.frames_held() < 2 {
             self.warm_up_runs(gpu)?;
         }
@@ -730,50 +1341,130 @@ impl Stream {
             Some(o) => o,
             None => self.gen.add_output(gpu),
         };
-        Ok(self.gen.last_source_frame_steps(gpu, out))
+        Ok(self.gen.last_source_frame_steps(gpu, out, frames))
     }
 
-    /// The budget `precise_settle` holds the time of `precise_probe`'s pair to, 0 when nothing is left to settle; on
-    /// the full precise stage only `PRECISE_FULL_BUDGET_SHARE` of `precise_budget_ms`.
+    /// The time to run `precise_probe`'s pair down to, 0 when nothing is left to settle: the budget `precise_settle`
+    /// holds it to (`fit_budget_ms`), or lower, on a first open, the bound the frame's own size needs while that may
+    /// follow.
     pub fn probe_budget_ms(&self) -> f64 {
-        let o = &self.gen.opts;
-        let full = o.precise && crate::options::precise_full_internal(o.w, o.h) == Some((o.iw, o.ih));
-        let share = if full { crate::options::PRECISE_FULL_BUDGET_SHARE } else { 1.0 };
+        let fit = self.fit_budget_ms();
+        let bound = self.auto_tiers.as_ref().filter(|a| a.chase_bound).and_then(|a| a.full.as_ref());
+        bound.map_or(fit, |&(_, bound)| bound.min(fit))
+    }
+
+    /// The budget `precise_settle` holds the time of `precise_probe`'s pair to, 0 when nothing is left to settle:
+    /// `precise_budget_ms` at the source's frame interval, on the full precise stage only `PRECISE_FULL_BUDGET_SHARE`
+    /// of it.
+    fn fit_budget_ms(&self) -> f64 {
+        let share = if is_full(&self.gen.opts) { crate::options::PRECISE_FULL_BUDGET_SHARE } else { 1.0 };
         self.auto_tiers.as_ref().map_or(0.0, |a| a.budget_ms * share)
     }
 
     /// Settles the auto settings with the GPU time of the pair, `ms` (NaN when the device cannot measure). Within the
-    /// budget (`probe_budget_ms`) the stage stays. Over it, the next cheaper stage of `SessionOptions::tiers` is built
-    /// and timed again (`precise_probe` has its pair): precise motion on the 800-line rung after the frame's own size,
-    /// with two refinements after three, then the plain stage with two passes and with one, and the leaner ones after.
-    /// The cheapest stage stays untimed, and a device that cannot measure goes there at once.
+    /// budget the stage stays, unless it is the 800-line rung of precise motion and its time is below the bound of the
+    /// frame's own size (`full_bound`): that is built and timed next, and kept within its share of the budget. Over
+    /// it, the next cheaper stage of `SessionOptions::tiers` is built and timed again (`precise_probe` has its pair):
+    /// precise motion with two refinements after three, then the plain stage with two passes and with one, and the
+    /// leaner ones after. The cheapest stage stays untimed, and a host that hands it no time goes there at once. A
+    /// stage kept on a time is remembered on the device: the next `open` with the same options starts there.
     pub fn precise_settle(&mut self, gpu: &Gpu, ms: f64) -> Result<()> {
-        let budget = self.probe_budget_ms();
+        let memory = self.auto_tiers.as_ref().map(|a| a.memory.clone());
+        self.settle_on(gpu, ms)?;
+        if let (Some((key, stages)), None, true) = (memory, &self.auto_tiers, ms.is_finite()) {
+            let kept = format!("{} {:?}", self.model.0, self.gen.opts);
+            if let Some(i) = stages.iter().position(|s| *s == kept) {
+                gpu.keep_stage(&key, stages.len(), i);
+            }
+        }
+        Ok(())
+    }
+
+    fn settle_on(&mut self, gpu: &Gpu, ms: f64) -> Result<()> {
+        let budget = self.fit_budget_ms();
         let Some(mut auto) = self.auto_tiers.take() else { return Ok(()) };
         self.precise_pair_ms = Some(ms);
         // NaN does not fit either
         if ms <= budget {
+            let full = auto.full.take().filter(|&(_, bound)| ms <= bound).map(|(f, _)| f);
+            // a device that cannot hold it keeps the stage that fits
+            if let Some((m, Ok(gen))) = full.map(|(m, f)| (m, auto.build(gpu, m, f))) {
+                let from = self.model.0;
+                let fitted = self.replace_gen(gpu, &auto, gen, m)?;
+                auto.fitted = Some((fitted, from, ms));
+                self.auto_tiers = Some(auto);
+                return Ok(());
+            }
+            self.reset();
+            return Ok(());
+        }
+        if let Some((back, m, back_ms)) = auto.fitted.take() {
+            self.precise_pair_ms = Some(back_ms);
+            self.replace_gen(gpu, &auto, back, m)?;
             self.reset();
             return Ok(());
         }
         let next = if ms.is_finite() { auto.rest.pop_front() } else { auto.rest.pop_back() };
-        let Some(tex) = next else {
+        auto.full = None;
+        let Some((m, tex)) = next else {
             self.reset();
             return Ok(());
         };
-        let mut gen = GenTex::new(gpu, auto.model.blob(), auto.model.ops(), tex, auto.tune.as_ref())?;
-        gen.take_slots(&mut self.gen);
-        if let Some(mask) = auto.mask.borrow().as_deref() {
-            gen.write_mask(gpu, mask)?;
-        }
-        self.gen = gen;
-        self.warm_up_runs(gpu)?;
+        let gen = auto.build(gpu, m, tex)?;
+        self.replace_gen(gpu, &auto, gen, m)?;
         if ms.is_finite() && !auto.rest.is_empty() {
             self.auto_tiers = Some(auto);
         } else {
             self.reset();
         }
         Ok(())
+    }
+
+    /// The time of the current stage below which precise motion on the frame's own size (`full`) can fit its share of
+    /// `budget_ms` (`full_bound_ms`). None when its largest buffer, the current stage's scaled by the ratio of their
+    /// network areas, binds more than the device can.
+    fn full_bound(&self, gpu: &Gpu, full: &TexOptions, budget_ms: f64) -> Option<f64> {
+        let o = &self.gen.opts;
+        let area = f64::from(full.iw * full.ih) / f64::from(o.iw * o.ih);
+        let largest = self
+            .gen
+            .sess
+            .iter()
+            .flat_map(|s| s.plan_pair.iter().chain(&s.plan_mid))
+            .filter_map(|s| match s {
+                Step::Compute { meta, .. } => meta
+                    .bindings
+                    .iter()
+                    .filter_map(|b| match b {
+                        crate::Binding::Buffer(n) => Some(*n),
+                        _ => None,
+                    })
+                    .max(),
+                Step::Copy { .. } => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let binding = gpu.device.limits().max_storage_buffer_binding_size;
+        let share = budget_ms * crate::options::PRECISE_FULL_BUDGET_SHARE;
+        (largest as f64 * area <= binding as f64).then(|| full_bound_ms(share, area))
+    }
+
+    /// `gen`, of the ladder's model `m`, in place of the generator, with its slots and the host's mask, warmed up; the
+    /// generator it replaces.
+    fn replace_gen(&mut self, gpu: &Gpu, auto: &AutoTiers, mut gen: GenTex, m: usize) -> Result<GenTex> {
+        gen.take_slots(&mut self.gen);
+        if let Some(mask) = auto.mask.borrow().as_deref() {
+            gen.write_mask(gpu, mask)?;
+        }
+        if m != self.model.0 {
+            // gpu_times fills a kind not back yet from these: the other network's would be kept under this one's key
+            self.costs = Costs::default();
+        }
+        self.model = (m, auto.models[m].info().name.clone());
+        self.cost_key = auto.cost_keys[m].clone();
+        let replaced = std::mem::replace(&mut self.gen, gen);
+        self.warm_up_runs(gpu)?;
+        Ok(replaced)
     }
 
     /// `warm_up` without its `reset`.
@@ -809,11 +1500,15 @@ impl Stream {
         }
     }
 
-    /// Mouse counts at time `t`, as the game receives them (relative input). `t` is on the clock of `push`'s
-    /// timestamps, so those must be the frames' arrival times on the host's clock in milliseconds: the camera warp
-    /// learns from the two together how many pixels a count turns the picture and how late the picture shows it. The
-    /// first call starts the warp; a host that never calls it runs none of it.
+    /// The camera warp's input (experimental): mouse counts at time `t`, as the game receives them. `t` is on the
+    /// clock of `push`'s timestamps, so those must be the frames' arrival times on the host's clock in milliseconds:
+    /// the camera warp learns from the two together how many pixels a count turns the picture and how late the
+    /// picture shows it. The first call starts the warp; a host that never calls it runs none of it.
     pub fn mouse(&mut self, gpu: &Gpu, t: f64, dx: f64, dy: f64) {
+        // it turns 8-bit pictures
+        if self.gen.opts.frames.hdr() {
+            return;
+        }
         let (w, h) = (self.gen.opts.w, self.gen.opts.h);
         let (opts, host) = (self.warp_opts, &self.host_blocks);
         let warp = self.warp.get_or_insert_with(|| {
@@ -923,11 +1618,34 @@ impl Stream {
             } else {
                 1
             },
+            anchor: match (o.keep_static && o.fast_render && o.anchor, o.anchor_hold) {
+                (false, _) => crate::Anchor::Off,
+                (true, false) => crate::Anchor::Contours,
+                (true, true) => crate::Anchor::Hold,
+            },
             blend: self.gen.sess[0].blend(),
             pin: self.gen.sess[0].net.pin,
             contrail: self.gen.sess[0].contrail_bends(),
+            crosswind: self.gen.sess[0].motion_fix() & 1 != 0,
+            vernier: self.gen.sess[0].motion_fix() & 2 != 0,
+            model: self.model.1.clone(),
+            model_index: self.model.0,
+            pair_slices: self.pair_slices,
+            slice_costs: self.gen.step_costs_known(),
+            costs: Costs { bytes: self.gen.bytes(), ..self.costs },
+            frames: self.gen.frames_report(),
         }
     }
+}
+
+/// Lets the map callbacks of finished work run, without waiting (native); a lost device is left alone.
+fn poll_device(gpu: &Gpu) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if gpu.lost_reason().is_none() {
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = gpu;
 }
 
 // Bind-group ids of the camera warp: inputs and outputs in one space.
@@ -937,4 +1655,65 @@ fn in_key(slot: usize) -> usize {
 
 fn out_key(slot: usize) -> usize {
     2 * slot + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{full_bound_ms, ladder_tiers, start_tiers};
+    use crate::gen_tex::TexOptions;
+    use crate::{PreciseMotion, SessionOptions};
+    use std::collections::VecDeque;
+
+    fn sizes(t: &VecDeque<(usize, TexOptions)>) -> Vec<(bool, u32, u32, u32)> {
+        t.iter().map(|(_, t)| (t.precise, t.precise_iterations, t.iw, t.ih)).collect()
+    }
+
+    #[test]
+    fn the_frames_own_size_waits_for_the_800_line_rung_unless_a_warm_up_kept_it() {
+        let o = SessionOptions { precise_motion: PreciseMotion::Auto, ..SessionOptions::new(1920, 1080) };
+        let tiers: VecDeque<(usize, TexOptions)> = o.tiers().into_iter().map(|t| (0, t)).collect();
+        let all = sizes(&tiers);
+        assert_eq!(all[0], (true, 3, 1920, 1056), "the frame's own size is listed first");
+        let (full, rest) = start_tiers(tiers.clone(), None);
+        assert_eq!(full.map(|(_, f)| (f.iw, f.ih)), Some((1920, 1056)), "set aside");
+        assert_eq!(sizes(&rest), all[1..], "the 800-line rung first");
+        let (full, rest) = start_tiers(tiers.clone(), Some(0));
+        assert!(full.is_none() && sizes(&rest) == all, "kept before: the frame's own size first");
+        let (full, rest) = start_tiers(tiers.clone(), Some(1));
+        assert!(full.is_some() && sizes(&rest) == all[1..], "kept the rung: it may still go up");
+        let (full, rest) = start_tiers(tiers.clone(), Some(3));
+        assert!(full.is_none() && sizes(&rest) == all[3..], "kept a lower stage: from there");
+        let (full, rest) = start_tiers(tiers, Some(99));
+        assert!(full.is_some() && sizes(&rest) == all[1..], "a stage these options do not list is no start");
+    }
+
+    #[test]
+    fn a_ladder_tries_the_larger_network_first_and_at_one_size_the_models_in_order() {
+        let first = SessionOptions { precise_motion: PreciseMotion::Auto, ..SessionOptions::new(1920, 1080) }.tiers();
+        let second: Vec<TexOptions> =
+            SessionOptions::new(1920, 1080).tiers().into_iter().filter(|t| t.k == 1).collect();
+        let one = ladder_tiers(vec![first.clone()]);
+        assert!(one.iter().zip(&first).all(|((m, a), b)| *m == 0 && format!("{a:?}") == format!("{b:?}")), "alone");
+        let order: Vec<(usize, bool, u32)> =
+            ladder_tiers(vec![first.clone(), second.clone()]).iter().map(|(m, t)| (*m, t.precise, t.ih)).collect();
+        let precise = first.iter().filter(|t| t.precise).count();
+        assert!(order[..precise].iter().all(|&(m, p, _)| m == 0 && p), "the first model's precise motion first");
+        let lines: Vec<u32> = order.iter().map(|&(_, _, ih)| ih).collect();
+        assert!(lines.windows(2).all(|w| w[0] >= w[1]), "never a larger network after a smaller one: {lines:?}");
+        for ih in [480, 352, 264] {
+            let at: Vec<usize> = order.iter().filter(|&&(_, p, h)| !p && h == ih).map(|&(m, _, _)| m).collect();
+            assert!(!at.is_empty() && at.windows(2).all(|w| w[0] <= w[1]), "{ih} lines: the first model's before");
+            assert!(at.contains(&1), "{ih} lines: the second model's stages there too");
+        }
+        let twice = ladder_tiers(vec![first.clone(), first]);
+        assert_eq!(twice.iter().filter(|(m, t)| *m == 1 && t.ih == 1056).count(), 0, "the first model's own size only");
+    }
+
+    #[test]
+    fn the_frames_own_size_needs_the_rung_below_its_share_by_their_areas() {
+        assert_eq!(full_bound_ms(3.0, 1.0), 3.0);
+        let area = (1920.0 * 1056.0) / (1408.0 * 800.0);
+        assert!((full_bound_ms(3.0, area) - 3.0 / 1.16).abs() < 1e-9, "{}", full_bound_ms(3.0, area));
+        assert!(full_bound_ms(3.0, 29.45) < 0.5, "8K: never from an 800-line stage near the budget");
+    }
 }

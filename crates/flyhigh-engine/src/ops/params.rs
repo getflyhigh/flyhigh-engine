@@ -172,7 +172,8 @@ pub struct AnchorMotionParams {
     pub _a: u32,
     pub _b: u32,
 }
-/// anchor_edges.wgsl: the frame, its 2 x 2 cells, its 8 x 8 tiles, the motion's grid and that grid's cells per cell.
+/// anchor_edges.wgsl: the frame, its cells (`options::anchor_cell`), its tiles of 4 x 4 cells, the motion's grid and
+/// that grid's cells per cell, frame pixels a cell side and the frame's lines / 1080.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct AnchorEdgesParams {
@@ -186,10 +187,12 @@ pub struct AnchorEdgesParams {
     pub mh: u32,
     pub ux: f32,
     pub uy: f32,
-    pub _a: u32,
-    pub _b: u32,
+    pub cell: f32,
+    pub k: f32,
 }
-/// anchor_raise.wgsl: the static plane (frame and padded), the 8 x 8 tiles, frame pixels a plane cell, protecting age.
+/// anchor_raise.wgsl: the static plane (frame and padded), the tiles of `dense`, frame pixels a plane cell, protecting
+/// age; anchor_hold.wgsl's cells (plane positions a side, 0 without them), their grid (valid and padded), the reach of
+/// the hold into nearly unchanged cells; frame pixels a side of a tile of `dense`.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct AnchorRaiseParams {
@@ -201,6 +204,36 @@ pub struct AnchorRaiseParams {
     pub th: u32,
     pub scale: u32,
     pub min_age: f32,
+    pub hold: u32,
+    pub hw: u32,
+    pub hh: u32,
+    pub hwp: u32,
+    pub hhp: u32,
+    pub reach: u32,
+    pub tile: f32,
+    pub _b: u32,
+}
+/// anchor_hold.wgsl: its grid of cells (valid and padded), the frame, frame pixels a cell and a static plane position,
+/// the plane's 8 x 8 tiles, the motion's grid and that grid's cells per hold cell, the frame's lines / 1080.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct AnchorHoldParams {
+    pub w: u32,
+    pub h: u32,
+    pub wp: u32,
+    pub hp: u32,
+    pub fw: u32,
+    pub fh: u32,
+    pub cell: u32,
+    pub pscale: u32,
+    pub tw: u32,
+    pub th: u32,
+    pub mw: u32,
+    pub mh: u32,
+    pub ux: f32,
+    pub uy: f32,
+    pub k: f32,
+    pub _a: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -245,6 +278,17 @@ impl StaticParams {
     pub fn scaled(self, fw: u32, fh: u32, scale: u32) -> StaticParams {
         StaticParams { fw, fh, scale, ..self }
     }
+}
+/// keep_static_change_tex.wgsl: `StaticParams`, and FH_Anchor's hold cells (plane positions a side, 0 without the hold)
+/// with their padded row.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct ChangeParams {
+    pub s: StaticParams,
+    pub hold: u32,
+    pub hwp: u32,
+    pub _a: u32,
+    pub _b: u32,
 }
 /// near_d.wgsl / near_apply.wgsl
 #[repr(C)]
@@ -300,7 +344,8 @@ pub struct GmatchParams {
     pub c: u32,
     pub h: u32,
     pub w: u32,
-    pub _a: u32,
+    /// the first workgroup along x: a dispatch cut in parts (`gpu::slices::split_step`) runs one range each
+    pub x0: u32,
     /// the similarity scale, exp of the model's learned log scale
     pub s: f32,
     pub _b: u32,

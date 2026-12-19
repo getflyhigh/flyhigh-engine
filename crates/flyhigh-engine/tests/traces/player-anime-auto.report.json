@@ -27,6 +27,7 @@
   "pair_cost_ms": 1.368064,
   "mid_cost_ms": 0.25088,
   "present_cost_ms": 0.0,
+  "pair_slices": 1,
   "queued": 3,
   "history_frames": 5,
   "counters": {

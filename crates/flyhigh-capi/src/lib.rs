@@ -8,6 +8,7 @@
 //! - stream.rs: `fh_stream_*` (frames with timestamps in, intervals out)
 //! - pacer.rs: `fh_pacer_*` (what to present on this tick, what to generate)
 //! - vulkan.rs: `fh_vk_*`, `fh_*_copy_in` / `fh_*_copy_out` (frames from the host's own Vulkan device)
+//! - host.rs: the version, the adapters, a lost device, a stream's costs, the stream calls that never wait
 //! - here: `fh_generator_*`, the CPU convenience over `api::Generator`, and `fh_last_error`
 macro_rules! live {
     (mut $p:ident) => {
@@ -28,15 +29,23 @@ macro_rules! live {
         // SAFETY: as above.
         #[allow(unused_variables)]
         let $p = unsafe { &*$p };
+        // wgpu raises its fatal error on a lost device: every call given its engine fails before it gets there
+        if let Some(why) = crate::lost($p) {
+            let message = format!("the GPU device is lost ({why}): create a new engine");
+            crate::set_err_code(crate::FH_ERROR_DEVICE_LOST, message);
+            return -1;
+        }
     };
 }
 
 mod core;
+mod host;
 mod pacer;
 mod stream;
 mod vulkan;
 
 pub use core::*;
+pub use host::*;
 pub use pacer::*;
 pub use stream::*;
 pub use vulkan::*;
@@ -47,8 +56,24 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::{c_char, CString};
 
+/// Why the device of `handle` is lost, when `handle` is an engine and its device is.
+pub(crate) fn lost<T: 'static>(handle: &T) -> Option<String> {
+    (handle as &dyn std::any::Any).downcast_ref::<Engine>().and_then(|e| e.gpu().lost_reason())
+}
+
 thread_local! { static LAST_ERR: RefCell<CString> = RefCell::new(CString::new("").unwrap()); }
+thread_local! { static LAST_CODE: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; }
 pub(crate) fn set_err(e: impl std::fmt::Display) {
+    set_err_code(FH_ERROR_FAILED, e);
+}
+
+/// `fh_last_error_code` of a failed call: what a host can act on without reading the message.
+pub const FH_ERROR_FAILED: i32 = 1;
+pub const FH_ERROR_BUFFER_TOO_SMALL: i32 = 2;
+pub const FH_ERROR_DEVICE_LOST: i32 = 3;
+
+pub(crate) fn set_err_code(code: i32, e: impl std::fmt::Display) {
+    LAST_CODE.set(code);
     LAST_ERR.with(|l| *l.borrow_mut() = CString::new(e.to_string().replace('\0', " ")).unwrap());
 }
 
@@ -75,7 +100,7 @@ pub fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
 pub(crate) unsafe fn write_json(s: &str, buf: *mut c_char, cap: usize) -> i32 {
     let b = s.as_bytes();
     if b.len() + 1 > cap {
-        set_err(format!("buffer too small ({} needed)", b.len() + 1));
+        set_err_code(FH_ERROR_BUFFER_TOO_SMALL, format!("buffer too small ({} needed)", b.len() + 1));
         return -1;
     }
     unsafe {
@@ -88,7 +113,7 @@ pub(crate) unsafe fn write_json(s: &str, buf: *mut c_char, cap: usize) -> i32 {
 /// The C ABI (`FH_ABI_MAJOR` / `FH_ABI_MINOR` in flyhigh.h). The major changes when a struct's layout or a function's
 /// meaning changes, the minor when something is added: a host built for (M, m) runs on (M, m') with m' >= m.
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 11;
+pub const ABI_MINOR: u32 = 15;
 
 /// # Safety
 /// `major` and `minor` are null or point to writable `uint32_t`.
@@ -253,6 +278,13 @@ pub struct FhGenerator {
 #[no_mangle]
 pub extern "C" fn fh_last_error() -> *const c_char {
     LAST_ERR.with(|l| l.borrow().as_ptr())
+}
+
+/// The kind of the last failed call on this thread: `FH_ERROR_BUFFER_TOO_SMALL` (the message names the bytes needed),
+/// `FH_ERROR_DEVICE_LOST` (`fh_engine_lost`), `FH_ERROR_FAILED` for any other; 0 before the first failure.
+#[no_mangle]
+pub extern "C" fn fh_last_error_code() -> i32 {
+    LAST_CODE.get()
 }
 
 /// The defaults for frames of `width` x `height` into the first `size` bytes of `out`; 0, or -1 when `size` is not one

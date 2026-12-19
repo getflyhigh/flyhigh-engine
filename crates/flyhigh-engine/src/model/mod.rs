@@ -31,7 +31,7 @@ pub struct Model {
     info: ModelInfo,
 }
 
-const FORMAT_VERSIONS: std::ops::RangeInclusive<u32> = 1..=2;
+const FORMAT_VERSIONS: std::ops::RangeInclusive<u32> = 1..=3;
 
 impl Model {
     /// A directory with `graph.json`, `flyhighfg.json` and `flyhighfg.bin`.

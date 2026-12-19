@@ -216,7 +216,7 @@ impl Gpu {
             bytemuck::bytes_of(&rp),
             &out,
             &[resb],
-            ((cout * m / 4).div_ceil(256), 1, 1),
+            crate::ops::step::workgroups_1d((cout * m / 4).div_ceil(256)),
         );
         (Tensor { buf: out, c: cout, h: hout, w: wout, c0: 0, scale: 1.0 }, vec![s1, s2])
     }

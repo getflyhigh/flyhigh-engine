@@ -40,6 +40,11 @@ console.log(engine.info(), model.info());                            // { name, 
 | `engine.loadModel(graphText, manifestText, weightBytes)` | an `FhModel`; the loader checks the format version and the tensor table. `model.info()`: name, training step, graph size, render sampler, format version |
 | `engine.session(model, sessionOptions)` | an `FhSession` |
 | `engine.stream(model, sessionOptions, streamOptions)` | an `FhStream` |
+| `engine.streamLadder(ladder, sessionOptions, streamOptions)` | an `FhStream` of the models of `ladder` (`new FhLadder()`, then `ladder.push(model)` for each, the preferred first): the auto settings run the first model where it keeps the larger network within the budget, else the next; a model's network is built only when the warm-up reaches it; `report().model` names the one that runs |
+| `engine.estimateLadder(ladder, sessionOptions, streamOptions)` | `engine.estimate` for `engine.streamLadder`: the costs of the model it starts on, the one whose stage a warm-up with these options kept on this engine, else the first. A ladder stream remembers what it measures under the model that runs |
+| `engine.estimate(model, sessionOptions, streamOptions)` | what `engine.stream` with these options would cost on this device: `{ pair_ms, mid_ms, bytes }`, the GPU times as a stream of the same options measured them here (`measureCosts`), null when none has, and the bytes of GPU memory it reserves, by building its plans and freeing them |
+| `engine.lost()` | why the device is lost (drop everything made on it and create a new engine), null while it works |
+| `version()` | the engine's release version (a function of the module) |
 | `await engine.autotune(model, sessionOptions)` | times the conv kernels of that configuration (5 to 15 s of GPU time; run it idle, once per GPU and size) and resolves with the table as text: store it (for example in `localStorage`, keyed by GPU, size and `k`) and pass it as the `tune` session option. Resolves with an empty string on a device without timestamp queries |
 
 To check release, compare `engine.report().memory.live_bytes` before opening a stream, during playback, and
@@ -47,12 +52,14 @@ after outstanding stream calls settle and you call `stream.free()`. `memory.peak
 for the engine's lifetime.
 
 Session options: `{ width, height, internal: 'auto' | 'frame' | [w, h], k, repair, render: 'model' | 'bilinear' |
-'bicubic', staticProtection: false | true | { frames, tolerance, cell }, fastRender, linearT, keepMaps, protectionMask,
-nearestSource, preciseMotion: false | true | 'auto', preciseBudgetMs, preciseIterations, refine, blend: 'fh_v1' |
-'decisive' | 'soft', pin, contrail: 'mouse' | 'on' | 'off', tune }`. Only `width` and `height` are required; the
-defaults are those of [options.md](options.md) (`internal` auto = the 480-line rung above 960 px, `k` 0 = auto,
-`repair` 0). `blend`, `pin` and `contrail` act in realtime only; FH_V1 and FH_Pin need `fastRender`. FH_Contrail needs
-a stream, since a Core session cannot tell which pair came before, and FlyHighFG ignores it.
+'bicubic', staticProtection: false | true | { frames, tolerance, cell, anchor: 'auto' | 'hold' | 'contours' | 'off' },
+fastRender, linearT, keepMaps, protectionMask, nearestSource, preciseMotion: false | true | 'auto', preciseBudgetMs,
+sourceFps, factor, preciseIterations, refine, blend: 'fh_v1' | 'decisive' | 'soft', pin, contrail: 'mouse' | 'on' |
+'off', crosswind, vernier, tune }`. Only `width` and `height` are required; the defaults are those of
+[options.md](options.md) (`internal` auto = the 480-line rung above 960 px, lines on the short side, `k` 0 = auto,
+`repair` 0). `blend`, `pin` and `contrail` act in realtime only; FH_V1 and FH_Pin need `fastRender`. FH_Contrail needs a
+stream, since a Core session cannot tell which pair came before, and FlyHighFG ignores it. FH_Crosswind
+(`crosswind`) and FH_Vernier (`vernier`), off by default, need `fastRender` and `linearT`.
 
 ## `FhSession`: two frames in, one frame out
 
@@ -64,6 +71,11 @@ s.pair(a, b);                                                       // the motio
 s.mid(0.5, out);                                                    // phase 0.5 into the output slot: the cheap half
 present(s.outputTexture(out));                                      // or: const rgba = await s.readRgba(out);
 ```
+
+HDR frames: `frames: { format: 'rgba16float' | 'rgb10a2unorm', encoding: 'srgb' | 'linear' | 'pq', sdrWhite,
+headroom }` in the options (with `fastRender`); the slots are then of that format and `writeRgba` / `readRgba` carry
+its texels ([integration](integration.md#hdr-frames)). An extended-range `rgba16float` canvas holds sRGB-coded values
+(`encoding: 'srgb'`).
 
 `addInput` / `addOutput`, `inputTexture(slot)` / `outputTexture(slot)`, `pushVideo` / `pushCanvas` / `pushBitmap(slot,
 source)` (Firefox rejects `<video>` sources: blit through `importExternalTexture` into `inputTexture(slot)` there),
@@ -79,7 +91,10 @@ a host feeds the Pacer's `costSample`, and the way to measure the engine in a pa
 const stream = engine.stream(model, { width, height, fastRender: true, linearT: true },
                              { mode: 'realtime', inputs: 12, outputs: 8 });
 stream.warmUp(); await device.queue.onSubmittedWorkDone();
-// with preciseMotion: 'auto' or k: 0 (the default), and preciseBudgetMs: the most precise stage a source frame at x2 fits;
+// with preciseMotion: 'auto' or k: 0 (the default), and preciseBudgetMs: the most precise stage a source frame at x2 of
+// a 60 fps source fits (sourceFps and factor say what the source and the output are, 60 fps and x2 when left out;
+// without timestamp queries the cheapest stage); a stream opened again on the same engine with the same options starts
+// at the stage the last settlePrecise kept;
 // preciseIterations: the refinements to start from, e.g. those report().precise_iterations gave on this GPU last time
 await stream.settlePrecise(); await device.queue.onSubmittedWorkDone();
 // per video frame (requestVideoFrameCallback):
@@ -95,11 +110,20 @@ if (p.statsPending) await stream.stats();                           // video + c
 
 Stream options: `{ mode: 'realtime' | 'video', cadence, scene_cut: { threshold } | null, held_frames: { mean, max }
 | null, inputs, outputs }` (defaults: realtime, scene cuts on at 0.06, held frames off, four slots each).
+`await stream.measureCosts()` after `warmUp` (and `settlePrecise`), before the first real frame, times the stream's
+pair stage and one in-between (about half a second of GPU work) and resolves with `{ pair_ms, mid_ms, bytes }`; the
+engine remembers them for `estimate`, and `report().costs` shows them with the bytes the stream holds now. It ends
+with `reset`. `settlePrecise` goes a step at a time (a batch of timed runs, a stage built) and gives the page its turn
+after each, as `measureCosts` does after each batch: the page's frame callbacks and other streams of the engine run in
+between, and this stream takes no frames until the promise resolves.
 `generate(t, out)` returns `false` when nothing was written (t = 0 without re-timing, or a held frame in video mode:
 the source frame is enough); `realReplaced()`, `reset()` (seek, decoder gap), `writeMask(bytes)`,
-`await readRgba(out)`, `report()`, `options()`.
+`await readRgba(out)`, `report()`, `options()`. `setHeldTest(region, exact)` says what makes a frame new rather than a
+repeat: `region` `[x, y, w, h]` in frame pixels or `null` for the whole frame, `exact` a noise level 0..255 to compare
+every pixel of it or `null` for the sampled test of `held_frames`
+([integration.md](integration.md#realtime-or-video-mode)).
 
-Camera warp on a pointer-locked page: `mouse(performance.now(), e.movementX, e.movementY)` per `pointermove`,
+Camera warp (experimental) on a pointer-locked page: `mouse(performance.now(), e.movementX, e.movementY)` per `pointermove`,
 `setMouseCaptured(document.pointerLockElement !== null)` on `pointerlockchange`, and at present time
 `warp(output, slot, out, now)` (true: present output slot `out`; false: present the frame as it is). It needs `push`
 timestamps on the same clock (`performance.now()` at arrival), not media time
@@ -130,7 +154,7 @@ The scheduler between a video's frames and the display's ticks ([ARCHITECTURE.md
 `performance.now()` as its clock.
 
 ```js
-const pacer = new fh.FhPacer({ mode: 'auto', min_present_interval_ms: isFirefox ? 7 : 0 });
+const pacer = new fh.FhPacer({ mode: 'auto', ...pacerDefaults(canvasFormat) });
 
 function onTick(now) {                                     // requestAnimationFrame
   const tick = pacer.tick(now);
@@ -142,12 +166,34 @@ function onTick(now) {                                     // requestAnimationFr
 }
 ```
 
-`deadline(id)` says until when a request is still worth generating (for an in-between later than its `due_ms`,
-for a re-time the slot of the source frame it replaces; undefined once the pacer no longer waits for it): a page
-that drops late requests drops them past that. `pairReady(now)` after `stream.push` returns the requests of the new
-pair that are due soon, at once instead of with the next `tick`: generate them like a tick's. A page that can present
-between ticks calls `poll(now)` after each `generated` and at `nextDue()` (undefined with nothing queued) and handles
-the result like a tick's.
+`deadline(id)` says until when a request is still worth generating (for an in-between later than its `due_ms`, for a
+re-time the slot of the source frame it replaces; undefined once the pacer no longer waits for it): a page that drops
+late requests drops them past that. `pairReady(now)` after `stream.push` returns the requests of the new pair that are
+due soon, at once instead of with the next `tick`: generate them like a tick's. A page that can present between ticks
+calls `poll(now)` after each `generated` and at `nextDue()` (undefined with nothing queued) and handles the result like
+a tick's. With `lowLatency`, the option `unevenSource` chooses for a source whose frames come unevenly, a game without a
+frame limiter: `'fast'` (the default) keeps the least delay, `'even'` shows it on an even grid for about half a source
+interval to a whole one more ([integration.md](integration.md)). The option `halfRate` chooses what Auto does with
+`lowLatency` for a source near half the display's rate: `'smooth'` (the default) keeps x2 with the in-betweens the ticks
+have room for, `'fast'` keeps x1, the least delay. The option `timestamps` says what a frame's `pts` is: `'content'`
+(the default) the moment the picture shows, `'arrival'` the moment the frame came. `spread: 0` is auto.
+
+A pair that costs several display ticks holds back the presents submitted behind it on the GPU. With the option
+`slicePair: true` the pacer cuts such a pair (over 1.5 ticks) into slices that go out between the presents:
+
+```js
+// per video frame, after sourceFrame and its requests:
+stream.setPairSlices(pacer.pairSlices());                  // 1 = whole
+costs.push(stream, slot, pts);                             // submits the first slice
+// per tick, after the present:
+let reqs = tick.generate;
+if (stream.slicesLeft() > 0 && stream.slice() === 0) reqs = reqs.concat(pacer.pairReady(now));
+```
+
+The slices are of about equal GPU time (the first sliced pair of a stream measures each step); the pair's in-betweens
+wait for `pairReady` (at the latest a tick past the last slice) and the delay covers the ticks it spans. Anything else
+run on the stream (`generate`, a push, `reset`, `writeMask`) first submits the slices left, so frames are those of a
+whole pair. A `pushTimed` in slices times them all; its `cost` resolves after the last one. Realtime mode only.
 `costSample(now, 'pair' | 'mid' | 'present', ms)` feeds measured GPU times (returns whether the sample was taken: not
 inside the settle window), `modeChange(now)` opens the settle window after a fullscreen change, `reset(now)` forgets the
 history on a seek, `report()` returns what was decided, measured and dropped, and why; `setOptions(now, options)`
@@ -163,11 +209,11 @@ and nothing the engine should know about ([ARCHITECTURE.md](../ARCHITECTURE.md))
 
 | Export | Does |
 |---|---|
-| `pacerDefaults()` | the Pacer options this browser needs: Firefox gets `min_present_interval_ms: 7` (its compositor stalls below that) |
+| `pacerDefaults(format)` | the Pacer options this browser needs for a canvas of `format` (default the preferred one): `min_present_interval_ms: 7` in Firefox for anything but `bgra8unorm`, which it alone shows without reading the canvas back through the CPU |
 | `new ReadbackNudge(device).wrap(promise)` | Firefox resolves `mapAsync` only on GPU polls; empty submits while a readback is pending bring it from 70 to 100 ms down to 5. Wrap `classify`, `stats`, `cost`, `readRgba` |
 | `await warmUp(device, sessionOrStream)` | compiles every kernel and waits for the GPU before the first frame; settles `preciseMotion: 'auto'` (`settlePrecise`) |
 | `new VideoSource(device, stream).write(slot, video)` | a `<video>` frame into an input slot: `pushVideo` where the browser takes it, an `importExternalTexture` render pass into the slot where it does not (Firefox), a 2D canvas copy where neither exists (Firefox 141 and 142, slow); `path` names the one in use: `copy`, `external`, `canvas` |
-| `new CanvasPresenter(device, canvas, stream).present(frame)` | the frame a tick names (`{ source }` or `{ output }`) onto the canvas |
+| `new CanvasPresenter(device, canvas, stream, config).present(frame)` | the frame a tick names (`{ source }` or `{ output }`) onto the canvas; `config` adds to the canvas configuration (HDR frames: `{ format: 'rgba16float', toneMapping: { mode: 'extended' } }`) |
 | `new TickSource(pacer, onTick).start()` | `requestAnimationFrame` as the Pacer's ticks; a tick later than 50 ms after the previous one is reported as a host stall |
 | `new CostSampler(pacer, nudge).push(stream, slot, pts)` / `.generate(stream, request, out)` | `push` and `generate` with a timed run every thirtieth call and on every probe, the GPU milliseconds fed to `costSample`; a pair the Pacer will not generate from (`wantsPair()` false) is pushed with `pushIdle`, except the one push in thirty the pair sample is due on. `pacer` may be a host's own object with `costSample` and `wantsPair` |
 

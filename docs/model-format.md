@@ -26,12 +26,14 @@ licensed CC BY-NC 4.0 (`models/WEIGHTS_LICENSE.md`).
   blob. Conv weights are `[cout, cin, 3, 3]`.
 - `meta.render_sampling`: `"bicubic"` or absent (bilinear). The sampler the checkpoint was trained with; it is the
   default of the render sampler option.
-- `meta.format_version`: 1 (also when absent) or 2; the FlyHighFG2 models, which use the ops marked (2) below and
-  `vis_classes`, have 2. The loader refuses any other value and a format 1 model with an op marked (2).
+- `meta.format_version`: 1 (also when absent), 2 or 3. The FlyHighFG2 models use the ops marked (2) below and
+  `vis_classes`; FlyHighFG2 also holds its phase head at the middle (3). The loader refuses any other value, a format 1
+  model with an op marked (2) and a model below format 3 with `phase`.
 - `meta.vis_classes`: 4 = the visibility maps have a fourth class: both sources taken in place, unwarped, and mixed by
   the phase. Absent = three classes.
-- `meta.lifted_iterations`: the most refinements precise motion runs on its 800-line picture with this model (at
-  least 1); a higher `precise_iterations` is lowered to it.
+- `meta.lifted_iterations`: the most refinements precise motion runs on its 800-line picture with this model; a
+  higher `precise_iterations` is lowered to it. 0: the model is made for one level (FlyHighFG2s): a Session, a Stream
+  and a Generator leave precise motion out for it whatever the host sets.
 - `meta.default_K`: the refinement passes the model is made for (1 to 3); `k` auto runs no more.
 - `meta.K_range`: `[lo, hi]`, the refinement passes the model accepts (1 <= lo <= hi <= 3); a session, stream or
   generator with a `k` outside is refused.
@@ -62,7 +64,7 @@ phase `t`; the result is `render`. Ops run in order.
 | `luma` | | BGR -> luma (0.114 B + 0.587 G + 0.299 R) |
 | `luma_grad` | | absolute luma gradient (forward differences) |
 | `sad_volume` | `radius` | luma SAD cost volume, `(2r+1)^2` channels, 3x3 box averaged |
-| `mul_t` | `mode: "fwd" \| "bwd"` | multiply by 2t (fwd) or 2(1-t) (bwd) |
+| `mul_t` | `mode: "fwd" \| "bwd"`, `phase` | multiply by 2t (fwd) or 2(1-t) (bwd); with `phase: "middle"` by 1 at every phase, for a head that reads the pair's motion as it is at the middle and whose output a later `mul_t` scales to the phase (3) |
 | `film_mlp` | `w` (fixed names `film.film.0/2.*`) | the FiLM vector from t |
 | `film_modulate` | | `h * (1 + g[:c]) + g[c:]` |
 | `convex_upsample` | `w: [weight, bias]` (without them, the fixed names `up.w.*`) | 2x convex upsampling of `in[1]` with weights predicted from `in[0]` |
@@ -73,7 +75,7 @@ phase `t`; the result is `render`. Ops run in order.
 | `gmatch` | `w: [log_scale]` | global matching of the feature maps `in[0]` (A) and `in[1]` (B), at most 64 channels and a multiple of 4: per cell a softmax over the cosine similarity to every cell of the other map times `exp(log_scale)`. Six channels: the expected displacement in cells A to B (two) and B to A (two), then the peak probability of each (2) |
 | `fill_t` | `value`: a number or `"t"` | one channel the size of `in[0]` filled with the value; `"t"` = the phase, or under the `contrail` option FH_Contrail's plane of path positions from the previous pair's acceleration (2) |
 | `contrail_feats` | | the 12 input channels of the model's curvature network on the grid of the pair's motion `in[0]`: this pair's and the previous pair's motion in pixels of an 800-line picture (without a previous pair the motion counts as steady); zeros without the `contrail` option (2) |
-| `contrail_plane` | | FH_Contrail's plane of path positions at the phase from the curvature `in[0]`, under `contrail` mouse faded to the phase on large moves while the mouse drives the camera; the phase without the `contrail` option (2) |
+| `contrail_plane` | `phase` | FH_Contrail's plane of path positions at the phase from the curvature `in[0]`, under `contrail` mouse faded to the phase on large moves while the mouse drives the camera; the phase without the `contrail` option (2). With `phase: "middle"` the plane is the one of t = 0.5 at every phase (3) |
 | `repeat` | `times: "K"`, `carry`, `body` | run `body` k times; names in `carry` are rebound each iteration |
 
 Ops with `output: true` are graph outputs (kept readable). `cond` / `else_alias` describe the PyTorch model's optional
@@ -83,6 +85,8 @@ branches; the runtime always runs them (both are on in FlyHighFG; the FlyHighFG2
 
 - The first op that reads `t` (or is `mul_t`, `film_mlp`, `contrail_plane` or a `fill_t` of `"t"`) starts the
   per-frame (mid) stage; everything before it is the pair stage.
+- A graph with `phase: "middle"` takes the phase nowhere else than in the `mul_t` that scale its head's motion to it:
+  the exact render then runs the mid stage once a pair, at the middle, and moves its maps to each phase itself.
 - The repair stage looks for the 4-channel pair flow named `flow` (at 1/8 of the network input) and the inputs `A`,
   `B`; cadence needs repair. FH_Contrail reads `flow` too.
 - The last op is `render_pix` with inputs `A, B, flow_tq, vis_tq` and, in a model with a residual head, `R_t`; with

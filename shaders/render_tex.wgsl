@@ -16,6 +16,12 @@ struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u3
 @group(0) @binding(11) var<storage, read> pin: array<u32>;   // pin_stats.wgsl
 @group(0) @binding(12) var<storage, read> photo: array<f32>;   // photo_stats.wgsl
 
+// what the render compares and writes: SDR frames as they are; HDR frames get hdr_render.wgsl's (hdr.rs)
+fn ana(c: vec3<f32>) -> vec3<f32> { return c; }
+fn lim(c: vec3<f32>) -> vec3<f32> { return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)); }
+fn add_res(c: vec3<f32>, r: vec3<f32>) -> vec3<f32> { return c + r; }
+fn pix(c: vec3<f32>) -> vec4<f32> { return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0); }
+
 // motion and visibility are read this many quarter cells in from the border, where the network's own are unreliable
 const EDGE_Q: f32 = 4.0;
 // FH_Pin: the margin the warped difference must clear on top of three times the sources' own (pin_stats.wgsl), in 0..1
@@ -138,10 +144,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let e = photo[6];
         if (e > 0.0) {
             let g = vec3<f32>(photo[0], photo[1], photo[2]); let o = vec3<f32>(photo[3], photo[4], photo[5]);
-            ca = clamp(mix(ca, g * ca + o, pp.t * e), vec3<f32>(0.0), vec3<f32>(1.0));
-            cb = clamp(mix(cb, (cb - o) / g, (1.0 - pp.t) * e), vec3<f32>(0.0), vec3<f32>(1.0));
+            ca = lim(mix(ca, g * ca + o, pp.t * e));
+            cb = lim(mix(cb, (cb - o) / g, (1.0 - pp.t) * e));
         }
     }
+    let aa = ana(ca); let ab = ana(cb);
     var stillw = 0.0;
     if ((pp.decisive & 2u) != 0u) {
         var es = 0.0;
@@ -150,19 +157,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var dy = -1; dy <= 1 && open; dy++) {
             for (var dx = -1; dx <= 1; dx++) {
                 let q = vec2<i32>(clamp(i32(x) + dx, 0, i32(pp.w) - 1), clamp(i32(y) + dy, 0, i32(pp.h) - 1));
-                es += dot(abs(textureLoad(tex_a, q, 0).rgb - textureLoad(tex_b, q, 0).rgb), vec3<f32>(1.0 / 3.0));
+                es += dot(abs(ana(textureLoad(tex_a, q, 0).rgb) - ana(textureLoad(tex_b, q, 0).rgb)), vec3<f32>(1.0 / 3.0));
             }
-            if (dy == -1) { open = es / 9.0 < min(dot(abs(ca - cb), vec3<f32>(1.0 / 3.0)), 0.03); }
+            if (dy == -1) { open = es / 9.0 < min(dot(abs(aa - ab), vec3<f32>(1.0 / 3.0)), 0.03); }
         }
         if (open) {
             es = es / 9.0;
-            let ef = dot(abs(ca - cb), vec3<f32>(1.0 / 3.0));
+            let ef = dot(abs(aa - ab), vec3<f32>(1.0 / 3.0));
             stillw = clamp((ef - es) / 0.04, 0.0, 1.0) * select(0.0, 1.0, es < 0.03);
         }
     }
     if ((pp.decisive & 1u) != 0u) {
         // a frame of one colour (a fade from or to black) has nothing to pick: the soft blend fades
-        let k = clamp((dot(abs(ca - cb), vec3<f32>(1.0 / 3.0)) - 0.04) / 0.08, 0.0, 1.0) * (1.0 - flat);
+        let k = clamp((dot(abs(aa - ab), vec3<f32>(1.0 / 3.0)) - 0.04) / 0.08, 0.0, 1.0) * (1.0 - flat);
         var pa = select(0.0, 1.0, wa >= wb);
         // bit 6: the coherent pick, packed in the residual layer's fourth channel (pack_maps_pick)
         // with linear_t the pick is voted at the middle; off it, the nearer source moves its pixels less and errs less
@@ -181,7 +188,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let rr = mq(2, ix, iy);
     let res = vec3<f32>(rr.z, rr.y, rr.x);   // BGR -> RGB
-    var c = ca * wa + cb * wb + res * r_k;
+    var c = add_res(ca * wa + cb * wb, res * r_k);
     if (wp > 0.0) {
         let here = vec2<i32>(i32(x), i32(y));
         c = mix(c, mix(textureLoad(tex_a, here, 0).rgb, textureLoad(tex_b, here, 0).rgb, pp.t), wp);
@@ -192,7 +199,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     // bit 7: FH_Pin (options.rs); the patch's statistics come from the pair stage (pin_stats.wgsl)
     if ((pp.decisive & 128u) != 0u) {
-        let ef = dot(abs(ca - cb), vec3<f32>(1.0 / 3.0));
+        let ef = dot(abs(aa - ab), vec3<f32>(1.0 / 3.0));
         // most pixels leave here: the warped sources agree, or the patch is no place for a pin
         if (ef > PIN_M) {
             let q = unpack2x16unorm(pin[y * pp.w + x]);
@@ -214,5 +221,5 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let k = select(0.0, clamp((ag - pp.min_age + 2.0) / 2.0, 0.0, 1.0), ag >= 1.0);
         c = mix(c, own, k);
     }
-    textureStore(dst, vec2<i32>(i32(x), i32(y)), vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
+    textureStore(dst, vec2<i32>(i32(x), i32(y)), pix(c));
 }

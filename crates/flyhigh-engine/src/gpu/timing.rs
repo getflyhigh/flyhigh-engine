@@ -11,6 +11,9 @@ use std::task::{Context, Poll, Waker};
 const TIMING_SLOTS: usize = 4;
 const TIMING_BYTES: u64 = 32;
 const MAX_BUDGET_BATCHES: usize = 64;
+/// The most times `wall_batch` doubles its runs to outweigh the queue's report lag.
+#[cfg(not(target_arch = "wasm32"))]
+const WALL_MAX_SCALE: usize = 16;
 
 pub(crate) struct TimingPool {
     queries: Option<wgpu::QuerySet>,
@@ -107,7 +110,7 @@ impl TimingState {
 }
 
 impl Gpu {
-    fn defer_timing_resolve(&self) -> bool {
+    pub(crate) fn defer_timing_resolve(&self) -> bool {
         cfg!(target_os = "macos") && self.adapter.get_info().backend == wgpu::Backend::Metal
     }
 
@@ -179,86 +182,92 @@ impl Gpu {
         }
         best
     }
+    /// `time_for_budget_ms_async` with GPU timestamps only: NaN on a device without them.
+    pub async fn gpu_time_for_budget_ms_async(&self, plan: &[Step], batch: usize, budget_ms: f64, ramp_ms: f64) -> f64 {
+        self.time_for_budget_ms_async(plan, batch, budget_ms, ramp_ms, &|| f64::NAN).await
+    }
+
     /// The GPU time of `plan` for a test against `budget_ms`: batches of `batch` runs submitted back to back until the
     /// best run fits the budget or, after `ramp_ms` of GPU time, a batch improves it by less than 2 %; the best run,
     /// NaN when the device cannot time. A GPU that idled runs at lower clocks for a few hundred milliseconds of load,
-    /// several times slower, and a time within the budget there only shrinks once they are up.
-    pub async fn gpu_time_for_budget_ms_async(&self, plan: &[Step], batch: usize, budget_ms: f64, ramp_ms: f64) -> f64 {
-        let (mut best, mut spent) = (f64::INFINITY, 0.0);
-        for _ in 0..MAX_BUDGET_BATCHES {
-            let Some(runs) = self.time_batch(plan, batch.max(1)).await else { return f64::NAN };
-            spent += runs.iter().sum::<f64>();
-            let b = runs.iter().copied().fold(f64::INFINITY, f64::min);
-            let improved = b < best * 0.98;
-            best = best.min(b);
-            if best <= budget_ms || (spent >= ramp_ms && !improved) {
-                break;
+    /// several times slower, and a time within the budget there only shrinks once they are up. Without timestamp
+    /// queries a batch is timed by the host's clock `now` (milliseconds) instead (`wall_batch`); NaN when it gives
+    /// none. `budget_timing` takes the same steps one at a time.
+    pub async fn time_for_budget_ms_async(
+        &self,
+        plan: &[Step],
+        batch: usize,
+        budget_ms: f64,
+        ramp_ms: f64,
+        now: &dyn Fn() -> f64,
+    ) -> f64 {
+        let mut timing = self.budget_timing(batch, budget_ms, ramp_ms);
+        loop {
+            match timing.step(self, plan, batch, now) {
+                Timing::Done(ms) => return ms,
+                Timing::Working => {}
+                Timing::Waiting => self.gpu_done().await,
             }
         }
-        best
     }
 
-    /// The GPU times of `n` runs of `plan` in one submit, the runs without a time left out; None when the device
-    /// cannot time or no run has a time.
-    async fn time_batch(&self, plan: &[Step], n: usize) -> Option<Vec<f64>> {
-        if !self.timestamps {
+    /// `time_for_budget_ms_async` taken one step at a time (`BudgetTiming::step`).
+    pub fn budget_timing(&self, batch: usize, budget_ms: f64, ramp_ms: f64) -> BudgetTiming {
+        BudgetTiming {
+            batch: batch.max(1),
+            budget_ms,
+            ramp_ms,
+            best: f64::INFINITY,
+            spent: 0.0,
+            batches: 0,
+            runs: None,
+        }
+    }
+
+    /// Until the work submitted so far is done: native waits for the device, the browser for the queue's report.
+    pub(crate) async fn gpu_done(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.wait();
+        #[cfg(target_arch = "wasm32")]
+        super::readback::queue_done(&self.queue).await;
+    }
+
+    /// The time of one run of `plan` by the host's clock `now`: `n` runs and `2 n` runs in a submit each, timed from
+    /// the submit's return to the queue's report that the work is done, and the difference shared by the `n` runs more.
+    /// What a submit costs once (the report's lag, the first run after the GPU waited) drops out; the gaps between
+    /// the runs count, so it is no less than their GPU time but by the clock's noise. While the once-per-submit part is
+    /// larger than the `n` runs, its noise would be their time: `n` doubles, up to `WALL_MAX_SCALE` times. None when
+    /// the clock gives no time.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn wall_batch(&self, plan: &[Step], n: usize, now: &dyn Fn() -> f64) -> Option<Vec<f64>> {
+        if !now().is_finite() {
             return None;
         }
-        #[cfg(target_os = "macos")]
-        if self.defer_timing_resolve() {
-            let runs: Vec<f64> = (0..n)
-                .filter_map(|_| self.begin_timed(plan).and_then(|r| r.block_parts(self)).map(|p| p.total_ms))
-                .collect();
-            return (!runs.is_empty()).then_some(runs);
-        }
-        let bytes = 16 * n as u64;
-        let qs = self.device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: None,
-            ty: wgpu::QueryType::Timestamp,
-            count: 2 * n as u32,
-        });
-        let resolve = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: bytes,
-            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let stage = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: bytes,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        for i in 0..n as u32 {
-            if self.ts_inside {
-                enc.write_timestamp(&qs, 2 * i);
-                self.encode_plan(&mut enc, plan);
-                enc.write_timestamp(&qs, 2 * i + 1);
-            } else {
-                self.encode_plan_query_range(&mut enc, plan, Some((&qs, 2 * i)));
+        let mut runs = n;
+        loop {
+            let mut took = [0.0; 2];
+            for (k, count) in [runs, 2 * runs].into_iter().enumerate() {
+                let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                for _ in 0..count {
+                    self.encode_plan(&mut enc, plan);
+                }
+                // the CPU's recording and checks of the submit come before the GPU can start, and are not its time
+                self.queue.submit(Some(enc.finish()));
+                let t = now();
+                let done = crate::queue_done(&self.queue);
+                self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok();
+                done.await;
+                took[k] = now() - t;
             }
+            let ms = (took[1] - took[0]) / runs as f64;
+            let once = took[0] - runs as f64 * ms;
+            let timed = ms > 0.0 && once <= runs as f64 * ms;
+            if timed || runs >= n * WALL_MAX_SCALE {
+                // a time for every run, so the ramp counts the GPU time all of them spent
+                return (ms > 0.0).then(|| vec![ms; 3 * runs]);
+            }
+            runs *= 2;
         }
-        enc.resolve_query_set(&qs, 0..2 * n as u32, &resolve, 0);
-        enc.copy_buffer_to_buffer(&resolve, 0, &stage, 0, bytes);
-        self.queue.submit(Some(enc.finish()));
-        let fut = map_read(&stage);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).ok();
-        fut.await.ok()?;
-        let period = self.queue.get_timestamp_period() as f64;
-        let runs: Vec<f64> = {
-            let data = stage.slice(..).get_mapped_range().unwrap();
-            let ts: &[u64] = bytemuck::cast_slice(&data);
-            ts.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|t| t[1].wrapping_sub(t[0]) as f64 * period / 1e6)
-                .filter(|&ms| ms > 0.0)
-                .collect()
-        };
-        stage.unmap();
-        (!runs.is_empty()).then_some(runs)
     }
 
     // submits now: an async export would submit in a microtask, after the host's next submit
@@ -318,7 +327,7 @@ impl Gpu {
             lease.mapping = true;
             TimingRead::Mapping(map_read(&lease.slot.stage))
         };
-        Some(TimedRun { lease, read, period: self.queue.get_timestamp_period() as f64, has_setup })
+        Some(TimedRun { lease, read, period: self.queue.get_timestamp_period() as f64, has_setup, sections: 1 })
     }
 
     pub(crate) fn submit_optional_timing(&self, setup: &[Step], plan: &[Step], timed: bool) -> Option<TimedRun> {
@@ -425,6 +434,8 @@ pub struct TimedRun {
     read: TimingRead,
     period: f64,
     has_setup: bool,
+    /// Timestamp pairs whose times add up to the frame's: one, or one per slice of a sliced plan.
+    sections: u32,
 }
 
 enum TimingRead {
@@ -460,6 +471,20 @@ pub struct TimingParts {
     pub total_ms: f64,
 }
 impl TimedRun {
+    /// The GPU time of a plan submitted in `sections` slices, each timed by a pair of timestamps resolved into `stage`
+    /// with the last; `wait` is its mapping.
+    pub(crate) fn sliced(gpu: &Gpu, stage: wgpu::Buffer, wait: MapWait, sections: u32) -> TimedRun {
+        let slot =
+            Arc::new(TimingSlot { stage, device: gpu.device.clone(), queries: None, busy: AtomicBool::new(true) });
+        TimedRun {
+            lease: TimingLease { slot, mapping: true },
+            read: TimingRead::Mapping(wait),
+            period: gpu.queue.get_timestamp_period() as f64,
+            has_setup: false,
+            sections,
+        }
+    }
+
     pub async fn finish(self) -> f64 {
         self.finish_parts().await.map_or(f64::NAN, |p| p.total_ms)
     }
@@ -502,10 +527,12 @@ impl TimedRun {
                 let value = ts[i + 1].checked_sub(ts[i])? as f64 * self.period / 1e6;
                 (value.is_finite() && value > 0.0).then_some(value)
             };
+            let first = if self.has_setup { 2 } else { 0 };
+            let frame = (0..self.sections as usize).map(|i| ms(first + 2 * i)).sum::<Option<f64>>();
             if self.has_setup {
-                ms(0).zip(ms(2)).map(|(setup, frame)| (Some(setup), frame))
+                ms(0).zip(frame).map(|(setup, frame)| (Some(setup), frame))
             } else {
-                ms(0).map(|frame| (None, frame))
+                frame.map(|frame| (None, frame))
             }
         };
         stage.unmap();
@@ -525,4 +552,193 @@ impl TimedRun {
         gpu.wait();
         pollster::block_on(self.finish_parts_impl(true))
     }
+}
+
+/// What `BudgetTiming::step` did: nothing, as the GPU still has the runs (`Waiting`), a piece of the timing
+/// (`Working`), or the last: the time (`Done`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Timing {
+    Waiting,
+    Working,
+    Done(f64),
+}
+
+/// `Gpu::time_for_budget_ms_async` in steps, for a host that keeps its other work going while a plan is timed: each
+/// step submits runs of a batch, finds them back without waiting, or applies a batch's times.
+pub struct BudgetTiming {
+    batch: usize,
+    budget_ms: f64,
+    ramp_ms: f64,
+    best: f64,
+    spent: f64,
+    batches: usize,
+    runs: Option<BatchRuns>,
+}
+
+impl BudgetTiming {
+    /// One step of timing `plan` (the same plan every step), with up to `ahead` runs of a batch on the GPU at once:
+    /// the whole batch in one submit as `time_for_budget_ms_async` sends it, or 1, so the GPU never holds more than one
+    /// run of it ahead of the host's other work. On a device without timestamp queries a step times a whole batch by
+    /// the clock `now` and waits for it: the clock has to see the runs back to back.
+    pub fn step(&mut self, gpu: &Gpu, plan: &[Step], ahead: usize, now: &dyn Fn() -> f64) -> Timing {
+        if !gpu.timestamps {
+            #[cfg(not(target_arch = "wasm32"))]
+            let runs = pollster::block_on(gpu.wall_batch(plan, self.batch, now));
+            // the browser module has no clock to give
+            #[cfg(target_arch = "wasm32")]
+            let runs = {
+                let _ = (plan, now);
+                None
+            };
+            return self.apply(runs);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if gpu.lost_reason().is_none() {
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+        }
+        let runs = self.runs.get_or_insert_with(|| BatchRuns::new(gpu, self.batch));
+        match runs.step(gpu, plan, self.batch, ahead) {
+            BatchStep::Pending => Timing::Waiting,
+            BatchStep::Sent => Timing::Working,
+            BatchStep::Back(times) => {
+                self.runs = None;
+                self.apply(times)
+            }
+        }
+    }
+
+    fn apply(&mut self, runs: Option<Vec<f64>>) -> Timing {
+        let Some(runs) = runs else { return Timing::Done(f64::NAN) };
+        self.spent += runs.iter().sum::<f64>();
+        let b = runs.iter().copied().fold(f64::INFINITY, f64::min);
+        let improved = b < self.best * 0.98;
+        self.best = self.best.min(b);
+        self.batches += 1;
+        let ramped = self.spent >= self.ramp_ms && !improved;
+        if self.best <= self.budget_ms || ramped || self.batches == MAX_BUDGET_BATCHES {
+            Timing::Done(self.best)
+        } else {
+            Timing::Working
+        }
+    }
+}
+
+enum BatchStep {
+    Pending,
+    Sent,
+    /// the batch's run times, the runs without a time left out; None when no run has one
+    Back(Option<Vec<f64>>),
+}
+
+/// A batch's runs on their way: in one query set resolved with the last run, or on Metal, which resolves a counter
+/// only after its sampling completes, a timing slot per run, one run at a time.
+enum BatchRuns {
+    Queries {
+        queries: wgpu::QuerySet,
+        resolve: wgpu::Buffer,
+        stage: wgpu::Buffer,
+        sent: usize,
+        last: Option<super::readback::QueueWait>,
+        read: Option<MapWait>,
+    },
+    #[cfg(target_os = "macos")]
+    Slots { started: usize, current: Option<Pin<Box<dyn Future<Output = Option<TimingParts>>>>>, times: Vec<f64> },
+}
+
+impl BatchRuns {
+    fn new(gpu: &Gpu, n: usize) -> BatchRuns {
+        #[cfg(target_os = "macos")]
+        if gpu.defer_timing_resolve() {
+            return BatchRuns::Slots { started: 0, current: None, times: Vec::new() };
+        }
+        let bytes = 16 * n as u64;
+        let queries = gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None,
+            ty: wgpu::QueryType::Timestamp,
+            count: 2 * n as u32,
+        });
+        let buffer = |usage| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: bytes,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
+        let stage = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        BatchRuns::Queries { queries, resolve, stage, sent: 0, last: None, read: None }
+    }
+
+    fn step(&mut self, gpu: &Gpu, plan: &[Step], n: usize, ahead: usize) -> BatchStep {
+        let mut cx = Context::from_waker(Waker::noop());
+        match self {
+            BatchRuns::Queries { queries, resolve, stage, sent, last, read } => {
+                if let Some(read) = read {
+                    return match Pin::new(read).poll(&mut cx) {
+                        Poll::Pending => BatchStep::Pending,
+                        Poll::Ready(Err(_)) => BatchStep::Back(None),
+                        Poll::Ready(Ok(())) => BatchStep::Back(read_runs(gpu, stage)),
+                    };
+                }
+                if last.as_mut().is_some_and(|l| Pin::new(l).poll(&mut cx).is_pending()) {
+                    return BatchStep::Pending;
+                }
+                let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                let upto = n.min(*sent + ahead.max(1));
+                for i in *sent as u32..upto as u32 {
+                    if gpu.ts_inside {
+                        enc.write_timestamp(queries, 2 * i);
+                        gpu.encode_plan(&mut enc, plan);
+                        enc.write_timestamp(queries, 2 * i + 1);
+                    } else {
+                        gpu.encode_plan_query_range(&mut enc, plan, Some((queries, 2 * i)));
+                    }
+                }
+                *sent = upto;
+                if upto == n {
+                    enc.resolve_query_set(queries, 0..2 * n as u32, resolve, 0);
+                    enc.copy_buffer_to_buffer(resolve, 0, stage, 0, 16 * n as u64);
+                    gpu.queue.submit(Some(enc.finish()));
+                    *read = Some(map_read(stage));
+                } else {
+                    gpu.queue.submit(Some(enc.finish()));
+                    *last = Some(super::readback::queue_done(&gpu.queue));
+                }
+                BatchStep::Sent
+            }
+            #[cfg(target_os = "macos")]
+            BatchRuns::Slots { started, current, times } => {
+                if let Some(run) = current {
+                    let Poll::Ready(parts) = run.as_mut().poll(&mut cx) else { return BatchStep::Pending };
+                    times.extend(parts.map(|p| p.total_ms));
+                    *current = None;
+                }
+                if *started == n {
+                    return BatchStep::Back((!times.is_empty()).then(|| std::mem::take(times)));
+                }
+                *started += 1;
+                // a run without a free slot goes without a time, as one without a timestamp does
+                *current =
+                    gpu.begin_timed(plan).map(|run| Box::pin(run.finish_parts()) as Pin<Box<dyn Future<Output = _>>>);
+                BatchStep::Sent
+            }
+        }
+    }
+}
+
+fn read_runs(gpu: &Gpu, stage: &wgpu::Buffer) -> Option<Vec<f64>> {
+    let period = gpu.queue.get_timestamp_period() as f64;
+    let runs: Vec<f64> = {
+        let data = stage.slice(..).get_mapped_range().ok()?;
+        let ts: &[u64] = bytemuck::cast_slice(&data);
+        ts.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|t| t[1].wrapping_sub(t[0]) as f64 * period / 1e6)
+            .filter(|&ms| ms > 0.0)
+            .collect()
+    };
+    stage.unmap();
+    (!runs.is_empty()).then_some(runs)
 }

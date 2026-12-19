@@ -101,15 +101,16 @@ impl Gpu {
         });
         Rc::new(self.memory.buffer(kind, raw))
     }
-    /// A range of a shared slab for a small buffer that lives as long as the plans. One buffer each would leave the
-    /// allocator blocks they shared with the build's short-lived tensors nearly empty but still reserved; a slab is
-    /// larger than a block, so it gets one of its own. Nothing writes a slab after its upload, and read-only uses of
-    /// one buffer may share a dispatch.
+    /// A range of a slab for a small buffer that lives as long as the plans. One buffer each would leave the allocator
+    /// blocks they shared with the build's short-lived tensors nearly empty but still reserved; a slab is larger than a
+    /// block, so it gets one of its own. Plans fill slabs of their own as they are built (`build_plans`), which live as
+    /// long as they do; the parameters of the steps made as frames come share smaller ones. Nothing writes a slab after
+    /// its upload, and read-only uses of one buffer may share a dispatch.
     pub(crate) fn small(&self, data: &[u8]) -> Option<Buffer> {
         let size = (data.len() as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
-        const LIMIT: u64 = 1 << 20;
-        const SIZE: u64 = (4 << 20) + (64 << 10);
-        if size > LIMIT {
+        let (limit, slab_size): (u64, u64) =
+            if self.in_build.get() { (1 << 20, (4 << 20) + (64 << 10)) } else { (64 << 10, 256 << 10) };
+        if size > limit {
             return None;
         }
         let limits = self.device.limits();
@@ -118,11 +119,11 @@ impl Gpu {
         let live = current
             .as_ref()
             .and_then(|(slab, used)| Some((slab.upgrade()?, *used)))
-            .filter(|(_, used)| used + size <= SIZE);
+            .filter(|(_, used)| used + size <= slab_size);
         let (slab, used) = live.unwrap_or_else(|| {
             let raw = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("fh_small"),
-                size: SIZE,
+                size: slab_size,
                 usage: wgpu::BufferUsages::UNIFORM
                     | wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_SRC
@@ -152,6 +153,17 @@ impl Gpu {
 }
 
 impl Gpu {
+    /// `f` building plans, their small buffers in slabs of their own: in slabs other plans, or the steps made as frames
+    /// come, had filled, what the plans reserve and keep alive would depend on what was built before them (the stages a
+    /// warm-up stepped down from). The slab being filled before is filled again after.
+    pub(crate) fn build_plans<T>(&self, f: impl FnOnce() -> T) -> T {
+        let outer = (self.slab.replace(None), self.in_build.replace(true));
+        let built = f();
+        self.slab.replace(outer.0);
+        self.in_build.set(outer.1);
+        built
+    }
+
     pub fn alloc(&self, n: usize) -> Rc<Buffer> {
         self.alloc_raw((n * self.esize()) as u64)
     }

@@ -34,6 +34,10 @@ pub struct Args {
     /// static protection on
     #[arg(long = "static")]
     pub keep_static: bool,
+    /// with --static and --fast: FH_Anchor's hold too, which a session runs unasked only where its stage search times
+    /// it (with --auto: `Anchor::Hold`, never given up)
+    #[arg(long)]
+    pub hold: bool,
     /// two identical textured frames: every pixel stood still, the dearest case of static protection
     #[arg(long)]
     pub still: bool,
@@ -46,44 +50,138 @@ pub struct Args {
     /// with --auto: the budget in GPU ms for a source frame at x2 (default the library's)
     #[arg(long)]
     pub budget: Option<f64>,
+    /// with --auto: the source's frame rate the budget follows (default 60)
+    #[arg(long)]
+    pub source_fps: Option<f64>,
+    /// with --auto: the frames shown per source frame (default 2)
+    #[arg(long)]
+    pub factor: Option<u32>,
+    /// with --auto: open the stream this many times on the device, each line one open (the device remembers the stage
+    /// a warm-up kept)
+    #[arg(long, default_value_t = 1)]
+    pub opens: u32,
+    /// with --auto: a model directory to go on to after the first (repeat for more): a ladder of models
+    #[arg(long)]
+    pub ladder: Vec<std::path::PathBuf>,
+    /// with --auto: precise motion off, the stages of `k` auto only
+    #[arg(long)]
+    pub plain: bool,
+    /// with --auto: warm up in steps (`Stream::warm_up_step`) and print the longest step of each kind
+    #[arg(long)]
+    pub steps: bool,
+    /// with --auto: compile the kernels named in this file (a JSON array, as --kernels-out writes it) one a call
+    /// before the first open, and print the longest call
+    #[arg(long)]
+    pub precompile: Option<std::path::PathBuf>,
+    /// with --auto: write the kernels compiled by the end to this file, for --precompile
+    #[arg(long)]
+    pub kernels_out: Option<std::path::PathBuf>,
 }
 
 fn auto_stage(cmd: &Args) -> Result<()> {
     use flyhigh_engine::stream::{Stream, StreamOptions};
-    use flyhigh_engine::{Model, PreciseMotion, SessionOptions};
+    use flyhigh_engine::{Anchor, Model, PreciseMotion, SessionOptions};
     let gpu = std::rc::Rc::new(Gpu::new()?);
     let core = flyhigh_engine::Engine::from_shared(gpu.clone());
-    let model = Model::from_dir(&model_dir())?;
+    let mut models = vec![Model::from_dir(&model_dir())?];
+    for dir in &cmd.ladder {
+        models.push(Model::from_dir(dir)?);
+    }
     let mut session = SessionOptions {
         fast_render: cmd.fast,
         linear_t: cmd.linear,
-        precise_motion: PreciseMotion::Auto,
+        precise_motion: if cmd.plain { PreciseMotion::Off } else { PreciseMotion::Auto },
         ..SessionOptions::new(cmd.w, cmd.h)
     };
     if !cmd.keep_static {
         session.static_protection = None;
     }
+    if cmd.hold {
+        session.static_protection = session.static_protection.map(|s| StaticProtection { anchor: Anchor::Hold, ..s });
+    }
     if let Some(b) = cmd.budget {
         session.precise_budget_ms = b;
     }
-    let t0 = std::time::Instant::now();
-    let mut s = Stream::open(&core, &model, &session, &StreamOptions { inputs: 0, outputs: 0, ..Default::default() })?;
-    s.warm_up(&gpu)?;
-    let r = s.report();
+    session.source_fps = cmd.source_fps.unwrap_or(0.0);
+    session.factor = cmd.factor.unwrap_or(0);
+    if let Some(file) = &cmd.precompile {
+        let names: Vec<String> = serde_json::from_str(&std::fs::read_to_string(file)?)?;
+        let (mut compiled, mut longest, t0) = (0, 0.0f64, std::time::Instant::now());
+        for name in &names {
+            let t = std::time::Instant::now();
+            compiled += core.precompile(&[name.as_str()]);
+            longest = longest.max(t.elapsed().as_secs_f64() * 1e3);
+        }
+        println!(
+            "precompile: {compiled} of {} kernels, longest call {longest:.1} ms, all {:.0} ms",
+            names.len(),
+            t0.elapsed().as_secs_f64() * 1e3
+        );
+    }
+    for _ in 0..cmd.opens.max(1) {
+        let t0 = std::time::Instant::now();
+        let opts = StreamOptions { inputs: 0, outputs: 0, ..Default::default() };
+        let mut s = Stream::open_ladder(&core, &models, &session, &opts)?;
+        let opened = t0.elapsed().as_secs_f64() * 1e3;
+        if cmd.steps {
+            warm_up_in_steps(&mut s, &gpu, opened)?;
+        } else {
+            s.warm_up(&gpu)?;
+        }
+        let r = s.report();
+        println!(
+            "auto {}x{} budget {} ms ({}): precise {} x{} k {} refine {} static cell {} anchor {:?} internal {}x{}, \
+             measured {:?} ms, warm-up {:.0} ms, model {}",
+            cmd.w,
+            cmd.h,
+            session.precise_budget_ms,
+            gpu.name,
+            r.precise_motion,
+            r.precise_iterations,
+            r.k,
+            r.refine,
+            r.static_cell,
+            r.anchor,
+            r.internal_width,
+            r.internal_height,
+            r.precise_pair_ms.map(|v| (v * 1000.0).round() / 1000.0),
+            t0.elapsed().as_secs_f64() * 1e3,
+            r.model
+        );
+    }
+    if let Some(file) = &cmd.kernels_out {
+        let mut names = core.compiled_kernels();
+        names.sort_unstable();
+        std::fs::write(file, serde_json::to_string(&names)?)?;
+    }
+    Ok(())
+}
+
+/// The warm-up through `warm_up_step`, a host's other work stood in for by a short sleep after a waiting step: how
+/// many steps of each kind and the longest.
+fn warm_up_in_steps(s: &mut flyhigh_engine::stream::Stream, gpu: &Gpu, opened: f64) -> Result<()> {
+    use flyhigh_engine::stream::Progress;
+    let t = std::time::Instant::now();
+    s.warm_up_begin(gpu)?;
+    let begin = t.elapsed().as_secs_f64() * 1e3;
+    let (mut working, mut waiting) = ((0, 0.0f64), (0, 0.0f64));
+    let done = loop {
+        let t = std::time::Instant::now();
+        let step = s.warm_up_step(gpu)?;
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        match step {
+            Progress::Working => working = (working.0 + 1, working.1.max(ms)),
+            Progress::Waiting => {
+                waiting = (waiting.0 + 1, waiting.1.max(ms));
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+            Progress::Done => break ms,
+        }
+    };
     println!(
-        "auto {}x{} budget {} ms ({}): precise {} x{} k {} refine {} internal {}x{}, measured {:?} ms, warm-up {:.0} ms",
-        cmd.w,
-        cmd.h,
-        session.precise_budget_ms,
-        gpu.name,
-        r.precise_motion,
-        r.precise_iterations,
-        r.k,
-        r.refine,
-        r.internal_width,
-        r.internal_height,
-        r.precise_pair_ms.map(|v| (v * 1000.0).round() / 1000.0),
-        t0.elapsed().as_secs_f64() * 1e3
+        "steps: open {opened:.1} ms, begin {begin:.1} ms, {} working (longest {:.1} ms), \
+         {} waiting (longest {:.2} ms), last {done:.1} ms",
+        working.0, working.1, waiting.0, waiting.1
     );
     Ok(())
 }
@@ -101,6 +199,7 @@ pub fn run(cmd: Args) -> Result<()> {
     }
     o.fast_render = cmd.fast;
     o.keep_static = cmd.keep_static;
+    o.anchor_hold |= cmd.hold;
     o.linear_t = cmd.linear;
     o.refine = !cmd.no_refine;
     o.precise = cmd.precise;
@@ -242,11 +341,14 @@ pub fn run(cmd: Args) -> Result<()> {
             println!("    {:<14} {:>6.3} ms  {:>5.1}%", k, ms, 100.0 * ms / tot);
         }
     }
-    // with linear_t the t-dependent network runs once a pair, beside the pair stage and outside each frame's render
+    // with linear_t, or a head held at the middle on the exact render, the t-dependent network runs once a pair,
+    // beside the pair stage and outside each frame's render
     let half = if s.is_fast() && o.linear_t {
         let full =
             gpu.gpu_time_ms_n(&s.mid_steps_fast(&gpu, (0, &g.ins[0].1), (1, &g.ins[1].1), (0, &g.outs[0].1)), 30);
         (full - mid).max(0.0)
+    } else if s.renders_middle() {
+        gpu.gpu_time_ms_n(&s.mid_map_steps_half(&gpu), 30)
     } else {
         0.0
     };

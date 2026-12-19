@@ -54,6 +54,14 @@ output; the synthesis renders at the output size and carries most of the growth 
   [integration guide](integration.md#browser-notes).
 - Camera warp, RTX 4060 Ti, Vulkan, 1920x1080 (engine 0.3.0, 2026-11-03): 0.07 ms per source frame to measure the
   turn, 0.06 ms per presented frame to render it.
+- FH_Crosswind (`crosswind`) and FH_Vernier (`vernier`), FlyHighFG2s on the fast render with `linear_t`, both source
+  frames' planes counted, added to a pair, medians of three runs (`crosswind` alone / both). RTX 4090, Linux, Vulkan
+  (2026-12-18): 0.05 / 0.15 ms at 1280x720, 0.09 / 0.21 at 1920x1080, 0.06 / 0.13 at 3840x2160. GTX 1060 6 GB, Linux,
+  Vulkan, 1920x1080 (2026-12-19): a source frame at x2 takes 7.43 ms with both instead of 6.00, 0.59 ms of it the
+  planes the pair stage makes for them. The passes of the shift search after the first two do nothing while no shift
+  counts, as on most frames of a game or a film; on a scrolled list they run in full. Both are for GPUs with time to
+  spare, or for a Stream whose stage search (`k` auto, `precise_motion` auto) may give up other work to fit them: it
+  keeps them on every stage it tries.
 
 ## Latency
 

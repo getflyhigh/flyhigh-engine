@@ -36,6 +36,12 @@ fh_session_options_init(&so, sizeof so, 1920, 1080);   // 0, or -1 for a size th
 so.fast_render = 1;
 ```
 
+HDR frames (ABI 1.15): `frame_format` 1 (rgba16float) or 2 (rgb10a2unorm), `encoding` 0 sRGB, 1 linear (scRGB), 2 PQ
+BT.2020, `sdr_white` (a linear value, PQ nits; 0 = 1.0 and 203) and `headroom` (0 = 16) in the session options take
+them in and give them out with `fast_render` ([integration](integration.md#hdr-frames)). `fh_*_write_rgba` and
+`fh_*_read_rgba` then carry the format's texels (8 bytes a pixel for rgba16float, 4 for rgb10a2unorm), the D3D11 and
+Vulkan imports take the session's format, and the session's and the stream's report JSON hold `frames`.
+
 ## Core
 
 ```c
@@ -66,13 +72,18 @@ fh_session_read_rgba(s, out, rgba, 1920 * 1080 * 4);           // waits for the 
 - `fh_model_load(dir)` / `fh_model_from_bytes(graph, len, manifest, len, weights, len)` load and check a checkpoint
   (format version, tensor table); `fh_model_info` is the model as JSON. Several models may live beside one engine.
 - `FhSessionOptions`: `width`, `height`, `internal_w` / `internal_h` (0, 0 = automatic: the 480-line rung above
-  960 px), `k`, `repair`, `render` (0 model, 1 bilinear, 2 bicubic), `keep_static` with `static_frames` /
-  `static_tolerance` / `static_cell`, `fast_render`, `linear_t`, `keep_maps`, `protection_mask` (the mask comes
-  through `fh_session_write_mask` / `fh_stream_write_mask`, one byte per pixel), `nearest_source`, `precise_motion`
-  with `precise_budget_ms` / `precise_iterations` (below), `skip_refine`, `tune` (the autotune table text). ABI 1.11
-  adds three realtime fields, 0 being the default of each: `blend` (0 FH_V1, 1 decisive, 2 soft), `skip_pin` (1 turns
-  FH_Pin off) and `contrail` (0 mouse, 1 on, 2 off; a stream runs it, a Core session and FlyHighFG ignore it). FH_V1 and
-  FH_Pin need `fast_render`. An option out of range fails `fh_session_create` with the field named in `fh_last_error`.
+  960 px, lines on the short side), `k`, `repair`, `render` (0 model, 1 bilinear, 2 bicubic), `keep_static` with
+  `static_frames` / `static_tolerance` / `static_cell`, `fast_render`, `linear_t`, `keep_maps`, `protection_mask` (the
+  mask comes through `fh_session_write_mask` / `fh_stream_write_mask`, one byte per pixel), `nearest_source`,
+  `precise_motion` with `precise_budget_ms` / `precise_iterations` / `source_fps` / `factor` (below), `skip_refine`,
+  `tune` (the autotune table text). ABI 1.11 adds three realtime fields, 0 being the default of each: `blend` (0 FH_V1,
+  1 decisive, 2 soft), `skip_pin` (1 turns FH_Pin off) and `contrail` (0 mouse, 1 on, 2 off; a stream runs it, a Core
+  session and FlyHighFG ignore it). FH_V1 and FH_Pin need `fast_render`. ABI 1.15 adds `static_anchor` in the place of
+  1.14's reserved field (0 auto, the default: all of FH_Anchor where `precise_motion` 2 or `k` 0 time it, else only the
+  dense contours of overlays the world shows through, as before its hold; 1 all of it, never given up; 2 the dense
+  contours; 3 off). It appends `crosswind` (FH_Crosswind) and `vernier` (FH_Vernier) (1 on, 0 off, the default;
+  with `fast_render` and `linear_t`, [integration.md](integration.md#scrolling-text-and-fine-detail)). An option out
+  of range fails `fh_session_create` with the field named in `fh_last_error`.
 - `fh_session_pair_timed` / `fh_session_mid_timed` give GPU milliseconds from timestamp queries (1 measured, 0 none
   on this device). `fh_session_warm_up` compiles every kernel before the first real frame. `fh_session_generate` is
   `pair` and `mid` in one call. `fh_session_report_json`: sizes, plan steps, slots.
@@ -100,28 +111,64 @@ if (fh_stream_generate(st, engine, 0.5f, out) == 1) present_output(out); else pr
 `FhStreamOptions`: `mode` (0 realtime, 1 video with one frame of lookahead), `cadence`, `scene_cut` (the threshold;
 0 = never), `held_frames` with `held_mean` / `held_max`, `inputs` / `outputs` created up front. `fh_stream_generate`
 returns 1 written, 0 the source frame is enough (t = 0 without re-timing, or a held frame in video mode).
-`fh_stream_read_rgba`, `fh_stream_warm_up`, `fh_stream_reset` (seek, decoder gap), `fh_stream_report_json`. Details:
-[ARCHITECTURE.md](../ARCHITECTURE.md).
+`fh_stream_read_rgba`, `fh_stream_warm_up`, `fh_stream_reset` (seek, decoder gap), `fh_stream_report_json`.
+`fh_stream_set_held_test(st, x, y, w, h, exact)` (ABI 1.15) says what makes a frame new rather than a repeat: a region
+in frame pixels (`w` or `h` 0 = the whole frame) and, with `exact` 0..255, every pixel of it compared at that noise
+level (-1 = the sampled test of `held_frames`), for a capture host that drops its repeats
+([integration.md](integration.md#realtime-or-video-mode)). Details: [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 Precise motion by budget (ABI 1.6): `precise_motion = 2` in `FhSessionOptions` with `precise_budget_ms` (0 = 6 ms).
-`fh_stream_warm_up` times what a source frame costs at x2 (the pair stage, the t-dependent network and one frame) and
-keeps precise motion when it fits the budget. On a frame above 800 lines with `internal_w/h` 0 and
-`precise_iterations` 0 it first tries the motion on the frame's own size, which must fit half the budget. Over the
+`fh_stream_warm_up` times what a source frame costs (the pair stage, the t-dependent network and the in-betweens, one
+at x2) and keeps precise motion when it fits the budget. The budget is for a 60 fps source at x2: `source_fps` (ABI
+1.14; 0 = 60) scales it with the source's frame interval, and `factor` (ABI 1.14; 0 = 2) makes the timed cost count
+`factor - 1` in-betweens, each with the t-dependent network where the render runs it for every frame. On a frame
+above 800 lines with `internal_w/h` 0 and `precise_iterations` 0, once the 800-line stage fits, it tries the motion
+on the frame's own size when that stage's time says it can fit half the budget, and keeps it when it does. Over the
 budget, the motion is refined twice instead of three times and timed again, and past that the stream is rebuilt with
 the plain pair stage; slots, imported textures and the mask stay. `k = 0` (auto, the default from ABI 1.7) does the
 same for the plain stage: two passes when they fit the budget, else one, then one without the residual head
 (`skip_refine`, ABI 1.9) and FH_Pin, then that with static protection on 2 x 2 cells (`static_cell` 2, ABI 1.10; with
-`keep_static`, `fast_render` and no `protection_mask`) and, with `internal_w/h` 0, a network on 352 and on 264 lines
-of a 1080p frame. A game host sharing the GPU passes a lower budget. The report's `precise_motion`,
-`precise_iterations`, `k`, `refine`, `static_cell`, the internal size and `precise_pair_ms` say what it chose and why.
-The timing submits runs back to back until one fits the budget or, for the first stage, for about 400 ms of GPU time:
-a GPU that idled before the stream opened runs several times slower at its lower clocks until the load raises them.
+`keep_static`, `fast_render` and no `protection_mask`), then, with `static_anchor` 0, that without FH_Anchor's hold and
+then without FH_Anchor (ABI 1.15) and, with `internal_w/h` 0, a network on 352 and on 264 lines of a 1080p frame. A game
+host sharing the GPU passes a lower budget. The report's `precise_motion`, `precise_iterations`, `k`, `refine`,
+`static_cell`, `anchor` ("hold", "contours" or "off"), the internal size and `precise_pair_ms` say what it chose and
+why. The timing submits runs back to back until one fits the budget or, for the first stage, for about 400 ms of GPU
+time: a GPU that idled before the stream opened runs several times slower at its lower clocks until the load raises
+them. While the frame's own size may follow, the 800-line stage is timed down to the time that needs.
+
+In steps (ABI 1.15), for a host with several streams on the engine or a thread that must keep presenting:
+`fh_stream_warm_up_begin` (the warm-up runs), then `fh_stream_warm_up_step` until it returns 2 (0: the GPU still has
+the run it times, nothing done; 1: a piece done; -1: error). No step waits on the GPU, and the stream keeps at most one
+timed run on it, so the other streams' work submitted between steps waits behind one pair at most; the longest step
+builds a stage. A host that locks the engine's group (the threading rule) locks it for one step, not for the
+warm-up. The stage kept is the one `fh_stream_warm_up` keeps; until the last step the stream refuses
+`fh_stream_push` and `fh_stream_generate`. `fh_stream_measure_costs_begin` / `fh_stream_measure_costs_step` do the
+same for `fh_stream_measure_costs` and fill the costs at 2.
+
+Kernels ahead of a first open (ABI 1.15): `fh_engine_compiled_kernels_json` lists the kernels compiled on the device
+so far, a JSON array of names to record after a warm-up; `fh_engine_precompile(engine, names, count)` compiles those of
+the names not compiled yet and returns how many (a name compiled already, or unknown to this version, is skipped).
+Passed one name a call before `fh_stream_create`, a call costs the compile of one kernel, up to 0.3 s on a 4090 on a
+driver that has not seen it, and the open after them finds every kernel compiled. With autotune on and nothing tuned
+yet for this GPU and driver, the open and the warm-up steps that build a stage still time their convolution shapes
+([integration.md](integration.md#the-gpu-and-what-it-costs)).
 `precise_pair_ms` is the time the choice was made on, at most the pair's time on raised clocks when it fits.
 `precise_iterations` (ABI 1.8; 0 = three) sets where precise motion starts: a host that stores the report's
 `precise_iterations` per device and passes it back skips timing the stages a GPU had no room for. A device without
-GPU timestamps runs the cheapest stage.
+GPU timestamps is timed from a submit to the queue's report that the work is done. A stream opened again on the same
+engine with the same options starts at the stage the last warm-up kept, still timed, and steps down from there when it
+no longer fits; with `tune_cache` set in `FhEngineOptions`, the next process does too.
 
-Camera warp (games): `fh_stream_mouse(st, engine, t_ms, dx, dy)` per mouse event, on the clock of `pts` (arrival
+A ladder of models (ABI 1.15): `fh_stream_create_ladder(engine, models, count, &so, &sto)` with `models[0]` the
+preferred one, for example FlyHighFG2 then FlyHighFG2s. The auto settings walk the stages of all of them, the larger
+network first and at one size the models in their order, so the cheaper model runs where the first would step below
+the network it holds within the budget; a model's network is built only when the walk reaches one of its stages. The
+report JSON's `model` and `model_index` say which runs. `fh_stream_create` is a ladder of one. A ladder stream
+remembers what it measures under the model that runs; `fh_engine_estimate_ladder(engine, models, count, &so, &sto,
+&costs)` gives the costs of the model it starts on, the one whose stage a warm-up with these options kept on the
+device, else `models[0]`.
+
+Camera warp (experimental; games): `fh_stream_mouse(st, engine, t_ms, dx, dy)` per mouse event, on the clock of `pts` (arrival
 times in host ms), `fh_stream_set_mouse_captured(st, 0 / 1)`, and at present time
 `fh_stream_warp(st, engine, output, slot, out, now_ms)`: the frame you would present (input slot, or output slot
 with `output` 1) turned by the mouse motion since, into output slot `out`; 1 = present `out`, 0 = present the frame
@@ -139,10 +186,12 @@ device on the host's side. The engine must be on the same GPU, on the DX12 backe
 with `VK_KHR_external_memory_win32`.
 
 ```c
-/* inputs: rgba8 or bgra8, D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE, the NT handle from
+/* inputs: rgba8 or bgra8 (HDR frames: R16G16B16A16_FLOAT or R10G10B10A2_UNORM, the session's frame_format),
+   D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE, the NT handle from
    IDXGIResource1::CreateSharedHandle */
 int slot = fh_stream_import_d3d11(stream, engine, in_handle, width, height);
-/* outputs: rgba8unorm, also D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE */
+/* outputs: rgba8unorm (HDR frames: the session's format), also D3D11_BIND_UNORDERED_ACCESS |
+   D3D11_BIND_SHADER_RESOURCE */
 int out = fh_stream_import_output_d3d11(stream, engine, out_handle, width, height);
 /* ID3D11Device5::CreateFence(0, D3D11_FENCE_FLAG_SHARED), ID3D11Fence::CreateSharedHandle */
 FhVkSemaphore* done = fh_d3d11_fence_import(engine, fence_handle);
@@ -253,10 +302,88 @@ requests of the new pair are due soon (fetch them with `fh_pacer_requests` and g
 instead of with the next tick. A host that presents at any moment (tearing, variable refresh) calls
 `fh_pacer_poll(pacer, now, &tick)` (C ABI 1.4) after each `fh_pacer_generated` and at `fh_pacer_next_due(pacer)`
 (infinity with nothing queued) and handles the result like a tick's; it keeps calling `fh_pacer_tick` every tick.
+With `slice_pair` set in the options (C ABI 1.12) a pair that costs over 1.5 display ticks goes out in slices
+between the host's presents: after `fh_pacer_source_frame`, `fh_stream_set_pair_slices(st, fh_pacer_pair_slices(pacer))`
+before the push (which submits the first), and on each tick after the present `fh_stream_slice(st)`, which returns the
+slices left; at 0 call `fh_pacer_pair_ready` and generate what it returns. The pair's in-betweens wait for it (at the
+latest a tick past the last slice) and the delay covers the ticks the pair spans. Anything else run on the stream
+first submits the slices left, so frames are those of a whole pair; `fh_stream_slices_left` says how many are left.
+With `low_latency`, `uneven_source` (C ABI 1.13, in the place of 1.12's reserved field: a host built for 1.12 leaves
+it 0) chooses for a source whose frames come unevenly, a game without a frame limiter: 0 keeps the least delay, the
+picture as uneven as the frames; 1 shows it on an even grid for about half a source interval to a whole one more
+delay ([integration.md](integration.md)). `half_rate` (C ABI 1.15) chooses what Auto does with `low_latency` for a
+source near half the display's rate: 0 keeps x2 with the in-betweens the ticks have room for, 1 keeps x1, the least
+delay. `timestamps` (C ABI 1.15, in the place of `half_rate`'s reserved field) says what `pts_ms` is: 0 the moment
+the picture shows, 1 the moment the frame came, for a capture host that cannot tell whether a game holds a frame
+limiter ([integration.md](integration.md)). `spread` 0 (C ABI 1.15) is auto.
 `fh_set_gpu_priority(1)` (C ABI 1.4) puts the whole process's GPU work ahead of other processes' on Windows (1 set,
 0 elsewhere): see [integration.md](integration.md).
 `fh_pacer_set_options` changes options live. The C surface decides exactly what the Rust one does:
 `crates/flyhigh-capi/tests/pacer_parity.rs` replays a recorded host trace through both and compares the reports.
+
+## The GPU, what it costs, a lost device
+
+ABI 1.15. What a host of a capture, a player or a game stream asks around its frames
+([integration.md](integration.md#the-gpu-and-what-it-costs)).
+
+```c
+printf("engine %s\n", fh_version());                     /* the release, "0.25.0": key caches with it */
+
+/* a settings screen's GPU list: the adapters fh_engine_create would try, in that order */
+char list[8192]; fh_adapters_json(NULL, list, sizeof list);   /* [{"selector":"luid:...","name":...,"backend":...}] */
+eo.adapter = "luid:0000000000012a4c";                    /* the GPU of the host's D3D11 device (DXGI_ADAPTER_DESC1) */
+FhEngine* engine = fh_engine_create(&eo);                /* fh_engine_info: "adapter" and "skipped" */
+
+FhCosts c; fh_engine_estimate(engine, model, &so, &sto, &c);   /* before opening: memory, and the times once measured */
+FhStream* st = fh_stream_create(engine, model, &so, &sto);
+fh_stream_warm_up(st, engine);
+fh_stream_measure_costs(st, engine, &c);                 /* optional: about half a second, remembered per device */
+
+fh_stream_set_gpu_timing(st, 1);                         /* then, in the display loop, nothing waits for the GPU: */
+fh_stream_classify_begin(st, engine, previous, slot);    /* the kind comes back on a later tick */
+if (fh_stream_classified(st, engine, &cls) == 1) { /* fh_pacer_source_frame, the push */ }
+FhGpuTimes t; fh_stream_gpu_times(st, engine, &t);       /* feed the Pacer each new sample */
+if (t.pairs > seen_pairs) fh_pacer_cost_sample(pacer, now, 0, t.pair_ms);
+if (t.mids > seen_mids) fh_pacer_cost_sample(pacer, now, 1, t.mid_ms);
+
+if (call_failed && fh_engine_lost(engine) == 1) { /* destroy streams, sessions, generators, the engine; create anew */ }
+```
+
+- `fh_version()` is the engine's release version, a static string.
+- `fh_last_error_code()` says what kind of failure the last one on this thread was: `FH_ERROR_BUFFER_TOO_SMALL`
+  (a JSON call's buffer; the message names the bytes needed: call again with a larger one), `FH_ERROR_DEVICE_LOST`
+  (`fh_engine_lost`), `FH_ERROR_FAILED` for any other, 0 before the first failure. `fh_pacer_requests` returns how
+  many requests there are in all: more than the buffer held means some were not copied, call again with a larger one.
+- Adapters. `FhEngineOptions.adapter` also takes `"luid:"` and 16 hex digits (the LUID's `HighPart`, then
+  `LowPart`: a GPU on Windows, through any backend that reaches it) and `"uuid:"` and 32 (Vulkan's `deviceUUID`, which
+  a host's Vulkan device and CUDA report for the same GPU). A selector that names several adapters (one GPU through
+  Vulkan, DX12 and GL) tries them in that order and goes on to the next when one makes no device; with no adapter set
+  the platform's pick is tried first and then every other adapter of the allowed backends (`backend` 0: all of them),
+  the discrete GPU before the integrated one, a native API before GL, the CPU's last. `fh_adapters_json(&eo, ...)`
+  lists them for those options in that order; each entry's `selector` picks it. `fh_engine_info` has the one in use
+  as `adapter` and the ones tried before it that made no device, with the reason, as `skipped`.
+- A D3D11 texture of another GPU than the engine's is refused by the import calls with both GPUs and their LUIDs
+  named, instead of failing later or as an out-of-memory error: create the engine with the texture's LUID.
+- Costs. `fh_engine_estimate` answers without opening a stream: the GPU times of the pair stage (with the work once a
+  pair before its first in-between: under `linear_t` the t-dependent network at the middle) and of one in-between as a
+  stream with the same session and stream options measured them on this device (`fh_stream_measure_costs`, or
+  `fh_stream_gpu_times` while one runs; with `tune_cache` set, remembered across runs beside the autotune results), NaN
+  when none has; and the bytes of GPU memory the stream reserves, its plans and the slots it made, by building the plans
+  and freeing them (nothing runs on the GPU but the autotune of a new size). With the auto settings that is the first
+  stage the warm-up times, the most such a stream holds; the report after the warm-up has what it kept.
+  `fh_stream_report_json` has `costs` too: the times last measured and the bytes now.
+- GPU times without waiting. `fh_stream_set_gpu_timing(st, 1)` puts the pushes and in-betweens under timestamp queries;
+  `fh_stream_gpu_times` returns the latest that came back and how many of each so far. The pair's time carries the work
+  once a pair before its first in-between (under `linear_t` the t-dependent network at the middle), which runs with that
+  in-between: a pair and its in-betweens add up to what a source frame costs. A sliced pair is timed over all its
+  slices. A device without timestamp queries (`"timestamps": false` in `fh_engine_info`) times nothing
+  this way: `fh_stream_measure_costs` times it by the clock instead, once. `fh_stream_classify_begin` /
+  `fh_stream_classified` are `fh_stream_classify` without its wait, one at a time (each classification feeds the
+  ones after it). With these and pair slices a host's loop has no call that waits for the GPU: `examples/c/sliced.c`.
+- A lost device (a driver reset or update, a GPU removed, sleep and resume on some drivers) fails the calls on it with
+  -1 or NULL; `fh_engine_lost(engine)` returns 1 then (it asks the device without waiting), and once the loss is known
+  every call given that engine fails at once with `FH_ERROR_DEVICE_LOST`. The destroy calls still free everything
+  without waiting on the dead device.
 
 ## Generator: the CPU convenience
 
@@ -300,4 +427,5 @@ the engine, model, session, stream, generator and pacer calls of this ABI; `exam
 `crates/flyhigh-capi/tests/`: `defaults.rs` and `core.rs` check that the C defaults match the Rust ones and that every
 option struct maps both ways without loss (no GPU); `core.rs` also generates an in-between through the Core and the
 Stream from C on a GPU (`cargo test -p flyhigh-capi -- --ignored`); `pacer_parity.rs` replays a recorded host trace
-through the C Pacer and the Rust one.
+through the C Pacer and the Rust one; `host.rs` checks the version, the error codes, the adapter list, the estimate
+and the measured costs, the GPU times and classifications that never wait, and a lost device (a destroyed one).

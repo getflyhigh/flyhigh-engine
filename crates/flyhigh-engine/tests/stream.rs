@@ -1,8 +1,8 @@
 use flyhigh_engine::api::Engine;
 use flyhigh_engine::gen_tex::TexOptions;
 use flyhigh_engine::gpu::readback::Readback;
-use flyhigh_engine::stream::classify::{Before, Classification, Movement, Thresholds, GRID};
-use flyhigh_engine::stream::{Generated, HeldFrames, IntervalKind, Mode, Stream, StreamOptions};
+use flyhigh_engine::stream::classify::{Before, Classification, HeldTest, Movement, Thresholds, GRID};
+use flyhigh_engine::stream::{Classifier, Generated, HeldFrames, IntervalKind, Mode, Stream, StreamOptions};
 use std::path::PathBuf;
 
 const W: u32 = 256;
@@ -116,6 +116,11 @@ fn classification_thresholds_are_pure() {
     assert_eq!(motion.after_hold(true, &off).kind, IntervalKind::Motion);
 }
 
+/// Frames above 800 lines run on a discrete GPU only: a software renderer (CI's lavapipe) takes minutes for them.
+fn large_frames(gpu: &flyhigh_engine::Gpu) -> bool {
+    gpu.adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu
+}
+
 fn engine() -> Option<Engine> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models");
     match Engine::load(&dir) {
@@ -131,16 +136,16 @@ fn engine() -> Option<Engine> {
 #[test]
 #[ignore = "requires a GPU"]
 fn precise_auto_keeps_precise_motion_within_its_budget_only() {
-    use flyhigh_engine::{Internal, Model, PreciseMotion, SessionOptions};
+    use flyhigh_engine::{Anchor, Internal, Model, PreciseMotion, SessionOptions};
     let e = engine().expect("a GPU is required for this test");
     let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
     let model =
         Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models")).unwrap();
     // above 960 px for precise motion to apply, a small internal size for a software adapter
-    let (w, h) = (1408, 320);
+    let (w, h) = (1024, 256);
     let open = |budget_ms| {
         let session = SessionOptions {
-            internal: Internal::Size(704, 160),
+            internal: Internal::Size(512, 128),
             fast_render: true,
             linear_t: true,
             protection_mask: true,
@@ -151,12 +156,17 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
         Stream::open(&core, &model, &session, &StreamOptions { inputs: 0, outputs: 0, ..Default::default() }).unwrap()
     };
 
+    // each case its own budget: a stage settled on a time is where the next open with the same options starts
     let mut s = open(1e-6);
     let host = e.gpu.input_texture(w, h);
     let slot = s.add_input_texture(host.clone()).unwrap();
     let mask = vec![0u8; (w * h) as usize];
     s.write_mask(&e.gpu, &mask).unwrap();
-    s.warm_up(&e.gpu).unwrap();
+    // the times given, as a GPU over the budget would measure them; one measured follows
+    for ms in [9.0, 9.0, 1e-7] {
+        assert!(s.precise_probe(&e.gpu).unwrap().is_some());
+        s.precise_settle(&e.gpu, ms).unwrap();
+    }
     let r = s.report();
     assert!(!r.precise_motion, "a pair past the budget gives precise motion up");
     assert!(r.precise_pair_ms.is_some(), "after measuring it");
@@ -169,11 +179,8 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
     let mut s = open(1e6);
     s.warm_up(&e.gpu).unwrap();
     let r = s.report();
-    assert_eq!(
-        r.precise_motion, e.gpu.timestamps,
-        "within the budget precise motion stays, where the device can time it"
-    );
-    assert_eq!(r.precise_iterations, if e.gpu.timestamps { 3 } else { 0 }, "with three iterations");
+    assert!(r.precise_motion, "within the budget precise motion stays, by the clock where the device cannot time");
+    assert_eq!(r.precise_iterations, 3, "with three iterations");
 
     // the steps, with the pair times given instead of measured
     let stage =
@@ -191,26 +198,42 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
     assert_eq!(stage(&s), (false, 0, 1, true), "with one");
     assert!(s.precise_probe(&e.gpu).unwrap().is_some(), "timed again");
     s.precise_settle(&e.gpu, 4.2).unwrap();
-    assert_eq!(
-        stage(&s),
-        (false, 0, 1, false),
-        "and one without the residual head, the cheapest at a fixed size, untimed"
-    );
-    assert!(s.precise_probe(&e.gpu).unwrap().is_none(), "settled");
-    let mut s = open(4.0);
+    assert_eq!(stage(&s), (false, 0, 1, false), "and one without the residual head");
+    for (ms, anchor) in [(4.1, Anchor::Contours), (4.05, Anchor::Off)] {
+        assert!(s.precise_probe(&e.gpu).unwrap().is_some(), "timed again");
+        s.precise_settle(&e.gpu, ms).unwrap();
+        assert_eq!(s.report().anchor, anchor, "then without FH_Anchor's hold, then without FH_Anchor");
+    }
+    assert!(s.precise_probe(&e.gpu).unwrap().is_none(), "settled: the cheapest at a fixed size, untimed");
+    let s = open(4.0);
+    assert_eq!((stage(&s), s.report().anchor), ((false, 0, 1, false), Anchor::Off), "the next open starts there");
+    let mut s = open(5.0);
+    for ms in [9.0, 9.0, 1.0] {
+        assert!(s.precise_probe(&e.gpu).unwrap().is_some());
+        s.precise_settle(&e.gpu, ms).unwrap();
+    }
+    assert_eq!(stage(&s), (false, 0, 2, true), "the plain stage with two passes fits");
+    let mut s = open(5.0);
+    assert_eq!(stage(&s), (false, 0, 2, true), "reopened, it starts there");
+    assert!(s.precise_probe(&e.gpu).unwrap().is_some(), "still timed");
+    s.precise_settle(&e.gpu, 9.0).unwrap();
+    assert_eq!(stage(&s), (false, 0, 1, true), "and steps down from there when it no longer fits");
+    let mut s = open(3.5);
     assert!(s.precise_probe(&e.gpu).unwrap().is_some());
     s.precise_settle(&e.gpu, 3.0).unwrap();
     assert_eq!(stage(&s), (true, 3, 1, true), "a pair within the budget keeps three");
-    let mut s = open(4.0);
+    let mut s = open(4.5);
     assert!(s.precise_probe(&e.gpu).unwrap().is_some());
     s.precise_settle(&e.gpu, f64::NAN).unwrap();
     assert_eq!(stage(&s), (false, 0, 1, false), "nothing measured: the cheapest stage at once");
+    assert!(s.precise_probe(&e.gpu).unwrap().is_none(), "and nothing more to time");
 
     // a host that remembers two refinements starts there
     let session = SessionOptions {
-        internal: Internal::Size(704, 160),
+        internal: Internal::Size(512, 128),
         fast_render: true,
         linear_t: true,
+        protection_mask: true,
         precise_motion: PreciseMotion::Auto,
         precise_iterations: 2,
         ..SessionOptions::new(w, h)
@@ -223,9 +246,17 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
     assert_eq!(stage(&s), (false, 0, 2, true), "over the budget: the plain stage");
     assert!(SessionOptions { precise_iterations: 4, ..session }.validate().is_err(), "at most three");
 
-    // k auto alone, on a frame precise motion does not apply to
+    // k auto alone, precise motion off, at the sizes and with the mask above: their kernels are compiled
     let plain = |k| {
-        let session = SessionOptions { k, fast_render: true, linear_t: true, ..SessionOptions::new(W, H) };
+        let session = SessionOptions {
+            k,
+            internal: Internal::Size(512, 128),
+            fast_render: true,
+            linear_t: true,
+            protection_mask: true,
+            precise_motion: PreciseMotion::Off,
+            ..SessionOptions::new(w, h)
+        };
         Stream::open(&core, &model, &session, &StreamOptions::default()).unwrap()
     };
     let mut s = plain(0);
@@ -246,9 +277,14 @@ fn precise_auto_keeps_precise_motion_within_its_budget_only() {
 
 #[test]
 #[ignore = "requires a GPU"]
-fn precise_auto_tries_the_frames_own_size_within_half_the_budget() {
+fn precise_auto_tries_the_frames_own_size_only_where_it_can_fit() {
     use flyhigh_engine::{Model, PreciseMotion, SessionOptions};
     let e = engine().expect("a GPU is required for this test");
+    // the order on any device: the unit tests of `stream::start_tiers` and `stream::full_bound_ms`
+    if !large_frames(&e.gpu) {
+        eprintln!("skipped: no discrete GPU");
+        return;
+    }
     let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
     let model =
         Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models")).unwrap();
@@ -269,19 +305,34 @@ fn precise_auto_tries_the_frames_own_size_within_half_the_budget() {
         (r.precise_motion, r.precise_iterations, r.internal_width, r.internal_height)
     };
     let mut s = open();
-    assert_eq!(stage(&s), (true, 3, 1280, 864), "the frame's own size first");
-    assert_eq!(s.probe_budget_ms(), 2.0, "held to half the budget");
+    assert_eq!(stage(&s), (true, 3, 1184, 800), "the 800-line rung first");
+    let area = (1280.0 * 864.0) / (1184.0 * 800.0);
+    let bound = 2.0 / (1.0 + flyhigh_engine::options::PRECISE_FULL_GROWTH * (area - 1.0));
+    assert!((s.probe_budget_ms() - bound).abs() < 1e-9, "timed down to what the frame's own size needs");
     assert!(s.precise_probe(&e.gpu).unwrap().is_some());
     s.precise_settle(&e.gpu, 3.0).unwrap();
-    assert_eq!(stage(&s), (true, 3, 1184, 800), "within the budget but not half of it: the 800-line rung");
-    assert_eq!(s.probe_budget_ms(), 4.0, "with the whole budget");
-    assert!(s.precise_probe(&e.gpu).unwrap().is_some());
-    s.precise_settle(&e.gpu, 3.0).unwrap();
-    assert_eq!(stage(&s), (true, 3, 1184, 800), "which stays");
+    assert_eq!(stage(&s), (true, 3, 1184, 800), "within it, but the frame's own size cannot fit half of it from there");
+    assert!(s.precise_probe(&e.gpu).unwrap().is_none(), "so it is not built");
     let mut s = open();
-    assert!(s.precise_probe(&e.gpu).unwrap().is_some());
+    assert_eq!(s.probe_budget_ms(), 4.0, "reopened from the rung it kept, timed to the budget");
+    s.precise_settle(&e.gpu, 1.5).unwrap();
+    assert_eq!(stage(&s), (true, 3, 1280, 864), "where it can, the frame's own size is built next");
+    assert_eq!(s.probe_budget_ms(), 2.0, "and held to half the budget");
+    s.precise_settle(&e.gpu, 3.0).unwrap();
+    assert_eq!(stage(&s), (true, 3, 1184, 800), "over that: back to the rung, which fits");
+    assert_eq!(s.report().precise_pair_ms, Some(1.5), "with the rung's time");
+    assert!(s.precise_probe(&e.gpu).unwrap().is_none(), "settled");
+    let mut s = open();
+    s.precise_settle(&e.gpu, 9.0).unwrap();
+    assert_eq!(stage(&s), (true, 2, 1184, 800), "a rung over the budget steps down without the frame's own size");
+    assert_eq!(s.probe_budget_ms(), 4.0, "to the whole budget");
+    let mut s = open();
+    s.precise_settle(&e.gpu, 1.5).unwrap();
     s.precise_settle(&e.gpu, 1.5).unwrap();
     assert_eq!(stage(&s), (true, 3, 1280, 864), "a GPU with room keeps the frame's own size");
+    let reopened = open();
+    assert_eq!(stage(&reopened), (true, 3, 1280, 864), "and the next open on it builds that first");
+    assert_eq!(reopened.probe_budget_ms(), 2.0, "timed within its share");
     let (a, b, out) = (s.add_input(&e.gpu), s.add_input(&e.gpu), s.add_output(&e.gpu));
     s.push(&e.gpu, a, 0.0).unwrap();
     s.push(&e.gpu, b, 16.7).unwrap();
@@ -290,8 +341,407 @@ fn precise_auto_tries_the_frames_own_size_within_half_the_budget() {
 
 #[test]
 #[ignore = "requires a GPU"]
-fn k_auto_halves_static_protection_below_one_pass() {
+fn the_budget_follows_the_source_rate_and_counts_every_in_between() {
+    use flyhigh_engine::{Model, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let model =
+        Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models")).unwrap();
+    // `k` auto times the stages as precise motion does, on a frame small enough for a software adapter
+    let options = |source_fps, factor, fast| SessionOptions {
+        fast_render: fast,
+        linear_t: fast,
+        source_fps,
+        factor,
+        ..SessionOptions::new(W, H)
+    };
+    let open = |o: &SessionOptions| Stream::open(&core, &model, o, &StreamOptions::default()).unwrap();
+    for (fps, budget) in [(0.0, 6.0), (60.0, 6.0), (24.0, 15.0), (120.0, 3.0)] {
+        assert_eq!(open(&options(fps, 0, true)).probe_budget_ms(), budget, "{fps} fps");
+    }
+    let steps = |factor, fast| open(&options(0.0, factor, fast)).precise_probe(&e.gpu).unwrap().unwrap().len();
+    assert_eq!(steps(2, true), steps(0, true), "x2 by default");
+    assert_eq!(steps(4, true), steps(2, true) + 2, "an in-between more is one more render");
+    // FlyHighFG's exact render runs its t-dependent network for every frame
+    let frame = steps(3, false) - steps(2, false);
+    assert!(frame > 3 && steps(5, false) == steps(2, false) + 3 * frame, "{frame} steps a frame");
+    for (fps, factor, field) in [(-1.0, 0, "source_fps"), (f64::NAN, 0, "source_fps"), (0.0, 1, "factor")] {
+        assert_eq!(options(fps, factor, true).validate().unwrap_err().field, field);
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn a_device_without_timestamps_times_the_stages_by_its_clock() {
+    use flyhigh_engine::{EngineOptions, Internal, Model, PreciseMotion, SessionOptions};
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+        eprintln!("skipped: no adapter");
+        return;
+    };
+    let features = adapter.features() & wgpu::Features::SHADER_F16;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("host"),
+        required_features: features,
+        required_limits: wgpu::Limits::default(),
+        memory_hints: wgpu::MemoryHints::Performance,
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        trace: wgpu::Trace::Off,
+    }))
+    .expect("device");
+    let core =
+        flyhigh_engine::Engine::with_device(instance, adapter, device, queue, &EngineOptions::default()).unwrap();
+    assert!(!core.info().timestamps, "the host did not ask for timestamp queries");
+    let model =
+        Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models")).unwrap();
+    let open = |budget_ms| {
+        let session = SessionOptions {
+            internal: Internal::Size(704, 160),
+            fast_render: true,
+            linear_t: true,
+            precise_motion: PreciseMotion::Auto,
+            precise_budget_ms: budget_ms,
+            ..SessionOptions::new(1408, 320)
+        };
+        let mut s = Stream::open(&core, &model, &session, &StreamOptions::default()).unwrap();
+        s.warm_up(core.gpu()).unwrap();
+        s.report()
+    };
+    let room = open(1e6);
+    assert!(room.precise_motion && room.precise_iterations == 3, "a budget it fits keeps the most precise stage");
+    let ms = room.precise_pair_ms.expect("timed");
+    assert!(ms.is_finite() && ms > 0.0, "by the clock: {ms} ms");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn a_ladder_goes_on_to_the_next_model_and_starts_there_again() {
+    use flyhigh_engine::{EngineOptions, Model, SessionOptions};
+    let dir = std::env::temp_dir().join(format!("fh-ladder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let opts = EngineOptions { tune_cache: Some(dir.clone()), autotune: false, ..EngineOptions::default() };
+    let Ok(core) = flyhigh_engine::Engine::new(&opts) else {
+        eprintln!("skipped: no device");
+        return;
+    };
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models");
+    let models = [Model::from_dir(&root).unwrap(), Model::from_dir(&root.join("flyhighfg2s")).unwrap()];
+    let session =
+        SessionOptions { fast_render: true, linear_t: true, precise_budget_ms: 4.0, ..SessionOptions::new(W, H) };
+    let open = |core: &flyhigh_engine::Engine| {
+        Stream::open_ladder(core, &models, &session, &StreamOptions::default()).unwrap()
+    };
+    let which = |s: &Stream| (s.report().model, s.report().model_index);
+    let mut s = open(&core);
+    assert_eq!(which(&s), ("FlyHighFG".into(), 0), "the first model first");
+    let mut over = 0;
+    while s.report().model_index == 0 {
+        assert!(s.precise_probe(core.gpu()).unwrap().is_some(), "each of its stages timed");
+        s.precise_settle(core.gpu(), 9.0).unwrap();
+        over += 1;
+    }
+    assert!(over >= 2, "all its stages at this size before the next model's, not {over}");
+    assert_eq!(which(&s), ("FlyHighFG2s".into(), 1), "then the next model");
+    assert!(s.precise_probe(core.gpu()).unwrap().is_some());
+    s.precise_settle(core.gpu(), 1.0).unwrap();
+    assert!(s.precise_probe(core.gpu()).unwrap().is_none(), "kept where it fits");
+    let measured = s.measure_costs(core.gpu()).unwrap();
+    assert!(measured.pair_ms.is_some() && measured.mid_ms.is_some(), "{measured:?}");
+    let alone = |m: usize| core.estimate(&models[m], &session, &StreamOptions::default()).unwrap();
+    let times = |c: flyhigh_engine::Costs| (c.pair_ms, c.mid_ms);
+    assert_eq!(times(alone(1)), times(measured), "measured costs are kept under the model that runs");
+    assert_eq!(times(alone(0)), (None, None), "not under the first");
+    let ladder = core.estimate_ladder(&models, &session, &StreamOptions::default()).unwrap();
+    assert_eq!(times(ladder), times(measured), "the ladder's estimate is the model it starts on");
+    assert_eq!(which(&open(&core)), ("FlyHighFG2s".into(), 1), "reopened, it starts there");
+    drop(s);
+    let next = flyhigh_engine::Engine::new(&opts).unwrap();
+    assert_eq!(which(&open(&next)), ("FlyHighFG2s".into(), 1), "and so does another engine on the same cache");
+    let names: Vec<String> =
+        std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into()).collect();
+    assert!(names.iter().any(|n| n.starts_with("stages-")), "kept beside the autotune table: {names:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stream opened at the stage a warm-up kept is the stream that walked down to it: the same stage, the same bytes
+/// whether the other is still open or not, the same frames bit for bit, and the estimate of its options says those
+/// bytes, with FH_Crosswind and FH_Vernier too. The walk builds each stage while the one before still holds the small
+/// buffers' slab.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_stream_opened_where_a_warm_up_ended_is_the_one_that_walked_there() {
+    use flyhigh_engine::{Model, SessionOptions};
+    let Some(e) = engine() else { return };
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models");
+    let model = Model::from_dir(&root).unwrap();
+    let plain = SessionOptions { fast_render: true, linear_t: true, ..SessionOptions::new(W, H) };
+    let opts = StreamOptions::default();
+    let stage = |s: &Stream| {
+        let r = s.report();
+        (r.internal_width, r.internal_height, r.k, r.refine, r.static_cell, r.precise_motion, r.precise_iterations)
+    };
+    for session in [plain.clone(), SessionOptions { crosswind: true, vernier: true, ..plain }] {
+        let mut walked = Stream::open(&core, &model, &session, &opts).unwrap();
+        let mut steps = 0;
+        // the walk where no stage fits, decided without the GPU's times
+        while walked.precise_probe(&e.gpu).unwrap().is_some() {
+            walked.precise_settle(&e.gpu, 1e9).unwrap();
+            steps += 1;
+        }
+        assert!(steps >= 2, "a walk down several stages, not {steps}");
+        let mut reopened = Stream::open(&core, &model, &session, &opts).unwrap();
+        reopened.warm_up(&e.gpu).unwrap();
+        assert_eq!(stage(&reopened), stage(&walked), "opened at the stage the walk kept");
+        let bytes = walked.report().costs.bytes;
+        assert_eq!(reopened.report().costs.bytes, bytes, "the same bytes beside it");
+        let mut outs = Vec::new();
+        for s in [&mut walked, &mut reopened] {
+            let mut frames = Vec::new();
+            for i in 0..4 {
+                let slot = s.next_input(|_| false).unwrap();
+                write(&e, s, slot, &frame(4.0 * i as f32));
+                s.push(&e.gpu, slot, 40.0 * i as f64).unwrap();
+                if i > 0 {
+                    assert_eq!(s.generate(&e.gpu, 0.5, 0).unwrap(), Generated::Written);
+                    frames.push(read_output(&e, s, 0));
+                }
+            }
+            outs.push(frames);
+        }
+        assert!(outs[0] == outs[1], "the same frames bit for bit");
+        drop((walked, reopened));
+        let alone = Stream::open(&core, &model, &session, &opts).unwrap();
+        assert_eq!(alone.report().costs.bytes, bytes, "the same bytes on its own");
+        drop(alone);
+        assert_eq!(core.estimate(&model, &session, &opts).unwrap().bytes, bytes, "the estimate says them");
+    }
+}
+
+/// A stream warming up in steps on an engine whose other stream goes on making frames between them: those come out as
+/// they do alone, the warm-up keeps the stage the blocking one keeps, and no step waits on the GPU.
+#[test]
+#[ignore = "requires a GPU"]
+fn a_stream_warms_up_in_steps_while_another_on_the_engine_makes_its_frames() {
+    use flyhigh_engine::stream::Progress;
+    use flyhigh_engine::{Model, SessionOptions};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models");
+    let models = [Model::from_dir(&root).unwrap(), Model::from_dir(&root.join("flyhighfg2s")).unwrap()];
+    let other = TexOptions { iw: 128, ih: 96, fast_render: true, linear_t: true, ..TexOptions::new(W, H) };
+    let frames = 24;
+    // frame i of the other stream, then its middle once it holds two
+    let tick = |e: &Engine, b: &mut Stream, i: usize, outs: &mut Vec<Vec<u8>>| {
+        let slot = b.next_input(|_| false).unwrap();
+        write(e, b, slot, &frame(4.0 * (i % 6) as f32));
+        b.push(&e.gpu, slot, 40.0 * i as f64).unwrap();
+        if i > 0 {
+            assert_eq!(b.generate(&e.gpu, 0.5, 0).unwrap(), Generated::Written);
+            outs.push(read_output(e, b, 0));
+        }
+    };
+    let kept = |s: &Stream| {
+        let r = s.report();
+        (r.model_index, r.internal_width, r.internal_height, r.k, r.precise_motion, r.refine, r.static_cell)
+    };
+    // budgets that decide alike at any speed: no stage fits, every stage fits. The device remembers a kept stage per
+    // options: the blocking warm-up's spell out the source rate the others leave at its default, so neither starts
+    // where the other ended. The warming stream takes no frames: a small one walks fast
+    let budgets = [1e-6, 1e6];
+    let session = |budget, source_fps| SessionOptions {
+        fast_render: true,
+        linear_t: true,
+        precise_budget_ms: budget,
+        source_fps,
+        ..SessionOptions::new(W / 2, H / 2)
+    };
+    let Some(e) = engine() else { return };
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    // the other stream alone first: a second build finds the kernels this one chose
+    let mut alone = Vec::new();
+    let mut b = Stream::new(&e.gpu, &e.blob, &e.ops, other.clone(), &StreamOptions::default(), None).unwrap();
+    for i in 0..frames {
+        tick(&e, &mut b, i, &mut alone);
+    }
+    drop(b);
+    let blocked: Vec<_> = budgets
+        .iter()
+        .map(|&budget| {
+            let t = std::time::Instant::now();
+            let mut s = Stream::open_ladder(&core, &models, &session(budget, 60.0), &StreamOptions::default()).unwrap();
+            if budget < 1.0 {
+                // the blocking warm-up's walk where no stage fits, without the GPU's times: a software renderer's keep
+                // improving by more than the 2 % that ends a stage's timing for dozens of batches
+                while s.precise_probe(&e.gpu).unwrap().is_some() {
+                    s.precise_settle(&e.gpu, 1e9).unwrap();
+                }
+            } else {
+                s.warm_up(&e.gpu).unwrap();
+            }
+            (kept(&s), t.elapsed().as_secs_f64())
+        })
+        .collect();
+    for (&budget, (blocked, blocking_s)) in budgets.iter().zip(blocked) {
+        let t = std::time::Instant::now();
+        let mut a = Stream::open_ladder(&core, &models, &session(budget, 0.0), &StreamOptions::default()).unwrap();
+        let mut b = Stream::new(&e.gpu, &e.blob, &e.ops, other.clone(), &StreamOptions::default(), None).unwrap();
+        a.warm_up_begin(&e.gpu).unwrap();
+        let (mut outs, mut done, mut i, mut during, mut waits) = (Vec::new(), false, 0, 0, Vec::new());
+        while !done || i < frames {
+            if i < frames {
+                tick(&e, &mut b, i, &mut outs);
+                i += 1;
+            }
+            if !done {
+                assert!(a.push(&e.gpu, 0, 0.0).is_err(), "no frames into a stream warming up");
+                let t = std::time::Instant::now();
+                let step = a.warm_up_step(&e.gpu).unwrap();
+                if step == Progress::Waiting {
+                    waits.push(t.elapsed().as_secs_f64() * 1e3);
+                }
+                done = step == Progress::Done;
+                during += usize::from(i < frames);
+            }
+        }
+        let longest_wait = waits.iter().copied().fold(0.0, f64::max);
+        eprintln!(
+            "budget {budget}: kept {blocked:?} (blocking {blocking_s:.1} s, in steps beside the other stream {:.1} s), \
+             {during} steps among the other's frames, waits up to {longest_wait:.2} ms",
+            t.elapsed().as_secs_f64()
+        );
+        assert_eq!(kept(&a), blocked, "the stage the blocking warm-up keeps");
+        assert_eq!(outs, alone, "the other stream's frames as it makes them alone");
+        assert!(during > 0, "steps went between the other stream's frames");
+        assert!(longest_wait < 50.0, "a waiting step only looks: {longest_wait:.2} ms");
+        let slot = a.next_input(|_| false).unwrap();
+        a.push(&e.gpu, slot, 0.0).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn a_ladder_that_ends_on_flyhighfg2s_keeps_fh_crosswind_and_its_own_memory() {
     use flyhigh_engine::{Internal, Model, PreciseMotion, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models");
+    let models =
+        [Model::from_dir(&root.join("flyhighfg2")).unwrap(), Model::from_dir(&root.join("flyhighfg2s")).unwrap()];
+    // one stage a model, on a small network: short on a software device
+    let on = SessionOptions {
+        internal: Internal::Size(128, 96),
+        fast_render: true,
+        linear_t: true,
+        precise_motion: PreciseMotion::Off,
+        static_protection: None,
+        refine: false,
+        pin: false,
+        crosswind: true,
+        vernier: true,
+        ..SessionOptions::new(W, H)
+    };
+    let off = SessionOptions { crosswind: false, vernier: false, ..on.clone() };
+    let open =
+        |session: &SessionOptions| Stream::open_ladder(&core, &models, session, &StreamOptions::default()).unwrap();
+    let mut s = open(&on);
+    assert_eq!(s.report().model_index, 0);
+    // over the budget: on to the cheaper model's stage, the last, which the device keeps
+    s.precise_settle(&e.gpu, 9.0).unwrap();
+    let r = s.report();
+    assert_eq!((r.model.as_str(), r.crosswind, r.vernier), ("FlyHighFG2s", true, true));
+    for i in 0..3 {
+        write(&e, &s, i, &frame(6.0 * i as f32));
+        s.push(&e.gpu, i, i as f64 * 16.7).unwrap();
+    }
+    assert_eq!(s.generate(&e.gpu, 0.5, 0).unwrap(), Generated::Written);
+    drop(s);
+    assert_eq!(open(&on).report().model_index, 1, "reopened, it starts where that warm-up kept");
+    assert_eq!(open(&off).report().model_index, 0, "options without them have a memory of their own");
+}
+
+/// What a stream with FH_Crosswind and FH_Vernier reserves: their textures, the planes they keep of
+/// every input slot from its first pair on, and two small buffers; the estimate knows it before the stream opens.
+#[test]
+#[ignore = "requires a GPU"]
+fn the_estimate_counts_what_fh_crosswind_and_fh_vernier_keep() {
+    use flyhigh_engine::{Internal, Model, PreciseMotion, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let model = Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../models/flyhighfg2")).unwrap();
+    let off = SessionOptions {
+        internal: Internal::Size(128, 96),
+        k: 1,
+        fast_render: true,
+        linear_t: true,
+        precise_motion: PreciseMotion::Off,
+        crosswind: false,
+        vernier: false,
+        ..SessionOptions::new(W, H)
+    };
+    let on = SessionOptions { crosswind: true, vernier: true, ..off.clone() };
+    let opts = StreamOptions::default();
+    // the first build on an engine also keeps what every later one shares (the weights)
+    core.estimate(&model, &off, &opts).unwrap();
+    let (without, with) = (core.estimate(&model, &off, &opts).unwrap(), core.estimate(&model, &on, &opts).unwrap());
+    let textures = || core.report().memory.auxiliary_textures.live_bytes;
+    let before = textures();
+    let mut s = Stream::open(&core, &model, &on, &opts).unwrap();
+    let inputs = s.report().inputs;
+    for i in 0..=inputs {
+        write(&e, &s, i % inputs, &frame(6.0 * i as f32));
+        s.push(&e.gpu, i % inputs, i as f64 * 16.7).unwrap();
+        if i > 0 {
+            assert_eq!(s.generate(&e.gpu, 0.5, 0).unwrap(), Generated::Written);
+        }
+    }
+    let stage = textures() - before;
+    assert_eq!(s.report().costs.bytes, with.bytes, "the stream reserves what the estimate said");
+    let more = with.bytes - without.bytes;
+    assert!(stage > 0 && more >= stage && more - stage < 64 << 10, "{more} bytes more, {stage} of textures");
+    drop(s);
+    assert_eq!(textures(), before, "a dropped stream frees them");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn a_ladder_of_flyhighfg2_and_flyhighfg2s_keeps_the_larger_network_first() {
+    use flyhigh_engine::{Model, PreciseMotion, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    if !large_frames(&e.gpu) {
+        eprintln!("skipped: no discrete GPU");
+        return;
+    }
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models");
+    let models =
+        [Model::from_dir(&root.join("flyhighfg2")).unwrap(), Model::from_dir(&root.join("flyhighfg2s")).unwrap()];
+    let session = SessionOptions {
+        fast_render: true,
+        linear_t: true,
+        precise_motion: PreciseMotion::Off,
+        precise_budget_ms: 4.25,
+        ..SessionOptions::new(1920, 1080)
+    };
+    let mut s = Stream::open_ladder(&core, &models, &session, &StreamOptions::default()).unwrap();
+    let mut walk = vec![(s.report().model_index, s.report().internal_height)];
+    while s.precise_probe(&e.gpu).unwrap().is_some() {
+        s.precise_settle(&e.gpu, 9.0).unwrap();
+        walk.push((s.report().model_index, s.report().internal_height));
+    }
+    let first_light = walk.iter().position(|&(m, _)| m == 1).expect("FlyHighFG2s reached");
+    assert_eq!(walk[first_light], (1, 480), "FlyHighFG2s at 480 lines once FlyHighFG2 has none left there: {walk:?}");
+    assert!(walk[..first_light].iter().all(|&(m, ih)| m == 0 && ih >= 480), "{walk:?}");
+    assert!(
+        walk.contains(&(0, 352)) && walk.contains(&(1, 264)),
+        "then 352 and 264 lines, each model in turn: {walk:?}"
+    );
+    assert!(walk.windows(2).all(|w| w[0].1 >= w[1].1), "never a larger network after a smaller: {walk:?}");
+    assert_eq!(s.report().model, "FlyHighFG2s", "the last, cheapest stage");
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn k_auto_halves_static_protection_below_one_pass() {
+    use flyhigh_engine::{Anchor, Internal, Model, PreciseMotion, SessionOptions};
     let e = engine().expect("a GPU is required for this test");
     let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
     let model =
@@ -307,14 +757,23 @@ fn k_auto_halves_static_protection_below_one_pass() {
     };
     let mut s =
         Stream::open(&core, &model, &session, &StreamOptions { inputs: 0, outputs: 0, ..Default::default() }).unwrap();
-    let stage = |s: &Stream| (s.report().k, s.report().refine, s.report().static_cell);
-    assert_eq!(stage(&s), (2, true, 1));
-    for want in [(1, true, 1), (1, false, 1), (1, false, 2)] {
+    let stage = |s: &Stream| (s.report().k, s.report().refine, s.report().static_cell, s.report().anchor);
+    assert_eq!(stage(&s), (2, true, 1, Anchor::Hold));
+    for want in [
+        (1, true, 1, Anchor::Hold),
+        (1, false, 1, Anchor::Hold),
+        (1, false, 2, Anchor::Hold),
+        (1, false, 2, Anchor::Contours),
+        (1, false, 2, Anchor::Off),
+    ] {
         assert!(s.precise_probe(&e.gpu).unwrap().is_some());
         s.precise_settle(&e.gpu, 9.0).unwrap();
         assert_eq!(stage(&s), want, "over the budget: the next stage");
     }
-    assert!(s.precise_probe(&e.gpu).unwrap().is_none(), "static protection on 2 x 2 cells is the cheapest here");
+    assert!(
+        s.precise_probe(&e.gpu).unwrap().is_none(),
+        "static protection on 2 x 2 cells without FH_Anchor is the cheapest here"
+    );
     let (a, b, out) = (s.add_input(&e.gpu), s.add_input(&e.gpu), s.add_output(&e.gpu));
     s.push(&e.gpu, a, 0.0).unwrap();
     s.push(&e.gpu, b, 16.7).unwrap();
@@ -531,6 +990,166 @@ fn fast_motion_is_not_a_cut_or_a_flash() {
     assert!(first.mean > 0.08 && next.mean > 0.08, "over the cut threshold");
     assert_eq!((first.kind, next.kind), (IntervalKind::Motion, IntervalKind::Motion), "thrown after a still frame");
     assert_eq!(cut.kind, IntervalKind::Cut, "a cut in the middle of fast motion");
+}
+
+// waves or coloured blocks in picture units (the short side is 1) shifted by `dx`, each pixel the mean over its area
+fn scene(w: u32, h: u32, dx: f32, blocks: bool) -> Vec<u8> {
+    let short = w.min(h) as f32;
+    let block = |i: i32, j: i32| {
+        let hash = ((i as u32).wrapping_mul(73856093) ^ (j as u32).wrapping_mul(19349663)).wrapping_mul(2654435761);
+        [(hash >> 24) as f32, (hash >> 16 & 255) as f32, (hash >> 8 & 255) as f32]
+    };
+    // the blocks a pixel's span [a, b) covers, 40 to the short side, and how much of it each
+    let spans = |a: f32, b: f32| {
+        let (i, j) = ((a * 40.0).floor(), (b * 40.0).floor());
+        let cut = ((j / 40.0 - a) / (b - a)).clamp(0.0, 1.0);
+        [(i as i32, cut.max((i == j) as u32 as f32)), (j as i32, 1.0 - cut.max((i == j) as u32 as f32))]
+    };
+    let mut v = vec![255u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let (u, t) = (x as f32 / short - dx, y as f32 / short);
+            let o = ((y * w + x) * 4) as usize;
+            let rgb = if blocks {
+                let mut c = [0.0; 3];
+                for (i, cx) in spans(u, u + 1.0 / short) {
+                    for (j, cy) in spans(t, t + 1.0 / short) {
+                        let b = block(i, j);
+                        (0..3).for_each(|k| c[k] += cx * cy * b[k]);
+                    }
+                }
+                c
+            } else {
+                let (u, t) = (u + 0.5 / short, t + 0.5 / short);
+                let a = (u * 23.0 + t * 7.0).sin() + (t * 19.0 - u * 5.0).cos();
+                let b = ((u + t) * 31.0).sin() * (u * 11.0 - t * 13.0).cos();
+                [128.0 + 55.0 * a, 128.0 + 90.0 * b, 128.0 + 40.0 * a - 50.0 * b]
+            };
+            (0..3).for_each(|k| v[o + k] = rgb[k] as u8);
+        }
+    }
+    v
+}
+
+#[test]
+#[ignore]
+fn the_classifier_decides_alike_at_any_size_and_aspect() {
+    let Some(e) = engine() else { return };
+    let th = Thresholds {
+        cut_mean: Some(0.06),
+        hold_mean: Some(0.0033),
+        hold_max: 0.06,
+        step_after_hold: false,
+        burst: false,
+    };
+    // a pan over 0.18 of the short side (past a sixth of a portrait frame's width), the same frame again, a new scene,
+    // a slow pan in it
+    let frames = [(0.0, false), (0.18, false), (0.18, false), (0.0, true), (0.002, true)];
+    let want = [IntervalKind::Motion, IntervalKind::Hold, IntervalKind::Cut, IntervalKind::Motion];
+    let mut motion_at_1080 = Vec::new();
+    for (w, h) in [(1920, 1080), (1080, 1920), (2520, 1080), (640, 360), (2560, 1440)] {
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        let slots: Vec<_> = (0..2)
+            .map(|_| {
+                let t = e.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                let v = t.create_view(&Default::default());
+                (t, v)
+            })
+            .collect();
+        let mut c = Classifier::new(&e.gpu, th);
+        let mut got = Vec::new();
+        for (n, (dx, blocks)) in frames.into_iter().enumerate() {
+            let slot = n % 2;
+            e.gpu.queue.write_texture(
+                slots[slot].0.as_image_copy(),
+                &scene(w, h, dx, blocks),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+                size,
+            );
+            if n > 0 {
+                let prev = 1 - slot;
+                got.push(
+                    c.begin(&e.gpu, (prev, &slots[prev].1), (slot, &slots[slot].1)).unwrap().block(&e.gpu).unwrap(),
+                );
+            }
+            c.pushed(slot);
+        }
+        eprintln!("{w}x{h}: {got:?}");
+        assert_eq!(got.iter().map(|c| c.kind).collect::<Vec<_>>(), want, "{w}x{h}");
+        let motion: Vec<f64> = got.iter().map(|c| c.motion).collect();
+        if motion_at_1080.is_empty() {
+            motion_at_1080 = motion;
+            continue;
+        }
+        for (m, r) in motion.iter().zip(&motion_at_1080) {
+            assert!((m - r).abs() <= 0.2 * r + 0.5, "{w}x{h}: motion {m:.2} where 1920x1080 reads {r:.2}");
+        }
+    }
+}
+
+// a still desktop with a region whose content sits `dx` pixels along (each pixel the mean over its area), the cursor
+// at (20, 150) shown or not, and one pixel inside the region lit or not
+fn desktop(dx: f32, cursor: bool, dot: bool) -> Vec<u8> {
+    let mut v = vec![255u8; (W * H * 4) as usize];
+    let picture = |x: f32, y: f32| 90.0 + 60.0 * (x * 0.11).sin() * (y * 0.07).cos();
+    for y in 0..H {
+        for x in 0..W {
+            let o = ((y * W + x) * 4) as usize;
+            let inside = (64..192).contains(&x) && (32..128).contains(&y);
+            let value = if inside {
+                let (a, b) = (x as f32 - dx, x as f32 - dx + 1.0);
+                // a column of 8 px wide bars, its integral over the pixel's span
+                let bars = |u: f32| (u / 8.0).floor() * 4.0 + (u % 8.0).min(4.0);
+                (bars(b) - bars(a)) * 120.0 + picture(x as f32, y as f32) * 0.5
+            } else if cursor && (20..24).contains(&x) && (150..166).contains(&y) {
+                250.0
+            } else {
+                30.0 + ((x / 16 + y / 16) % 2) as f32 * 20.0
+            };
+            v[o..o + 3].fill(value as u8);
+        }
+    }
+    if dot {
+        let o = ((77 * W + 141) * 4) as usize;
+        v[o] ^= 0x40;
+    }
+    v
+}
+
+#[test]
+#[ignore]
+fn the_exact_held_test_finds_any_change_in_its_region_and_nothing_outside() {
+    let Some(e) = engine() else { return };
+    // held frames on: the change after a held drawing would be shown as drawn, the change after a repeat is not
+    let opts = StreamOptions { held_frames: Some(HeldFrames::default()), ..Default::default() };
+    let mut s = Stream::new(&e.gpu, &e.blob, &e.ops, TexOptions::new(W, H), &opts, None).unwrap();
+    assert!(s.set_held_test(HeldTest { region: Some([200, 0, 64, 10]), exact: Some(0) }).is_err(), "past the right");
+    s.set_held_test(HeldTest { region: Some([64, 32, 128, 96]), exact: Some(0) }).unwrap();
+    let accepted = desktop(0.0, false, false);
+    write(&e, &s, 0, &accepted);
+    let kind = |s: &mut Stream, frame: &[u8]| {
+        write(&e, s, 1, frame);
+        s.classify(&e.gpu, 0, 1).unwrap().block(&e.gpu).unwrap().kind
+    };
+    assert_eq!(kind(&mut s, &accepted), IntervalKind::Hold, "the same frame again");
+    assert_eq!(kind(&mut s, &desktop(0.0, true, false)), IntervalKind::Hold, "only the cursor outside changed");
+    assert_eq!(kind(&mut s, &desktop(0.0, false, true)), IntervalKind::Motion, "one pixel of the region changed");
+    assert_eq!(kind(&mut s, &desktop(0.3, false, false)), IntervalKind::Motion, "the region's picture moved 0.3 px");
+    s.set_held_test(HeldTest { region: None, exact: Some(0) }).unwrap();
+    assert_eq!(kind(&mut s, &desktop(0.0, true, false)), IntervalKind::Motion, "the whole frame: the cursor counts");
+    s.set_held_test(HeldTest { region: None, exact: Some(1) }).unwrap();
+    assert_eq!(kind(&mut s, &desktop(0.0, true, false)), IntervalKind::Motion, "over the noise level");
+    s.set_held_test(HeldTest::default()).unwrap();
+    assert_eq!(kind(&mut s, &accepted), IntervalKind::Hold, "the sampled test of held_frames");
 }
 
 #[test]
@@ -880,7 +1499,8 @@ fn frames_do_not_depend_on_the_pairs_left_out() {
     };
     let left_out = |i: u32| matches!(i, 2 | 3 | 6 | 7 | 8 | 12);
     for (fast, small) in [(true, true), (false, true), (false, false)] {
-        let mut opts = TexOptions::new(W, H);
+        // FH_Anchor counts only the pairs the network runs on: it needs their motion
+        let mut opts = TexOptions { anchor: false, ..TexOptions::new(W, H) };
         opts.keep_static = true;
         opts.static_frames = 3;
         opts.fast_render = fast;
@@ -954,4 +1574,256 @@ fn the_report_says_which_render_decisions_are_in_effect() {
     let model = Model::from_dir(&models.join("flyhighfg2")).unwrap();
     let session = flyhigh_engine::Session::new(&core, &model, &fast).unwrap().report();
     assert!(!session.contrail, "a Core session cannot tell which pair came before");
+}
+
+/// What `gpu_times` tells a host a source frame costs, its pair and (factor - 1) in-betweens, is what the GPU spends
+/// on it: the push and every in-between timed and awaited. With `linear_t`, and on FlyHighFG2's exact render, the
+/// t-dependent network runs once a pair with the first in-between.
+#[test]
+#[ignore = "requires a GPU"]
+fn the_gpu_times_of_a_source_frame_add_up_to_its_work() {
+    use flyhigh_engine::{Model, PreciseMotion, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    // a software device's times are the CPU's, shared with whatever else runs: some ten per cent apart run to run
+    if !e.gpu.timestamps || e.gpu.adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        eprintln!("skipped: no GPU timestamps");
+        return;
+    }
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models");
+    let model = Model::from_dir(&root.join("flyhighfg2")).unwrap();
+    let n = 4u32;
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    for fast in [true, false] {
+        let session = SessionOptions {
+            fast_render: fast,
+            linear_t: fast,
+            precise_motion: PreciseMotion::Off,
+            ..SessionOptions::new(W, H)
+        };
+        let opts = StreamOptions { outputs: n - 1, ..Default::default() };
+        let mut s = Stream::open(&core, &model, &session, &opts).unwrap();
+        for slot in 0..4 {
+            write(&e, &s, slot, &frame(6.0 * slot as f32));
+        }
+        // every other source frame timed and awaited, the ones between told by `gpu_times`
+        s.set_gpu_timing(true);
+        let (mut spent, mut pairs, mut mids, mut seen) = (Vec::new(), Vec::new(), Vec::new(), (0, 0));
+        for i in 0..28 {
+            let pts = i as f64 * 16.7;
+            if i % 2 == 0 {
+                let mut runs: Vec<_> = s.push_timed(&e.gpu, i % 4, pts).unwrap().1.into_iter().collect();
+                for f in (1..n).filter(|_| i > 0) {
+                    runs.extend(s.generate_timed(&e.gpu, f as f32 / n as f32, (f - 1) as usize).unwrap().1);
+                }
+                let ms: f64 = runs.into_iter().map(|r| r.block(&e.gpu)).sum();
+                if i >= 8 {
+                    spent.push(ms);
+                }
+                continue;
+            }
+            s.push(&e.gpu, i % 4, pts).unwrap();
+            for f in 1..n {
+                s.generate(&e.gpu, f as f32 / n as f32, (f - 1) as usize).unwrap();
+            }
+            e.gpu.wait();
+            let t = s.gpu_times(&e.gpu);
+            if i >= 8 && t.pairs > seen.0 {
+                pairs.push(t.pair_ms.unwrap());
+            }
+            if i >= 8 && t.mids > seen.1 {
+                mids.push(t.mid_ms.unwrap());
+            }
+            seen = (t.pairs, t.mids);
+        }
+        let (told, total) = (median(pairs) + f64::from(n - 1) * median(mids), median(spent));
+        assert!((told / total - 1.0).abs() < 0.1, "fast render {fast}: told {told:.3} ms, spent {total:.3}");
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn a_pair_pushed_in_slices_gives_the_frames_of_a_whole_pair() {
+    use flyhigh_engine::{Internal, Model, PreciseMotion, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let models = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models");
+    // a moving picture under a still overlay, so static protection and the state carried between pairs take part
+    let picture = |i: u32| -> Vec<u8> {
+        let mut v = vec![0u8; (W * H * 4) as usize];
+        for y in 0..H {
+            for x in 0..W {
+                let o = ((y * W + x) * 4) as usize;
+                let u = (x as f32 - i as f32 * 5.0) * 0.09;
+                let on = (40..120).contains(&x) && (20..60).contains(&y) && (x / 3 + y / 2) % 2 == 0;
+                v[o] = if on { 235 } else { (128.0 + 100.0 * u.sin()) as u8 };
+                v[o + 1] = (128.0 + 90.0 * (u * 0.7 + y as f32 * 0.09).cos()) as u8;
+                v[o + 2] = (128.0 + 80.0 * (y as f32 * 0.13 + u * 0.3).sin()) as u8;
+                v[o + 3] = 255;
+            }
+        }
+        v
+    };
+    // FH_Crosswind and FH_Vernier read planes the pair makes
+    for (dir, fast, shifts) in [("flyhighfg2", true, true), ("flyhighfg2", false, false), ("", true, false)] {
+        let model = Model::from_dir(&models.join(dir)).unwrap();
+        let session = SessionOptions {
+            internal: Internal::Size(128, 96),
+            k: 1,
+            fast_render: fast,
+            linear_t: fast,
+            precise_motion: PreciseMotion::Off,
+            crosswind: shifts,
+            vernier: shifts,
+            ..SessionOptions::new(W, H)
+        };
+        let frames = |slices: u32| {
+            let mut s = Stream::open(&core, &model, &session, &StreamOptions::default()).unwrap();
+            s.set_pair_slices(slices);
+            let (mut out, mut costs) = (Vec::new(), Vec::new());
+            for i in 0..14u32 {
+                let slot = (i % 3) as usize;
+                write(&e, &s, slot, &picture(i));
+                let pts = i as f64 * 41.7;
+                // a timed run resolves once the last slice is out: blocked on after the generate
+                let run = if i % 3 == 1 {
+                    s.push_timed(&e.gpu, slot, pts).unwrap().1
+                } else {
+                    s.push(&e.gpu, slot, pts).unwrap();
+                    None
+                };
+                match i % 4 {
+                    1 => {
+                        while s.slices_left() > 0 {
+                            s.slice();
+                        }
+                    }
+                    2 => {
+                        s.slice();
+                    }
+                    3 if i == 7 => {
+                        // a seek with slices left: they go first, so later pairs see the state of a whole one
+                        s.reset();
+                        costs.push(run.map(|r| r.block(&e.gpu)));
+                        continue;
+                    }
+                    // the generate submits the slices left first
+                    _ => {}
+                }
+                if s.report().pushed >= 2 {
+                    for (o, t) in [(0, 0.25), (1, 0.75)] {
+                        assert_eq!(s.generate(&e.gpu, t, o).unwrap(), Generated::Written);
+                        out.push(read_output(&e, &s, o));
+                    }
+                }
+                costs.push(run.map(|r| r.block(&e.gpu)));
+            }
+            (out, costs, s.report())
+        };
+        let (whole, _, _) = frames(1);
+        let (sliced, costs, report) = frames(5);
+        assert_eq!((report.crosswind, report.vernier), (shifts, shifts));
+        assert_eq!(whole.len(), sliced.len());
+        for (i, (a, b)) in whole.iter().zip(&sliced).enumerate() {
+            assert!(a == b, "frame {i} of a sliced pair differs ({dir:?}, fast render {fast})");
+        }
+        assert!(report.counters.pairs_sliced >= 10, "{:?}", report.counters);
+        assert_eq!(report.pair_slices, 5);
+        if e.gpu.timestamps {
+            assert!(report.slice_costs, "the first sliced pair measured what each step costs");
+            assert!(
+                costs.iter().flatten().any(|ms| ms.is_finite() && *ms > 0.0),
+                "a timed sliced push times all its slices: {costs:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn the_global_match_in_parts_gives_the_frames_of_one_dispatch() {
+    use flyhigh_engine::{Internal, Model, PreciseMotion, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let models = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models");
+    let model = Model::from_dir(&models.join("flyhighfg2")).unwrap();
+    // 48 x 24 cells of 16 px: enough workgroups for the match to run in two parts
+    let (w, h) = (768u32, 384u32);
+    let picture = |i: u32| -> Vec<u8> {
+        let mut v = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let o = ((y * w + x) * 4) as usize;
+                let u = (x as f32 - i as f32 * 7.0) * 0.06;
+                v[o..o + 4].copy_from_slice(&[
+                    (128.0 + 100.0 * u.sin()) as u8,
+                    (128.0 + 90.0 * (u * 0.7 + y as f32 * 0.05).cos()) as u8,
+                    (128.0 + 80.0 * (y as f32 * 0.09 + u * 0.3).sin()) as u8,
+                    255,
+                ]);
+            }
+        }
+        v
+    };
+    let session = SessionOptions {
+        internal: Internal::Frame,
+        k: 1,
+        fast_render: true,
+        linear_t: true,
+        precise_motion: PreciseMotion::Off,
+        ..SessionOptions::new(w, h)
+    };
+    let frames = |slices: u32| {
+        let mut s = Stream::open(&core, &model, &session, &StreamOptions::default()).unwrap();
+        s.set_pair_slices(slices);
+        let mut out = Vec::new();
+        for i in 0..5u32 {
+            let slot = (i % 3) as usize;
+            let tex = s.input_texture(slot);
+            e.gpu.queue.write_texture(
+                tex.as_image_copy(),
+                &picture(i),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
+                tex.size(),
+            );
+            s.push(&e.gpu, slot, i as f64 * 41.7).unwrap();
+            while s.slices_left() > 0 {
+                s.slice();
+            }
+            if i > 0 {
+                assert_eq!(s.generate(&e.gpu, 0.5, 0).unwrap(), Generated::Written);
+                let stage = e.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: (w * h * 4) as u64,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let mut enc = e.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+                enc.copy_texture_to_buffer(
+                    s.output_texture(0).as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &stage,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(w * 4),
+                            rows_per_image: None,
+                        },
+                    },
+                    s.output_texture(0).size(),
+                );
+                e.gpu.queue.submit(Some(enc.finish()));
+                out.push(Readback::new(stage, Box::new(|d: &[u8]| d.to_vec()), None).block(&e.gpu).unwrap());
+            }
+        }
+        (out, s.report().counters.pairs_sliced)
+    };
+    let (whole, _) = frames(1);
+    let (parts, sliced) = frames(6);
+    assert_eq!(sliced, 4, "every pair went out in slices");
+    for (i, (a, b)) in whole.iter().zip(&parts).enumerate() {
+        assert!(a == b, "frame {i}: the match in parts differs from one dispatch");
+    }
 }

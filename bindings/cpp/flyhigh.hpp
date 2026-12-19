@@ -153,7 +153,7 @@ public:
         return detail::options<FhSessionOptions>(fh_session_options_init, "fh_session_options_init", width, height);
     }
     Session(const Engine& e, const Model& m, const FhSessionOptions& o)
-        : h_(fh_session_create(e.get(), m.get(), &o)), w_(o.width), hgt_(o.height) {
+        : h_(fh_session_create(e.get(), m.get(), &o)), w_(o.width), hgt_(o.height), px_(o.frame_format == 1 ? 8 : 4) {
         if (!h_) throw detail::last("fh_session_create");
     }
     FhSession* get() const { return h_.get(); }
@@ -166,8 +166,9 @@ public:
     /// The protection mask (protection_mask): width * height bytes, 0 interpolates; from the next pair.
     void writeMask(const uint8_t* mask, size_t len) { detail::check(fh_session_write_mask(h_.get(), mask, len), "fh_session_write_mask"); }
     void writeMask(const std::vector<uint8_t>& mask) { writeMask(mask.data(), mask.size()); }
+    /// RGBA8 bytes, or the texels of HDR frames (`frame_format`).
     std::vector<uint8_t> read(uint32_t slot) const {
-        std::vector<uint8_t> v(static_cast<size_t>(w_) * hgt_ * 4);
+        std::vector<uint8_t> v(static_cast<size_t>(w_) * hgt_ * px_);
         detail::check(fh_session_read_rgba(h_.get(), slot, v.data(), v.size()), "fh_session_read_rgba");
         return v;
     }
@@ -192,7 +193,7 @@ public:
 
 private:
     Handle<FhSession, fh_session_destroy> h_;
-    uint32_t w_, hgt_;
+    uint32_t w_, hgt_, px_;
 };
 
 /// Frames with timestamps in, intervals out (ARCHITECTURE.md).
@@ -202,7 +203,8 @@ public:
         return detail::options<FhStreamOptions>(fh_stream_options_init, "fh_stream_options_init");
     }
     Stream(const Engine& e, const Model& m, const FhSessionOptions& so, const FhStreamOptions& o)
-        : e_(e.get()), h_(fh_stream_create(e.get(), m.get(), &so, &o)), w_(so.width), hgt_(so.height) {
+        : e_(e.get()), h_(fh_stream_create(e.get(), m.get(), &so, &o)), w_(so.width), hgt_(so.height),
+          px_(so.frame_format == 1 ? 8 : 4) {
         if (!h_) throw detail::last("fh_stream_create");
     }
     FhStream* get() const { return h_.get(); }
@@ -236,13 +238,24 @@ public:
         detail::check(fh_stream_push_idle(h_.get(), e_, slot, pts, &p), "fh_stream_push_idle");
         return p;
     }
+    /// The pair stage of the pushes from now on in `n` slices (`Pacer::pairSlices()`; 1 = whole): `push` submits the
+    /// first, `slice` one more per display tick after the present and returns the slices left.
+    void setPairSlices(uint32_t n) { detail::check(fh_stream_set_pair_slices(h_.get(), n), "fh_stream_set_pair_slices"); }
+    /// A region (w or h 0 = the whole frame) and, with exact 0..255, every pixel of it compared (-1 = sampled test).
+    void setHeldTest(uint32_t x, uint32_t y, uint32_t w, uint32_t h, int exact) {
+        detail::check(fh_stream_set_held_test(h_.get(), x, y, w, h, exact), "fh_stream_set_held_test");
+    }
+    uint32_t slice() { return static_cast<uint32_t>(detail::check(fh_stream_slice(h_.get()), "fh_stream_slice")); }
+    uint32_t slicesLeft() const {
+        return static_cast<uint32_t>(detail::check(fh_stream_slices_left(h_.get()), "fh_stream_slices_left"));
+    }
     void resolveStats() { detail::check(fh_stream_resolve_stats(h_.get(), e_), "fh_stream_resolve_stats"); }
     bool realReplaced() const { return detail::check(fh_stream_real_replaced(h_.get()), "fh_stream_real_replaced") != 0; }
     /// true when the output slot holds the frame; false when the source frame is enough (t 0 with no re-timing, or a
     /// held frame in video mode).
     bool generate(float t, uint32_t out) { return detail::check(fh_stream_generate(h_.get(), e_, t, out), "fh_stream_generate") == 1; }
     std::vector<uint8_t> read(uint32_t out) const {
-        std::vector<uint8_t> v(static_cast<size_t>(w_) * hgt_ * 4);
+        std::vector<uint8_t> v(static_cast<size_t>(w_) * hgt_ * px_);
         detail::check(fh_stream_read_rgba(h_.get(), e_, out, v.data(), v.size()), "fh_stream_read_rgba");
         return v;
     }
@@ -282,7 +295,7 @@ public:
 private:
     const FhEngine* e_;
     Handle<FhStream, fh_stream_destroy> h_;
-    uint32_t w_, hgt_;
+    uint32_t w_, hgt_, px_;
 };
 
 /// The CPU convenience: source frames in, the frames to display out, in order, each as RGBA8 bytes. It uploads and
@@ -411,6 +424,10 @@ public:
     double deadline(uint64_t request) const { return fh_pacer_request_deadline(h_.get(), request); }
     /// After `sourceFrame`: whether the pair that frame closed will be generated from; false: `Stream::pushIdle`.
     bool wantsPair() const { return detail::check(fh_pacer_wants_pair(h_.get()), "fh_pacer_wants_pair") == 1; }
+    /// After `sourceFrame`: the slices to cut the new pair into (`Stream::setPairSlices`), 1 = whole.
+    uint32_t pairSlices() const {
+        return static_cast<uint32_t>(detail::check(fh_pacer_pair_slices(h_.get()), "fh_pacer_pair_slices"));
+    }
     /// stage 0 pair, 1 mid, 2 present; false when ignored inside the settle window.
     bool costSample(double now, uint32_t stage, double ms) {
         return detail::check(fh_pacer_cost_sample(h_.get(), now, stage, ms), "fh_pacer_cost_sample") == 1;

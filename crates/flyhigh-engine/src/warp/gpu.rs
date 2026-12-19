@@ -40,10 +40,11 @@ impl Level {
     }
 }
 
-/// The camera warp of a Stream (`Stream::set_warp_options`), changeable at any time; the warp itself starts with the
-/// first mouse input. Screen-locked blocks (a weapon, a HUD) are kept in place while the world turns: a block is
-/// locked when the camera turn explains it worse than standing still and it barely changed in place, on
-/// `lock_confirm` moving pairs in a row. Blocks the host protects (`SessionOptions::protection_mask`) are always kept.
+/// Experimental: the camera warp does not hold up in real play yet. Its options (`Stream::set_warp_options`) can change
+/// at any time; the warp itself starts with the first mouse input. Screen-locked blocks (a weapon, a HUD) are kept in
+/// place while the world turns: a block is locked when the camera turn explains it worse than standing still and it
+/// barely changed in place, on `lock_confirm` moving pairs in a row. Blocks the host protects
+/// (`SessionOptions::protection_mask`) are always kept.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize, Options)]
 #[serde(default, deny_unknown_fields)]
 pub struct WarpOptions {

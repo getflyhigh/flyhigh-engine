@@ -123,6 +123,14 @@ impl FhPacer {
         self.pacer.wants_pair()
     }
 
+    /// After `sourceFrame`: the slices to cut the new pair into (`stream.setPairSlices`), 1 = whole (always without
+    /// the `slicePair` option). Above 1 submit one slice per tick after the present (`stream.slice()`) and call
+    /// `pairReady` when the last is out; the pair's in-betweens wait for it.
+    #[wasm_bindgen(js_name = pairSlices)]
+    pub fn pair_slices(&self) -> u32 {
+        self.pacer.pair_slices()
+    }
+
     /// The host generated (submitted) the frame of request `request` into output slot `output`.
     pub fn generated(&mut self, now: f64, request: f64, output: u32) {
         self.pacer.generated(now, request as u64, Frame::Output(output));

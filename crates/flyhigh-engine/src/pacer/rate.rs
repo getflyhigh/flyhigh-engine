@@ -207,7 +207,8 @@ pub fn resolve_output_rate(i: &RateInputs) -> OutputPlan {
     if i.mode == RateMode::DisplayHz && i.limit_to_display && !i.strict_ceiling && !fill_panel {
         if let Some(n) = display_multiple(source_hz, d.display_hz) {
             let even = n as f64 * source_hz;
-            if even <= d.capacity_hz * (1.0 + CADENCE_TOLERANCE) && even <= compute_capacity.min(runtime_capacity) {
+            let over = (d.capacity_hz * CADENCE_TOLERANCE).min(CADENCE_SLIP_HZ);
+            if even - d.capacity_hz <= over && even <= compute_capacity.min(runtime_capacity) {
                 output = even;
             }
         }
@@ -308,6 +309,10 @@ pub struct AutoPolicy {
 /// How near a whole multiple of the source rate the display rate must be for Auto to keep to the display's cadence
 /// (23.976 fps on 240 Hz is 0.1 % off 10x).
 pub const CADENCE_TOLERANCE: f64 = 0.01;
+/// `DisplayHz`: the frames a second its whole multiple may run over the display, each a tick with two frames for it.
+/// Within `CADENCE_TOLERANCE` alone a fast display's near multiples run several over (24 fps on 500 Hz is 0.8 % off
+/// 21x, 504 a second).
+pub const CADENCE_SLIP_HZ: f64 = 1.0;
 
 /// n when the display runs at n times the source rate (n >= 2, within `CADENCE_TOLERANCE`), else None (60 fps on
 /// 144 Hz: no factor lands evenly).
@@ -488,13 +493,16 @@ impl Identity {
 }
 
 /// Holds the output grid on one plan until a different one has been proposed 16 source frames in a row, so cost
-/// jitter does not restart the output clock.
+/// jitter does not restart the output clock. Once the held plan's in-betweens no longer fit the GPU on the source frames
+/// it counts on, a lower rate the costs ask for is taken at once and on the same clock, its slots a longer step apart
+/// from the next one on: the held plan would give up every interval's in-betweens until then.
 #[derive(Default, Debug, Clone)]
 pub struct RateStabilizer {
     identity: Option<Identity>,
     snapshot: Option<OutputPlan>,
     candidate: Option<Identity>,
     candidate_samples: u32,
+    unfit: bool,
 }
 
 impl RateStabilizer {
@@ -547,14 +555,25 @@ impl RateStabilizer {
                 self.candidate_samples = 1;
             }
         }
-        if self.candidate_samples < Self::TRANSITION_SAMPLES {
+        let forced = self.unfit
+            && previous.state == RateState::Active
+            && next.state == RateState::Active
+            && next.clamp == Some(ClampReason::Gpu)
+            && next.output_hz < previous.output_hz;
+        if self.candidate_samples < Self::TRANSITION_SAMPLES && !forced {
             return (self.stable(plan), false);
         }
         self.identity = Some(next);
         self.snapshot = Some(plan.clone());
         self.candidate = None;
         self.candidate_samples = 0;
-        (plan, true)
+        self.unfit = false;
+        (plan, !forced)
+    }
+
+    /// Whether the last interval's in-betweens fit the GPU, on a grid whose ticks keep to the source frames.
+    pub fn note_fit(&mut self, fits: bool) {
+        self.unfit = !fits;
     }
 
     pub fn snapshot(&self) -> Option<&OutputPlan> {

@@ -32,7 +32,7 @@ fn session_options_validate() {
     let tiny = SessionOptions { internal: Internal::Size(16, 16), ..SessionOptions::new(W, H) };
     assert_eq!(tiny.validate().unwrap_err().field, "internal");
     let sp = SessionOptions {
-        static_protection: Some(StaticProtection { frames: 0, tolerance: 4, cell: 1 }),
+        static_protection: Some(StaticProtection { frames: 0, tolerance: 4, cell: 1, ..Default::default() }),
         ..SessionOptions::new(W, H)
     };
     assert_eq!(sp.validate().unwrap_err().field, "static_protection");
@@ -306,7 +306,7 @@ fn nearest_source_keeps_what_static_protection_holds() {
     let run = |nearest_source: bool| -> f64 {
         let opts = SessionOptions {
             nearest_source,
-            static_protection: Some(StaticProtection { frames: 8, tolerance: 4, cell: 1 }),
+            static_protection: Some(StaticProtection { frames: 8, tolerance: 4, cell: 1, ..Default::default() }),
             ..SessionOptions::new(w, h)
         };
         let mut s = Session::new(&e, &m, &opts).unwrap();

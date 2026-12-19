@@ -1,6 +1,7 @@
 enable f16;
 // FH_Anchor, the motion around each 1/8 cell of the pair flow, A to B in the frame's pixels: the mean over about 120
-// frame pixels weighted by the motion's own length, so what moves leads it and a HUD the network already holds does not
+// pixels of a 1080-line frame weighted by the motion's own length, so what moves leads it and a HUD the network
+// already holds does not
 struct P { h: u32, w: u32, c0: u32, step: i32, sx: f32, sy: f32, _a: u32, _b: u32 };
 @group(0) @binding(0) var<storage, read> flow: array<f16>;   // to A (x, y), to B (x, y)
 @group(0) @binding(1) var<storage, read_write> outp: array<f16>;   // [2][h][w]

@@ -44,18 +44,19 @@ struct D3d {
 }
 
 impl D3d {
-    /// On the engine's own GPU: a shared handle from another adapter fails to import, reported as out of memory.
+    /// On the engine's own GPU: a texture of another one is refused (`a_texture_of_another_gpu_is_refused_...`).
     fn new(engine: &wgpu::AdapterInfo) -> Option<D3d> {
-        let adapter = unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-            (0..).map_while(|i| factory.EnumAdapters1(i).ok()).find(|a: &IDXGIAdapter1| {
-                a.GetDesc1().is_ok_and(|d| d.VendorId == engine.vendor && d.DeviceId == engine.device)
-            })?
-        };
+        let adapter = adapters().into_iter().find(|a: &IDXGIAdapter1| {
+            unsafe { a.GetDesc1() }.is_ok_and(|d| d.VendorId == engine.vendor && d.DeviceId == engine.device)
+        })?;
+        D3d::on(&adapter)
+    }
+
+    fn on(adapter: &IDXGIAdapter1) -> Option<D3d> {
         let (mut device, mut ctx) = (None, None);
         unsafe {
             D3D11CreateDevice(
-                &adapter,
+                adapter,
                 D3D_DRIVER_TYPE_UNKNOWN,
                 windows::Win32::Foundation::HMODULE::default(),
                 D3D11_CREATE_DEVICE_FLAG(0),
@@ -363,4 +364,74 @@ fn writes(backend: wgpu::Backends) {
     let small = engine.gpu().output_texture(64, 64);
     assert!(s.add_output_texture(small).is_err(), "an output of another size is refused");
     assert!(s.add_output_texture(engine.gpu().input_texture(W, H)).is_err(), "an input-class texture is no output");
+}
+
+fn adapters() -> Vec<IDXGIAdapter1> {
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return Vec::new() };
+    (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()).collect()
+}
+
+/// The selector of a DXGI adapter's LUID, as `EngineOptions::adapter` takes it.
+fn luid_of(adapter: &IDXGIAdapter1) -> String {
+    let l = unsafe { adapter.GetDesc1() }.expect("GetDesc1").AdapterLuid;
+    format!("luid:{:08x}{:08x}", l.HighPart as u32, l.LowPart)
+}
+
+/// A host that has a D3D11 device puts the engine on the same GPU by the device's LUID, through either backend that
+/// reaches it, and imports its textures.
+#[test]
+#[ignore]
+fn the_engine_runs_on_the_gpu_a_luid_names() {
+    for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12] {
+        for adapter in adapters() {
+            let luid = luid_of(&adapter);
+            let opts =
+                EngineOptions { backend: Some(backend), adapter: Some(luid.clone()), ..EngineOptions::default() };
+            let engine = match Engine::new(&opts) {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("{backend:?} {luid}: no engine ({e:#})");
+                    continue;
+                }
+            };
+            let info = engine.info();
+            eprintln!("{backend:?} {luid}: {} ({:?})", info.name, info.adapter);
+            assert_eq!(info.adapter.selector, luid, "the engine is on the GPU the LUID names and reports it");
+            let Some(d3d) = D3d::on(&adapter) else { continue };
+            if !d3d11_import_supported(&engine) {
+                continue;
+            }
+            let (_keep, handle) = d3d.shared(&frame(0.0));
+            // SAFETY: a live shared rgba8 texture of this size, kept alive by `_keep`
+            let tex = unsafe { d3d11_shared_texture(&engine, handle, &SharedTexture::rgba8(W, H)) };
+            assert!(read(&engine, &tex.expect("import on the same GPU")) == frame(0.0));
+        }
+    }
+}
+
+/// A texture of another GPU than the engine's is refused with both GPUs named, not imported into garbage or an
+/// out-of-memory error. Needs two adapters (a GPU and WARP, the software one, count).
+#[test]
+#[ignore]
+fn a_texture_of_another_gpu_is_refused_with_both_named() {
+    let all = adapters();
+    let Some((theirs, ours)) = all.iter().find_map(|a| Some((a, all.iter().find(|b| luid_of(b) != luid_of(a))?)))
+    else {
+        eprintln!("skipped: one adapter");
+        return;
+    };
+    for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12] {
+        let opts = EngineOptions { backend: Some(backend), adapter: Some(luid_of(ours)), ..EngineOptions::default() };
+        let (Ok(engine), Some(d3d)) = (Engine::new(&opts), D3d::on(theirs)) else { continue };
+        if !d3d11_import_supported(&engine) {
+            continue;
+        }
+        let (_keep, handle) = d3d.shared(&frame(0.0));
+        // SAFETY: a live shared rgba8 texture of this size on the other GPU, kept alive by `_keep`
+        let err = unsafe { d3d11_shared_texture(&engine, handle, &SharedTexture::rgba8(W, H)) }.unwrap_err();
+        let message = format!("{err:#}");
+        eprintln!("{backend:?}: {message}");
+        assert!(message.contains("another GPU"), "{message}");
+        assert!(message.contains(&luid_of(theirs)[5..]) && message.contains(&luid_of(ours)[5..]), "{message}");
+    }
 }

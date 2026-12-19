@@ -55,7 +55,8 @@ impl Gpu {
         }
         let p = ChannelCopyParams { hw2: plane, ctot: acc, e: ends, o: offs, dst0, s: scl, _a: 0, _b: 0, _c: 0, _d: 0 };
         let bufs: Vec<&Buffer> = (0..7).map(|k| if k < ins.len() { &*ins[k].buf } else { &*self.zero }).collect();
-        self.compute_step(kernel, &bufs, bytemuck::bytes_of(&p), out, ((acc * plane).div_ceil(256), 1, 1))
+        let groups = crate::ops::step::workgroups_1d((acc * plane).div_ceil(256));
+        self.compute_step(kernel, &bufs, bytemuck::bytes_of(&p), out, groups)
     }
     pub fn slice(&self, x: &Tensor, a: u32, b: u32) -> OpOutput {
         (x.view(a, b), vec![])

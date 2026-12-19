@@ -54,7 +54,7 @@ impl Gpu {
         assert!(fa.h == fb.h && fa.w == fb.w, "gmatch of {}x{} against {}x{}", fa.h, fa.w, fb.h, fb.w);
         let cells = fa.h * fa.w;
         let out = self.alloc((6 * cells) as usize);
-        let p = crate::ops::params::GmatchParams { c: fa.c, h: fa.h, w: fa.w, _a: 0, s, _b: 0, _c: 0, _d: 0 };
+        let p = crate::ops::params::GmatchParams { c: fa.c, h: fa.h, w: fa.w, x0: 0, s, _b: 0, _c: 0, _d: 0 };
         let st =
             self.compute_step("gmatch", &[&fa.buf, &fb.buf], bytemuck::bytes_of(&p), &out, (cells.div_ceil(16), 2, 1));
         (Tensor { buf: out, c: 6, h: fa.h, w: fa.w, c0: 0, scale: 1.0 }, vec![st])

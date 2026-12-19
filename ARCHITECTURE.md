@@ -131,24 +131,30 @@ look like.
 - **Video.** One source frame of lookahead: `push` runs the pair in the "next" context and the interval returned is
   the one that started two frames back. Cadence re-timing needs it; the statistics of the newest pair come back
   asynchronously (`stats_pending`). Two rotating pair contexts, three with cadence.
-- **Classification.** The two frames are sampled on a 48 x 27 grid (`classify.wgsl`); a mean below `held_frames.mean`
-  with every cell below `held_frames.max` is a hold. How much two frames differ does not tell a cut from fast motion, so
-  a pair that can be a cut or a flash is searched for movement: both frames averaged on a 96 x 54 grid
-  (`classify_cells.wgsl`), each 8 x 6 tile of one found in the other within a sixth of the width and over a fifth of
-  the height, both ways (`classify_move.wgsl`), then the tiles found nowhere and the changed tiles that moved unlike
-  every neighbour counted, among all tiles and among those with a texture (`classify_sum.wgsl`): a flat tile is found
-  anywhere in a flat background and says nothing. A pair above `scene_cut.threshold` is a cut when the share of
+- **Classification.** The two frames are sampled on a grid of square cells, 27 across the short side (48 x 27 at 16:9; a
+  portrait frame is read transposed, so it gets the same grid as its landscape twin), each read covering the same share
+  of the picture at any size: 2 x 2 texels at 1080 lines, more reads on a larger frame, on a smaller one a single
+  bilinear read placed off a texel centre so that it averages as much, down to the nearest texel (`classify.wgsl`). A
+  mean below `held_frames.mean` with every cell below `held_frames.max` is a hold. A host can narrow the held test to a
+  region (`Stream::set_held_test`; the cells whose centres lie in it) and make it exact for a capture: every pixel of
+  the region in both frames read (`classify_exact.wgsl`, 64 x 64 pixels a workgroup, which stop once one change over the
+  noise level is found), a repeat only when none is; the change after such a repeat stays motion. How much two frames
+  differ does not tell a cut from fast motion, so a pair that can be a cut or a flash is searched for movement: both
+  frames averaged on a grid twice as fine (96 x 54 at 16:9, `classify_cells.wgsl`), each 8 x 6 tile of one found in the
+  other within 16 cells along the long side and 12 across the short one (a sixth of the width and over a fifth of the
+  height at 16:9), both ways (`classify_move.wgsl`), then the tiles found nowhere and the changed tiles that moved
+  unlike every neighbour counted, among all tiles and among those with a texture (`classify_sum.wgsl`): a flat tile is
+  found anywhere in a flat background and says nothing. A pair above `scene_cut.threshold` is a cut when the share of
   textured tiles that are lost, twice the share that are astray and how far the change stands out of the moving pairs
   before it add up: effects and debris drawn anew in every frame lose tiles all through a shot, a cut does it once. A
   step that takes the whole frame one way in brightness is a flash, shown without in-betweens, unless the step before
-  went the same way, which is a fade. In video mode with `nearest_source`, two or more separate runs of cuts and
-  flashes within the last eight pairs make a burst (effects redrawn in every frame), where only a pair that keeps
-  almost nothing of the frame before is still a cut; without `nearest_source` the real cuts among them would be
-  blends, so every cut stays one. Anything else is motion. With held frames on and no cadence re-timing, a
-  moving pair right after a held one is reported as a cut: a change after a held frame is animation on twos or threes,
-  shown as drawn. The readback is asynchronous (three may be in flight; beyond that the pair counts as motion) and lands
-  before the interval's first mid is due. The mean cell difference in 0..765 units is the motion statistic the Pacer's
-  motion-adaptive ceiling uses.
+  went the same way, which is a fade. In video mode with `nearest_source`, two or more separate runs of cuts and flashes
+  within the last eight pairs make a burst (effects redrawn in every frame), where only a pair that keeps almost nothing
+  of the frame before is still a cut; without `nearest_source` the real cuts among them would be blends, so every cut
+  stays one. Anything else is motion. With held frames on and no cadence re-timing, a moving pair right after a held one
+  is reported as a cut: a change after a held frame is animation on twos or threes, shown as drawn. The readback is
+  asynchronous (three may be in flight; beyond that the pair counts as motion) and lands before the interval's first mid
+  is due. The mean cell difference in 0..765 units is the motion statistic the Pacer's motion-adaptive ceiling uses.
 - **Order with the Pacer.** Classify the new frame against the previous one, then `pacer.source_frame` with the kind,
   generate the requests it returns, then `push`: the pair must not change before the previous interval's mids are out.
   A tick on another thread between `source_frame` and that push may already ask for the new pair: such a request
@@ -158,11 +164,37 @@ look like.
   replaces is shown.
   When `pacer.wants_pair()` is false after `source_frame` (a cut, a held frame, a factor of 1, no GPU time for the
   pair), `push_idle` takes the frame without the pair stage: only the static protection's counters run, `generate`
-  writes nothing until the next push, and later frames come out as they would have. In video mode it is `push`.
+  writes nothing until the next push, and later frames come out as they would have, except for what FH_Anchor holds:
+  its counts need the pair's motion and wait for the next pair the network runs on. In video mode it is `push`.
 - **Held frames are reported, never dropped silently**: the Pacer shows the frame and generates nothing for the
   interval, and the report counts it.
 - **Costs.** `push_timed` and `generate_timed` run the real pair and mid under timestamp queries: no second pass, the
   numbers are the frames' own. A cadence composite (two mids and a mask) is the one generated frame without a cost.
+- **Auto stages and the model ladder.** Under `precise_motion` auto or `k` auto the warm-up times what a source frame
+  costs and steps down a list of stages until one fits the budget. A stream opened with several models
+  (`open_ladder`, in order of preference) lists the stages of all of them: the larger network first, and at one size
+  the models in their order, so a cheaper model takes over where the first would step below the network it holds.
+  A model's network is built only when the walk reaches one of its stages. The stage kept, with its model, is
+  remembered on the device and, with a tune cache directory, in a file beside the autotune table (named by the same
+  device, driver, kernel class and engine version): the next open with the same models and options starts there,
+  still timed. The walk is a sequence of steps (`warm_up_step`): take a stage's pair to time, submit a timed run or
+  find it back, apply a batch of runs (`BudgetTiming`), build the next stage. A host with other streams on the engine
+  takes them one at a time, the GPU holding one timed run of the stream; `warm_up` takes them in a row and submits a
+  whole batch of runs at once, as the timing always did.
+- **Pair slices.** The GPU runs its queue in order, so a pair stage that takes several display ticks holds back every
+  present submitted after it: the presents of a 240 Hz display come late in a burst once per source frame.
+  `set_pair_slices(n)` cuts the pair stage of the following pushes into `n` slices of about equal GPU time, each
+  recorded into a command buffer of its own at the push (`gpu::slices`); the push submits the first and `slice()` each
+  next one, which the host calls once a display tick after its present, so a present waits for one slice at most. The
+  cut follows what each step costs by its kernel and grid: the first sliced pair of a stream runs each compute step in a
+  compute pass of its own under timestamps, and until that is back the slices are even in steps. A step is not split,
+  but for FlyHighFG2's global match, every cell against every cell, which grows with the square of the internal size
+  and is a large share of the pair there: a sliced pair runs it as up to one dispatch per slice over ranges of its
+  queries, the same output.
+  Anything else run on the stream first submits the slices left (`generate`, a push, `push_idle`, `reset`,
+  `write_mask`, the cost probes), so the GPU runs the same work in the same order and the frames are those of a whole
+  pair, bit for bit. A timed push times each slice with a pair of timestamps and adds them up; its run resolves once
+  the last slice is out. Realtime mode: video mode reads every pair's statistics and pushes whole.
 - **Readbacks** (`gpu::readback::Readback<T>`) are one-shot futures over a mapped staging buffer; native hosts block,
   the browser awaits. Firefox resolves them only on its GPU polls unless work is submitted; the browser adapter's
   nudge handles that.
@@ -193,7 +225,8 @@ Inside, in the order a tick runs:
 
 1. **Display estimator** (`display.rs`). From tick intervals: the refresh floor (service interval, not the fastest
    sample), the nominal rate (snapped to the nearest of the common rates, 1000 Hz down to 50 Hz with the gaming panels'
-   160/170/175/185/200 among them, within 3 %), stability (coefficient of variation <= 0.12 over 32 samples),
+   160/170/175/185/200 among them, within 1 % once the period is measured over the whole window and 3 % before; a rate
+   between two listed ones, 288 or 400 Hz, keeps its own), stability (coefficient of variation <= 0.12 over 32 samples),
    transitions in either direction (10 agreeing samples, a faster candidate survives 3 misses). Capacity = min(raw,
    nominal, the host's present limit). A tick gap above max(25 ms, 4 x floor) is a host stall. The tick period itself is
    the mean over the last 720 ticks (missed ticks counted as the periods they span): the floor reads a 240 Hz display on
@@ -205,10 +238,17 @@ Inside, in the order a tick runs:
    how fast frames really came against their pts over the last 2 s, and follows the arrivals at 2 %; without pts or with
    a delivery that wanders further it steps by the arrival EMA and follows at 8 %; it resyncs hard beyond 80 ms and
    carries on over a frame the decoder skipped. A reset (a seek, a change of speed) keeps the decoded cadence and drops
-   the clock. A transition restarts the cadence window and the output grid and nothing else: the source frames in the
-   queue are shown in their turn on the same clock and delay (a desktop capture changes its rate several times a
-   second), and only in-betweens placed at k / n of a pair are taken out, counted as `discarded`. The source counts as
-   regular while fewer than a quarter of the last 16 intervals are more than 15 % off the cadence.
+   the clock. A transition restarts the cadence window (for the exact grid the rate stays known: the newer half of the
+   window measured it) and, in the factor modes, the output grid, and nothing else: the source frames in the queue are
+   shown in their turn on the same clock and delay (a desktop capture changes its rate several times a second), and only
+   in-betweens placed at k / n of a pair are taken out, counted as `discarded`. The exact grid keeps the pair, its
+   in-betweens and its plan (a source whose rate wanders changes it often) and only starts again on the delay, which its
+   slots drift up to a step from. The source counts as regular while fewer than a quarter of the last 16 intervals are
+   more than 15 % off the cadence, and as uneven (for `uneven_source`) while a quarter or more are off by more than a
+   display tick and 5 %: a captured frame lands up to a tick after it was ready, so 60 fps on 144 Hz, two ticks and
+   three, is even; a rest's long intervals do not count. With `timestamps` `Arrival` (capture times from a host that
+   cannot tell whether a game holds a frame limiter) a frame's content time is the arrival of the frame before while the
+   source is uneven, its own while it is even, moved between the two a tenth a frame.
 3. **Output rate policy** (`rate.rs`). Modes: `Factor(n)`, `Auto` (as many as the display and GPU allow, capped by
    motion), `DisplayHz`, `Target(fps)`; Auto with `fps_limit` is a strict-ceiling target. A factor is a ceiling: it
    steps down to what the GPU budget fits and to what the queue holds at the current delay (24 entries at 68 ms are 353
@@ -218,33 +258,58 @@ Inside, in the order a tick runs:
    per source frame as motion rises) and the drop penalty leave, down to 1.15 times the source (the grid needs no
    doubling: 60 fps on 75 Hz becomes 75 even pictures; a factor and the other exact modes keep the 2x floor); four
    source frames in a row must agree before it moves between the two, and a host with a present limit below the refresh
-   rate keeps the factors. An exact rate that is the display's or a whole fraction of it is taken from the measured tick
-   period and has no headroom (97 % of the rate left a tick without a new frame every 33 ticks); the headroom remains
-   for a strict cap and a host present limit. Even cadence: when the display runs at a whole multiple n of the decoded
-   source rate (within 1 %), Auto rounds the motion ceiling up to the next factor dividing n and takes the largest
-   dividing factor the GPU allows (never x1 for it; a GPU that cannot reach an even rate keeps an uneven one below half
-   the display's rate), and `DisplayHz` outputs n x source exactly; the display's own rate needs no headroom, every tick
-   showing one frame (not with `low_latency`). A factor change the factor in use does not force waits until Auto has
-   asked for it 250 ms and the last change is 1 s old. The 2x floor, the display headroom (0.97), compute capacity from
-   the pair / mid / present costs within `compute_budget` of the source interval, the queue capacity, the clamp reason
-   (display / gpu / runtime / minimum) and a warning text. Exact modes hold their plan until a different one has been
-   proposed 16 frames in a row (the first plan after measuring starts at once). Until the costs are measured Auto sizes
-   by the host's seeds (`mid_cost_seed_ms`, `pair_cost_seed_ms`). When the GPU looks too slow for 2x, one real pair with
-   tiny assumed costs every 2.5 s measures it (`probe`).
+   rate keeps the factors. With `low_latency` Auto keeps the factors, unless `uneven_source` is `Even`: then an uneven
+   source goes on the grid where Auto generates (a factor of 2 or more, a grid of twice the source or more), at the rate
+   the GPU and the display allow (the motion ceiling does not move it: a change of rate restarts the output, and fast
+   motion is where the in-betweens even the pace most), and back to the factors after 240 even frames in a row. An exact
+   rate that is the display's or a whole fraction of it is taken from the measured tick period and has no headroom (97 %
+   of the rate left a tick without a new frame every 33 ticks); the headroom remains for a strict cap and a host present
+   limit. Even cadence: when the display runs at a whole multiple n of the decoded source rate (within 1 %), Auto rounds
+   the motion ceiling up to the next factor dividing n and takes the largest dividing factor the GPU allows (never x1
+   for it; a GPU that cannot reach an even rate keeps an uneven one below half the display's rate), and `DisplayHz`
+   outputs n x source exactly unless that runs more than a frame a second over the display (24 fps on 500 Hz is 0.8 %
+   off 21x, 504 a second); the display's own rate needs no headroom, every tick showing one frame (not with
+   `low_latency`). A factor change the factor in use does not force waits until Auto has asked for it 250 ms and the
+   last change is 1 s old. Over half the display's rate, with `low_latency`: Auto's own rule allows x2 while twice the
+   fastest recent interval's rate fits the display, a line a game that wanders around half the rate crosses every second
+   or two; so Auto at x2 keeps it while the display has 1.5 ticks a source frame or more by the steady interval (leaving
+   after a second past that), and over 3 ticks a frame, where a burst that fast is the source's, its own rule stands; a
+   source steady over half the rate stays at x1. While so held it asks for an in-between only where the display has a
+   tick between the ticks that show the pair's two frames, due just before that tick and at its place between them
+   (half, a third), and judges the GPU by the share of pairs that get one. `half_rate` `Fast` turns the band the other
+   way: x1 kept until the steady interval has 2.5 ticks a frame for a second (as far under half the rate), no x2
+   stretches in it. The 2x floor, the display headroom (0.97), compute capacity from the pair / mid / present costs
+   within `compute_budget` of the source interval, the queue capacity, the clamp reason (display / gpu / runtime /
+   minimum) and a warning text. Exact modes hold their plan until a different one has been proposed 16 frames in a row
+   (the first plan after measuring starts at once); once the held plan's in-betweens no longer fit on the source
+   frames it counts on, a lower rate the GPU's costs ask for is taken at once, on the same clock (the held plan would
+   give up every interval's in-betweens until then). Until the costs are measured Auto sizes by the host's seeds
+   (`mid_cost_seed_ms`, `pair_cost_seed_ms`). When the GPU looks too slow for 2x, one real pair with tiny assumed costs
+   every 2.5 s measures it (`probe`).
 4. **Presentation planner** (`plan.rs`). Exact modes: target ticks on the exact output grid in media phase, carried
    across intervals, each pair as long as its timestamps say (a browser at 1.5x delivers steps of one and two frames);
    each tick becomes one presentation, an anchor (`previous` / `current`) or an `interpolate` at phase t; cuts and holds
    disable interpolation but keep the grid, each tick showing the frame that is due; a tick that lands on a source frame
-   (within 5 % of a step) shows that frame, every other tick interpolates at its own phase. With `lookahead` (the
-   Stream's video mode) the grid covers the interval one frame back, the one the Stream generates, with the same
-   requests as the factors: a tick that lands on its real frame asks for the cadence's re-timing of it, and held
-   intervals next to a moving one are asked for. Factor modes: mids at k / n of the interval and the source frame at its
+   (within 5 % of a step) shows that frame, every other tick interpolates at its own phase. An interval whose
+   in-betweens do not fit `compute_budget` of it shows its anchors instead. A grid of whole steps per source interval
+   (the rate a GPU limit gives, 72 a second from 24 fps) counts on one tick an interval being its source frame; when an
+   uneven step of the source's clock has moved the ticks off the frames, every tick is an in-between, one more than
+   fits, and the phase goes back onto the frames instead (the picture by half a step at most), so the interval is not
+   given up. With `lookahead` (the Stream's video mode) the grid covers the interval one frame back, the one the Stream
+   generates, with the same requests as the factors: a tick that lands on its real frame asks for the cadence's
+   re-timing of it (no GPU work on moving content, so the frame's tick counts as the source frame there too), and held
+   intervals next to a moving one are asked for. That interval starts back from the current frame by the step the
+   schedule clock took, not the timestamp's: a timestamp that jumps ahead of its arrival (a clip that loops) moves the
+   clock by the arrival only. Factor modes: mids at k / n of the interval and the source frame at its
    arrival plus the delay. The delay target (pair lookahead in exact modes + pair cost + 2 x mid cost + 25 ms + burst
-   pad, floor 60 ms or 42 ms when a frame is cheap and the steady factor is 3 or less, max 180 ms) sets how far ahead
+   pad, floor 60 ms or 42 ms when a frame is cheap and the steady factor is 3 or less (on the grid its whole frames per
+   source frame, not the slots of the last interval, which come and go with its length), max 180 ms) sets how far ahead
    frames are due; it drifts 0.25 ms per frame and rises 2 ms per frame only while frames run late (exact modes: a whole
-   interval). Factor-mode mids are spread over the clock's own step. With `low_latency` (games) the target is what the
-   first in-between needs and no more: it is due 1/N of an interval after its source frame and needs the next one, so
-   (1 - 1/N) x interval + pair + frame + present cost + the arrival jitter (a decaying envelope of how late frames come
+   interval). In the factor modes the target also covers the first in-between, (1 - 1/N) x interval + pair + frame +
+   present cost, which outlasts the floor for a source under about 16 fps; it rises 1 ms per frame while over 6 ms short
+   of that. Factor-mode mids are spread over the clock's own step. With `low_latency` (games) the target is what the
+   first in-between needs and no more: it is due 1/N of an interval after its source frame and needs the next one, so (1
+   - 1/N) x interval + pair + frame + present cost + the arrival jitter (a decaying envelope of how late frames come
    against the schedule clock) less the window a late in-between can still wait (1/N of an interval less a tick, see the
    queue), with no floor and no burst pad (at the display's rate the lateness it would pad is the queue's own backlog,
    which a longer delay does not shorten); at the steady factor 1 nothing is generated and the target is the present
@@ -252,20 +317,34 @@ Inside, in the order a tick runs:
    the interval, due at that share of it, so the target's interval term is s (1 - 1/N) x interval; s never goes below N
    ticks (half ticks for a polling host) over the interval, and while it is below 1 the target keeps no jitter reserve:
    a late in-between is waited for an even spacing past the next entry's slot, and that entry follows it. A source
-   slower than 10 fps is at rest (a blinking cursor), and the delay holds. It rises and falls 0.25 ms per frame, so the
-   jitter it follows does not squeeze the timeline, and the schedule clock is never later than the frame's arrival: a
-   frame is not held back for smoothing.
-5. **Presentation queue** (`queue.rs`). Bounded (24), ordered by due time; one presentation per tick; the oldest entry
-   inside the lateness contract (3 output intervals) is presented when the display can service the target, else the
-   newest due. Entries before it are dropped and counted; entries due before the last presented one are stale. A
-   requested mid that is not there in time is waited for while the entry after it is not due yet (`late_waits`): shown
+   slower than 10 fps is at rest (a blinking cursor), and the delay holds, unless four frames in a row came that slowly
+   and moved (a mean cell difference of 1 or more): a slow game is waited for, while the first frames of a motion after
+   a rest find the delay they had. It rises and falls 0.25 ms per frame (under 10 fps as far a second as at 60 fps), so
+   the jitter it follows does not squeeze the timeline, and the schedule clock is never later than the frame's arrival:
+   a frame is not held back for smoothing. With `low_latency` and `uneven_source` `Even` the exact grid (Auto's or an
+   exact mode's) runs on the frames' timestamps alone: the schedule clock steps by each frame's pts step, through the
+   frame that came soonest against its timestamp (one that comes sooner moves it back, and the delay forward by as much,
+   so nothing due moves); the delay is the 95th percentile of the last 128 pairs' wait, from a pair's first frame on
+   that clock to the arrival of its second, plus pair + frame + present cost, rising 1 ms a frame while over 6 ms short
+   (until then frames come too late for their ticks) and else moving 0.25 ms. Each slot shows the moment the delay
+   before it, the grid's slots staying on its ticks; a slot before its pair starts is held over, and slots a late pair
+   can no longer make are given up at its arrival, so the screen holds once and the grid goes on at its time. `delay_ms`
+   there is the average from a frame's arrival to its slot.
+5. **Presentation queue** (`queue.rs`). Bounded by `queue_capacity` (24) at the least and, with `limit_to_display`, by
+   what the display shows over the delay and the requests' lead (24 at 60 ms are 400 a second, short of 480 Hz); the
+   exact modes plan as many frames per source frame as it holds. Ordered by due time; one presentation per tick; the
+   oldest entry inside the lateness contract (3 output intervals) is presented when the display can service the target,
+   else the newest due. Entries before it are dropped and counted; entries due before the last presented one are stale.
+   A requested mid that is not there in time is waited for while the entry after it is not due yet (`late_waits`): shown
    late it keeps the motion, where its anchor would drop it (at x2 the anchor is the next source frame, early); ready
-   only on the tick that entry is due, it still goes first. Later than that it shows its anchor (`fallback`). A host
-   that presents at any moment calls `poll` between the ticks: what is due then goes out then, half a tick or more after
-   the last present, without the tick lock; `next_due_ms` says when. The tick lock: a frame due a whole number n of
-   ticks (2 to 8) after the one before it is not presented sooner than n ticks after that one was, so due-time jitter
-   crossing a tick boundary does not leave one picture up three ticks and the next one. Not for entries due more than
-   a tenth of a tick faster than n ticks (64 fps at x2 on 240 Hz), which each held to n ticks would fall further behind,
+   only on the tick that entry is due, it still goes first. Later than that it shows its anchor (`fallback`). On the
+   timestamp clock's grid the contract is one output interval: at the display's rate a frame shown later would hold
+   every frame after it as late, and the arrival-time slot of a grid's first frame is left out for the same reason. A
+   host that presents at any moment calls `poll` between the ticks: what is due then goes out then, half a tick or more
+   after the last present, without the tick lock; `next_due_ms` says when. The tick lock: a frame due a whole number n
+   of ticks (2 to 8) after the one before it is not presented sooner than n ticks after that one was, so due-time jitter
+   crossing a tick boundary does not leave one picture up three ticks and the next one. Not for entries due more than a
+   tenth of a tick faster than n ticks (64 fps at x2 on 240 Hz), which each held to n ticks would fall further behind,
    and a frame over half a tick late goes out at once, past the quarter-tick jitter the lock allows; after a waited mid
    it is off, or the frame after would be held late as well. Off the grid at the display's own rate no tick is spare, so
    a backlog (a stall, the start) never drains by itself: once more than one frame has been due on every tick for 500
@@ -283,9 +362,20 @@ Inside, in the order a tick runs:
    reflow) after a mode change exempts drops. The motion-adaptive ceiling (> 45 motion units: 2, > 28: 3, > 16: 4, else
    6) is an option. Auto that cannot run by the budget probes one 2x pair at 2.5 / 5 / 10 / 20 s.
 7. **Just-in-time requests.** A mid is requested `pair + 2 x (mid + present) + 8` ms before its slot, so present
-   blits interleave with computes instead of the first mid waiting for the whole batch.
-8. **Host present limit.** No two presents closer than `min_present_interval_ms` (Firefox: 7 ms); the display
-   capacity is capped accordingly and a frame that would violate it waits for the next tick.
+   blits interleave with computes instead of the first mid waiting for the whole batch (a pair in slices counts one
+   slice); on the timestamp clock's grid at least a tick and a frame before it, since its delay leaves no slack for a
+   slot asked for on the tick it is due.
+8. **Host present limit.** No two presents closer than `min_present_interval_ms` (7 ms in Firefox with a canvas it reads
+   back); the display capacity is capped accordingly and a frame that would violate it waits for the next tick.
+9. **Pair slices** (`slice_pair`, off by default: for a host that submits the pair in slices, see the Stream). A pair
+   measured over 1.5 display ticks is cut into slices of about half a tick (`pair_slices()`), at most as many as there
+   are ticks in 0.8 of the source interval and as fit before the pair's first in-between is due (with the frame and
+   present it waits for); fewer than two, it goes whole. The pair's requests wait for the host's `pair_ready` after the
+   last slice, at the latest a tick after it. In the delay target the pair counts for its span, a tick for each slice
+   but the last plus a slice, instead of its cost, and in the factor modes also for the (1 - 1/N) of an interval by
+   which its first in-between comes before its source frame; while the delay is short of that (it rises 0.25 ms a
+   frame there) the pair gets the slices that fit. The GPU budget is the same: the same work, spread over ticks. Not
+   with `lookahead`.
 
 **Traces.** `trace v1` (`pacer/trace.rs`): `{ "version": 1, "host": "...", "options": {...}, "events": [...] }` with
 events `tick {t}`, `source {t, id, pts, kind_of, motion, skipped}`, `cost {t, stage, ms}`, `stall {t, ms}`,
@@ -336,7 +426,7 @@ layer:
 
 | Host | Quirk | Default set by the adapter |
 |---|---|---|
-| Firefox (WebGPU) | the compositor stalls 40 to 90 ms when two canvas presents are closer than about 7 ms (5 ms still stalls, 7 ms is clean) | `min_present_interval_ms = 7` |
+| Firefox (WebGPU) | a canvas in any format but `bgra8unorm` is read back through the CPU, and the compositor stalls 40 to 90 ms when two presents are closer than about 7 ms | configure the canvas with `getPreferredCanvasFormat()`; else `min_present_interval_ms = 7` |
 | Firefox | pipelines compile serially in the GPU process, 0.1 to 2 s each | `warmUp()` before playback |
 | Firefox | `mapAsync` resolves only on GPU polls (70 to 100 ms) unless work is submitted | the readback nudge |
 | Firefox | `copyExternalImageToTexture` rejects `<video>` and `VideoFrame` | the `importExternalTexture` pass |
@@ -375,13 +465,16 @@ It gives live totals and lifetime high-water marks, both overall and for each ca
   engine, just above wgpu's smallest allocator block so that it gets a block of its own (half full with one model).
 - `frame_state`: what the plans keep at the frame's size or from pair to pair: static protection's counters (two f16
   planes on the fast render, three on the exact one), its age plane and tiles, the protection mask, FH_Pin's patch
-  statistics (4 bytes a pixel), the pair's change of light, FH_Contrail's motion of the previous pair. Static
-  protection per pair session: 12.6 MB at 1080p on the fast render, a quarter of the planes with 2 x 2 cells.
+  statistics (4 bytes a pixel), the pair's change of light, FH_Contrail's motion of the previous pair, FH_Anchor's
+  counts (an f16 per cell of its contours, and per cell of its hold an f16, a bit and the luma of the two frames in 4
+  bytes). Static protection per pair session: 12.6 MB at 1080p on the fast render, a quarter of the planes with 2 x 2
+  cells; FH_Anchor's hold adds 12.8 MB (as much at 2160 lines, where its cells are 2 x 2).
 - `cadence_scratch`: the separate re-timing composite buffers. The video pair plans (three with cadence, two
   without) and their retained maps are counted in the plan categories, so compare realtime, video, and video with
   cadence at the same settings.
 - `frame_textures`: input and output slots allocated by the engine.
-- `auxiliary_buffers`, `auxiliary_textures`: plan uniforms, classifier, camera warp, and tracked readbacks.
+- `auxiliary_buffers`, `auxiliary_textures`: plan uniforms, classifier, camera warp, tracked readbacks, and the
+  levels and planes of FH_Crosswind and FH_Vernier.
 
 Compare `live_bytes` before opening, during playback, and after dropping the stream and completing any pending
 calls. Resetting a stream keeps its allocations. `peak_bytes` is updated when an allocation is made, even if no
@@ -439,21 +532,43 @@ data (`models/graph.json`, see [docs/model-format.md](docs/model-format.md)); th
 
 Frames enter in BGR order, padded to multiples of 32 by edge replication.
 
-**FlyHighFG2** (768 k parameters) and its light version **FlyHighFG2s** (245 k) are model format 2 and keep the first
-three stages. FlyHighFG2 adds a global match to the coarse flow's inputs (`gmatch`: every 1/16 cell of one frame against
+**FlyHighFG2** (768 k parameters, model format 3) and its light version **FlyHighFG2s** (245 k, format 2) keep the
+first three stages. FlyHighFG2 adds a global match to the coarse flow's inputs (`gmatch`: every 1/16 cell of one frame against
 every cell of the other). The t-dependent half has no FiLM and no residual head: a head reads the hidden state, the
 motion, the visibility and a plane of phases, corrects the motion scaled linearly to t and the visibility, and upsamples
-both with convex weights of its own. The visibility has a fourth class, the pixel unmoved in both sources, which the
+both with convex weights of its own. FlyHighFG2's head works at the middle of the pair whatever the phase, and its
+motion is scaled to the phase after it (`phase`: `middle` in the graph). The visibility has a fourth class, the pixel unmoved in both sources, which the
 render takes from the two frames in place mixed by the phase. The plane of phases is t everywhere, or with `contrail` in
 realtime FH_Contrail's phase of each point on a path that keeps the acceleration seen across the previous pair:
 FlyHighFG2 computes the bend with a small network of its own (`contrail_feats`, `contrail_plane`), FlyHighFG2s from the
 two pairs' motion alone (`contrail_k.wgsl`). Under `contrail` `mouse`, the default, the learned bend fades out where a
 pair moves 12 to 24 px of an 800-line picture while the camera warp is on: a mouse flick does not keep the acceleration
-of the pair before it. The manifest's `lifted_iterations` caps the fine iterations on the lifted level of precise
-motion, and `default_K` the refinement passes `k` auto runs: past them the model drifts instead of refining.
+of the pair before it. A pair whose source frames do not follow on from the last pair's (the first, one after a pair
+the host pushed idle such as a cut or a held frame the Stream's classifier found, one after a reset) has no previous
+pair. Neither has a pair after a step that stands out: the pair stage notes each pair's step, the mean motion of the
+points that move (`contrail.wgsl` `cadence`), and a previous step under 0.15 or over 1.4 times this pair's, while the
+two steps before it agree with this one within the square root of that ratio (2.5 times at most), is a held or
+repeated frame or a doubled step of the source's cadence (game footage in a video), no change of speed. Without a
+previous pair FlyHighFG2s takes the straight path and FlyHighFG2's network reads the motion as steady; a start from
+still, a gradual speed-up and a cadence that alternates keep the bend. The manifest's `lifted_iterations` caps
+the fine iterations on the lifted level of precise motion, and `default_K` the refinement passes `k` auto runs: past
+them the model drifts instead of refining.
 
 **Internal size.** Steps 1 to 6 run on the frames downscaled to the internal size; only the render runs at the frame
 size, with the flow rescaled. The cost of the network is then nearly independent of the output resolution.
+
+**HDR frames** (`SessionOptions::frames`, `hdr.rs`). The network was trained on 8-bit sRGB pictures and keeps seeing
+them: when an HDR frame comes in (a push, or the classifier ahead of it; a Core session converts both frames of each
+pair), `hdr_in.wgsl` writes its analysis view, an rgba8 texture beside the slot: the frame's own colours up to half of
+SDR white's light, the highlights above rolled off so that `headroom` times SDR white reaches 255. Every pass that reads
+the frames in levels (the downscale to the network, the classifier, static protection, FH_Pin's and the light change's
+statistics, FH_Anchor) is handed the view instead of the slot, so none of them changes. The fast render samples the
+frames themselves: `render_tex.wgsl`'s hooks (`ana`, `lim`, `add_res`, `pix`) are identities for rgba8 frames and, in
+its HDR variants (`hdr_render.wgsl`, output `rgba16float` or `rgb10a2unorm`), compare colours on the analysis view's
+values and write the frames' encoding. It blends in PQ codes, so a frame not in PQ is also converted once into an
+`rgba16float` copy in PQ (mirrored below 0); at `headroom` 1, SDR content, the view is the picture and the render
+blends in sRGB codes as for rgba8. The exact render builds the picture from the network's 8-bit tensors and its
+residual head, and refuses HDR frames.
 
 ## Static plans
 
@@ -472,8 +587,11 @@ pass, with one submit. Building also simplifies the graph:
 plan runs per generated frame. t lives in a few uniform buffers (the `mul_t` scales and the FiLM vector) that are
 rewritten before a mid, so any t works without a rebuild. With `fast_render` and `linear_t`, the pair also runs the
 t-dependent stage at t = 0.5 and each mid is one render step whose motion is scaled linearly; a mid off the middle
-reads the motion where its pixel's content stood at the middle. Pipelines compile on first use; `warm_up` compiles a
-session's kernels before the first real frame.
+reads the motion where its pixel's content stood at the middle. The exact render does the same for a head held at the
+middle (FlyHighFG2, unless `nearest_source` reads the phase's own motion): the t-dependent stage runs once a pair, and
+the mid is the render (render.wgsl's bit 5), which looks the middle's maps up where the content stood, scales the
+motion and weighs the sources by the phase. Pipelines compile on first use; `warm_up` compiles a session's kernels
+before the first real frame.
 
 **Golden plans.** `tests/golden_plans.rs` dumps the plans of a fixed set of sessions (steps, bindings, parameters) and
 compares them with the files in `tests/golden/`; a deliberate change re-records them. The plan structure is therefore
@@ -552,14 +670,14 @@ an overlay's edge, where a pixel of the moving picture next to a held one may be
 A minimap, a hotbar or a panel is often half transparent. Its pixels change with the world behind it, so none of the
 above holds them, and the network moves parts of an icon with the world: whole in the source frames, in pieces in
 between. What such an overlay does keep is its contours. On the fast render, with static protection, FH_Anchor counts
-them per 2 x 2 cell (`anchor_edges.wgsl`): a source pair speaks for a contour when its brightness gradient stayed (80 %
-in common) while the world around went 2.5 px or more across it, and against it when less than half of it is left.
-Motion along a contour proves nothing, as every point of it looks the same, and a pattern the world moved by its own
-period (a fence under a pan) speaks against: it stayed, but a small patch around it is also found where the world went
-(looked for at 0.9 to 1.2 of the motion, as a mean of motions comes out a little short). The motion around is the pair's
-own flow, averaged over about 120 px with the longer motions leading (`anchor_motion.wgsl`), so this runs at the end of
-the pair stage. From the fifth such pair a contour is held, and then outlasts a pair or two in which the background
-hides it.
+them per cell of 2 x 2 pixels (`anchor_edges.wgsl`): a source pair speaks for a contour when its brightness gradient
+stayed (80 % in common) while the world around went 2.5 px or more across it, and against it when less than half of it
+is left. Motion along a contour proves nothing, as every point of it looks the same, and a pattern the world moved by
+its own period (a fence under a pan) speaks against: it stayed, but a small patch around it is also found where the
+world went (looked for at 0.9 to 1.2 of the motion, as a mean of motions comes out a little short). The motion around is
+the pair's own flow, averaged over about 120 px with the longer motions leading (`anchor_motion.wgsl`), so this runs at
+the end of the pair stage. From the fifth such pair a contour is held, and then outlasts a pair or two in which the
+background hides it.
 
 An icon is more than its contours: their density, about 10 px wide (`anchor_spread.wgsl`), is what decides, so an icon
 is held as a whole and a lone speck is not. Where it is dense the ages are raised to the protecting one
@@ -567,7 +685,57 @@ is held as a whole and a lone speck is not. Where it is dense the ages are raise
 phase as the world behind goes on, and no pixel beside them takes its sample from them. A large overlay without contours
 of its own inside (a minimap's turning map) is held along its frame and its marks only.
 
+Text and digits are too thin and too sparse for that density, and their pixels change in place with the world behind an
+antialiased edge, a shadow or a half-transparent backing, by more than static protection's tolerance. FH_Anchor
+therefore also counts, per cell (`anchor_hold.wgsl`), the pairs in which the contours around it stayed in place: the
+3 x 3 gradients of the two frames over the 5 x 5 cells around are 80 % alike on a textured patch, the change in place
+there is no larger than those gradients (a fine still texture, a screen's grid filmed, stays while what moves over it
+changes the picture far more), at least 15 % of the 33 px around changed in the pair (from the change pass's share of
+each 8 x 8 tile), and the world went a pixel or more across those contours without taking them along (the motion and the
+search above). A pair in which only the value changes does not count against a cell; one in which its contours are gone
+(under half alike) starts it over, and one in which it is also found where the world went counts two against it: a
+pattern the world moved by its own period, which a mean motion misses now and then, never gathers two pairs. From the
+second such pair a cell whose contours are still in place (70 %) is held, and with it the nearly unchanged cells within
+2 px, the inside of a glyph (8 levels or less in every channel): `anchor_raise.wgsl` raises their ages to the protecting
+one like the dense contours'. Only the held cells keep the samples of what moves past off them: the reach also takes in
+still background beside the contours, through which a scrolling text or a passing object must still be drawn. What a
+moving world matches in place by coincidence it rarely matches again at the same place in the next pair, so the second
+pair keeps it out.
+
+A structure of a few pixels, a crosshair or a dot, is outweighed by the world around it in that 5 x 5 window. A cell
+whose 3 x 3 cells around pass the same tests counts as well, and is then looked for where the world went with samples a
+cell apart: by its own pixels, not by the world's around it. Both look at brightness only, so a coloured mark about as
+bright as what is behind it (a cyan crosshair on a grey wall) shows little of its contours to either.
+
+The change pass, which reads every pixel of the two frames anyway, also gives each cell of the hold its mean's luma in
+both frames and whether no channel of it changed by more than 8 levels (`keep_static_change_tex.wgsl`), so the hold
+reads no frame but where it looks for what the world took along, and sums its windows' products along rows and then
+columns. A workgroup of cells none of which has a count is left out where no tile around it changed or the world does
+not go a pixel across: there nothing can count. The raise likewise skips positions with nothing held within reach and no
+density to raise by.
+
+A HUD is drawn in proportion to the picture, so FH_Anchor is too: the contours' cells are 2 x 2 pixels of a 1080-line
+frame, sampled between pixels at other heights, so there are about 960 x 540 of them at any size; the hold's cells are
+about a pixel of a 1080-line frame (one pixel up to 1600 lines, 2 x 2 at 2160, never less than a position of the static
+plane); and the lengths above, given for 1080 lines, follow the frame's height (2.5 px is 1.7 at 720 lines and 5 at
+2160, the window of the motion around 80 px at 720 lines) down to 540 lines, where the contours' cells reach a pixel; in
+a smaller frame, a window in a corner or a preview, they stay those of 540 lines. Counts stay in pairs: a pair counts
+only when the world moved a pixel or more across the contour, so a counted pair is the same evidence at any frame rate
+(at a higher one, fewer pairs count).
+
+Where the fast render works at the frame's own size (with precise motion, frames of 800 lines or fewer; without it, up
+to 960 px), FH_Anchor runs its hold alone: its dense contours there also held still textured background beside small
+objects moving over it, which then showed as a band of that background along their edges.
+
+A host chooses how much of FH_Anchor runs (`StaticProtection::anchor`): all of it, the dense contours without the hold,
+or none. The default leaves it to the auto settings: where they time a source frame against the budget, a stream runs
+all of it and gives up the hold and then FH_Anchor below static protection on 2 x 2 cells and before a smaller network
+(they cost a HUD its hold, a smaller network the whole picture); with fixed settings, which time nothing, it runs the
+dense contours only, so a session costs what it did before the hold unless its host asks for it.
+
 ## Camera warp
+
+Experimental: it does not hold up in real play yet.
 
 Interpolation shows a frame at least part of a source interval after it arrived, and the picture of a streamed or
 captured game is already late when it arrives (network, encoder, the game's own frame). A player feels that delay as
@@ -635,7 +803,9 @@ under it. Realtime sessions and streams therefore end the render with decisions 
 
 - **Still test** (render.wgsl): per pixel, "it stayed" (the two source frames agree in place, over 3 x 3) against "it
   moved with the flow" (the two warped frames agree). A still overlay wins by far and keeps the still pixels; only
-  nearly identical pixels count as still, so a world the network got wrong is not frozen into a blend.
+  nearly identical pixels count as still, so a world the network got wrong is not frozen into a blend. It runs with
+  static protection only, on pixels its counters saw unchanged for three pairs, and not on flat patches: the place a
+  small thing crosses in a single step is still in both frames, and the test would cut the background into it.
 - **Nearest-source regions** (near_d, near_k, near_t, near_apply): where the warped frames disagree over a region
   (about 28 px, so regions decide together), the in-between there is the nearer source frame alone, warped by the
   network's own flow. Which frame is nearer is decided once per frame from the flows (near_t), so neighbouring regions
@@ -664,6 +834,52 @@ The fast render has neither; it has these two (realtime only, video mode keeps t
   pixel stands on the screen while the world behind it moves (a HUD panel too young for static protection) and keeps
   the sources' mean. Flat patches are left out: there a thin fast object crossing a still background would be erased
   by the mean.
+
+## What the reduced picture hides: FH_Crosswind and FH_Vernier
+
+The network finds motion on a picture of about 480 lines (800 with precise motion), and two errors come from that
+reduction. Rows alike that scroll by more than a row a frame (a list, a page of text, a chat) alias there: the nearest
+row matches, and a long scroll is taken for a short step the other way. And what the network finds is placed to a
+fraction of a pixel of its own grid, up to a pixel or two of the frame: edges and text land off by that. Two session
+options correct them on the fast render with `linear_t`, where every frame of an interval draws from the maps of the
+middle: `crosswind` and `vernier`, both off by default (net/motion_fix.rs). They run once a pair, after the
+t-dependent network at the middle, and write the maps the render reads in place of the network's (maps_apply.wgsl).
+
+They read the two frames as planes made in the pair stage (plane_luma.wgsl, plane_high.wgsl): the luma at the half
+level, 1 / (2 f) of the frame, and at a quarter level half that, with the luma less its mean over 8 x 8 beside it, so a
+change of light is no motion. HDR frames give them the 8-bit views the network reads. f follows the frame's shorter
+side: 1 up to 1619 lines, 2 from 1620 (4K), 3 from 2700, so above 1080 lines the half level keeps 405 to 810 lines and
+the reach of the search and the size of the regions below, counted in its texels and in cells of the quarter grid,
+cover the same share of the picture at any size; content is sized to the shorter side. A frame of 128 lines or fewer on
+its short side has no room for a region of votes: neither runs there, and the reports say so.
+
+Their memory (`auxiliary_textures` in the report) is the two levels' working textures, about 32 MB at 1080p and at 4K
+(f = 2), 14 MB at 720p, and the planes of every input slot from its first pair on, 5.2 MB a slot at 1080p and 4K, 2.3
+at 720p; `GenTex::bytes`, the report's `costs` and `Engine::estimate` count them. GPU time: about 20 passes a pair,
+those of FH_Crosswind empty while no shift counts; [docs/performance.md](docs/performance.md) has the times.
+
+### FH_Crosswind: a whole picture that moves by more than its rows
+
+FH_Crosswind (`crosswind`) looks for shifts of the whole picture the network's reduced picture cannot tell apart.
+crosswind_score.wgsl counts, for every vertical shift up to 128 lines of a 1080-line frame either way and then every
+horizontal one, how many of 8192 textured points of frame A find their own value in frame B at that shift; a point
+that finds it in place says nothing, as rows alike match a row away. crosswind_select.wgsl takes the best vertical and
+the best horizontal shift as hypotheses where clearly more points follow them than the mean, with the odd pixel
+between two steps from the peak of the counts. Then each cell of the quarter grid measures what the network's motion
+and each hypothesis leave of the frames' difference (crosswind_cost.wgsl); the cells vote over a region of 33 x 33
+cells (crosswind_votes.wgsl, crosswind_box.wgsl), and where a hypothesis holds its region a cell takes it if the shift
+is exact for it, explaining the cell's fine texture at the half level, and keeps the network's motion where it moves
+on its own (crosswind_pick.wgsl). A cell whose place in one frame lies outside the region takes the other frame alone
+(crosswind_grow.wgsl). While no hypothesis counts, the passes after the search do nothing.
+
+### FH_Vernier: the motion to a fraction of a pixel
+
+FH_Vernier (`vernier`) moves the motion, FH_Crosswind's where it holds, by the step that is left. Around each cell the
+shift that best cancels what the two frames, warped by the motion so far, still differ by is a 2 x 2 least-squares
+problem on the planes' gradients (vernier_products.wgsl, vernier_solve.wgsl). It is solved once on the quarter level
+and twice on the half, each time averaged over 5 x 5 cells and added to the correction (vernier_smooth.wgsl). A shift
+counts where it explains enough of the difference and stays below a cap (3 px of a 1080-line frame at the quarter
+level, 1.5 at the half); a cell whose frames match in place far better than warped stands still and takes none.
 
 ## Cadence (video mode)
 

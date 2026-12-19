@@ -66,9 +66,9 @@ fn no_options_struct_ends_in_padding() {
         };
     }
     ends_at!(FhEngineOptions, dxc_path, *const c_char);
-    ends_at!(FhSessionOptions, contrail, u32);
+    ends_at!(FhSessionOptions, vernier, u32);
     ends_at!(FhStreamOptions, outputs, u32);
-    ends_at!(FhPacerOptions, spread, f64);
+    ends_at!(FhPacerOptions, timestamps, u32);
     ends_at!(FhOptions, contrail, u32);
     ends_at!(FhWarpOptions, reserved, u32);
 }

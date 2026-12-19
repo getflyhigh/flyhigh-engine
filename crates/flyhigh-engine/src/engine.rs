@@ -1,10 +1,12 @@
 //! `Engine`: the device the engine runs on, its compiled kernels and its autotune table (ARCHITECTURE.md). One per
 //! device; models and sessions share it. Create one, or bring the device an application already has.
+use crate::gpu::device::{AdapterEntry, SkippedAdapter};
 use crate::gpu::dxc::ShaderCompiler;
 use crate::gpu::memory::MemoryReport;
-use crate::{EngineOptions, Gpu};
+use crate::stream::{Stream, StreamOptions};
+use crate::{EngineOptions, Gpu, Model, SessionOptions};
 use anyhow::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 
 /// Which kernel set the device runs: the plans, their performance and the golden fixtures differ per class.
@@ -31,6 +33,20 @@ pub struct DeviceInfo {
     /// DX12 only: the HLSL compiler wgpu loaded. `Fxc` means `dxcompiler.dll` was not found
     /// (`EngineOptions::dxc_path`): slow kernel compiles and the f32 kernels.
     pub shader_compiler: Option<ShaderCompiler>,
+    /// The adapter the device is on, with its LUID (Windows) or Vulkan `deviceUUID` and the selector that picks it.
+    pub adapter: AdapterEntry,
+    /// Adapters tried before it that made no device, and why (`adapter_order`).
+    pub skipped: Vec<SkippedAdapter>,
+}
+
+/// What a stream costs on a device: the GPU milliseconds of its pair stage with the work once a pair before its first
+/// in-between (once per source frame) and of one in-between, None until measured, and the bytes of GPU memory it
+/// reserves, its plans and the slots it made.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Costs {
+    pub pair_ms: Option<f64>,
+    pub mid_ms: Option<f64>,
+    pub bytes: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -111,7 +127,51 @@ impl Engine {
             timestamps: self.gpu.timestamps,
             bgra_storage: self.gpu.bgra_storage,
             shader_compiler: self.gpu.shader_compiler,
+            adapter: AdapterEntry::new(&self.gpu.adapter.get_info(), self.gpu.identity),
+            skipped: self.gpu.skipped.clone(),
         }
+    }
+
+    /// Why the device is lost (a driver reset or update, a GPU removed, on some drivers sleep and resume), None while
+    /// it works. A lost device stays lost and every call on it fails: drop the streams, sessions and generators made on
+    /// it, then the engine, and create a new engine. Native: asks the device without waiting, so a loss the driver
+    /// reported shows here before another call fails on it. A device the host brought (`with_device`) reports its loss
+    /// through the host's own callback instead.
+    pub fn lost(&self) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.gpu.lost_reason().is_none() {
+            // wgpu raises its fatal error on a poll of a lost device, after the lost callback ran
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+            }));
+        }
+        self.gpu.lost_reason()
+    }
+
+    /// What a stream of `model` with these options would cost on this device. The GPU times as a stream with the same
+    /// options measured them here (`Stream::measure_costs`, `Stream::gpu_times`; with `tune_cache` remembered across
+    /// runs), None when none has. The memory as such a stream measured it, else by building the stream's plans and
+    /// slots and freeing them again: that runs nothing on the GPU but the autotune of a new size, and with the auto
+    /// settings counts the first stage the warm-up times, the most a stream of these options reserves before it
+    /// settles. Options the device cannot hold fail as opening the stream would.
+    pub fn estimate(&self, model: &Model, session: &SessionOptions, stream: &StreamOptions) -> Result<Costs> {
+        self.estimate_ladder(std::slice::from_ref(model), session, stream)
+    }
+
+    /// `estimate` for a stream of a ladder of models (`Stream::open_ladder`): the costs of the model it starts on, the
+    /// one whose stage a warm-up with these options kept on this device, else the first. A ladder stream remembers
+    /// what it measures under the model that runs, so `estimate` of that model alone gives the same times.
+    pub fn estimate_ladder(&self, models: &[Model], session: &SessionOptions, stream: &StreamOptions) -> Result<Costs> {
+        let m = Stream::ladder_start(self, models, session, stream)?;
+        let key = crate::stream::cost_key(&models[m], session, stream);
+        if let Some(known) = self.gpu.costs.borrow().get(&key).filter(|c| c.bytes > 0) {
+            return Ok(*known);
+        }
+        // a device that cannot hold the first stage's network opens on a later model
+        let report = Stream::open_ladder(self, models, session, stream)?.report();
+        let key = crate::stream::cost_key(&models[report.model_index], session, stream);
+        let known = self.gpu.costs.borrow().get(&key).copied().unwrap_or_default();
+        Ok(Costs { bytes: report.costs.bytes, ..known })
     }
 
     /// The kernels compiled so far (`Gpu::compiled_kernels`): what a host records to `precompile` next time.

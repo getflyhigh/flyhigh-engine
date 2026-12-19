@@ -92,6 +92,13 @@ pub(crate) fn validate(ops: &[Value], tensors: &Map<String, Value>) -> anyhow::R
                 );
             }
         }
+        if !op["phase"].is_null() {
+            anyhow::ensure!(
+                matches!(name, "mul_t" | "contrail_plane") && op["phase"].as_str() == Some("middle"),
+                "graph.json: {name}.phase is {}, and only mul_t and contrail_plane take \"middle\"",
+                op["phase"]
+            );
+        }
         match name {
             "repeat" => {
                 let body = op["body"].as_array().ok_or_else(|| anyhow::anyhow!("graph.json: repeat without a body"))?;
@@ -117,6 +124,7 @@ pub(crate) fn validate(ops: &[Value], tensors: &Map<String, Value>) -> anyhow::R
                     "graph.json: fill_t.value is neither \"t\" nor a number"
                 );
             }
+
             "render_pix" if names(op, "in").len() == 4 => {
                 anyhow::ensure!(
                     op["classes"].as_u64() == Some(4),
@@ -179,6 +187,11 @@ fn channels(
         anyhow::ensure!(
             format_version >= 2 || !FORMAT_2_OPS.contains(&name),
             "{label}: the op needs format_version 2, the manifest says {format_version}"
+        );
+        // an engine that does not know `phase` would scale such a model's motion twice off the middle
+        anyhow::ensure!(
+            format_version >= 3 || op["phase"].is_null(),
+            "{label}: `phase` needs format_version 3, the manifest says {format_version}"
         );
         if name == "repeat" {
             // twice: the second pass reads what the first one carried

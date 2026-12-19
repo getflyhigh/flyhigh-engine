@@ -2,6 +2,7 @@
 //! host uses (classify the pair, then push); one JSON line per pair.
 
 use anyhow::{Context, Result};
+use flyhigh_engine::stream::classify::HeldTest;
 use flyhigh_engine::stream::{Classifier, HeldFrames, SceneCut, Thresholds};
 use flyhigh_engine::Gpu;
 use std::io::{Read, Write};
@@ -19,9 +20,30 @@ pub struct Args {
     /// held drawings re-timed (cadence): the first change after a held frame stays motion
     #[arg(long)]
     pub cadence: bool,
+    /// `scene_cut` threshold, mean per-channel difference 0..1
+    #[arg(long, default_value_t = SceneCut::default().threshold)]
+    pub scene_cut: f32,
+    /// as a realtime host: no bursts
+    #[arg(long)]
+    pub realtime: bool,
+    /// held frames off
+    #[arg(long)]
+    pub no_held: bool,
+    /// the held test's region, x,y,w,h in frame pixels (default: the whole frame)
+    #[arg(long, value_parser = parse_region)]
+    pub region: Option<[u32; 4]>,
+    /// the held test compares every pixel of the region at this noise level, 0..255 (a capture's repeat test)
+    #[arg(long)]
+    pub exact: Option<u8>,
     /// the JSON lines go to this file instead of stdout
     #[arg(long)]
     pub out: Option<String>,
+}
+
+fn parse_region(s: &str) -> Result<[u32; 4], String> {
+    let v: Vec<u32> =
+        s.split(',').map(|p| p.trim().parse().map_err(|e| format!("{p}: {e}"))).collect::<Result<_, _>>()?;
+    v.try_into().map_err(|_| format!("'{s}' is not x,y,w,h"))
 }
 
 fn source_info(input: &str) -> Result<(u32, u32, f64)> {
@@ -88,13 +110,14 @@ fn classify_all(cmd: &Args, mut src: impl Read, w: u32, h: u32, fps: f64) -> Res
     let mut classifier = Classifier::new(
         &gpu,
         Thresholds {
-            cut_mean: Some(SceneCut::default().threshold),
-            hold_mean: Some(held.mean),
+            cut_mean: Some(cmd.scene_cut),
+            hold_mean: (!cmd.no_held).then_some(held.mean),
             hold_max: held.max,
-            step_after_hold: !cmd.cadence,
-            burst: true,
+            step_after_hold: !cmd.cadence && !cmd.no_held,
+            burst: !cmd.realtime,
         },
     );
+    classifier.set_held_test(HeldTest { region: cmd.region, exact: cmd.exact });
     let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
     let slots: Vec<_> = (0..2)
         .map(|_| {

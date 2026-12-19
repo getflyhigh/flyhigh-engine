@@ -6,7 +6,8 @@
 //!
 //! Frames cross as buffers, not images: an image's layout and compression are private to the device that made it, so
 //! two devices sharing one need matching create parameters and layout handoffs on every frame, while a buffer is the
-//! same bytes on both sides. Rows are RGBA8, `bytes_per_row` a multiple of 256 (`row_pitch`).
+//! same bytes on both sides. Rows are RGBA8, `bytes_per_row` a multiple of 256 (`row_pitch`); HDR frames (`Frames`)
+//! are rows of their texels, 8 bytes a pixel for rgba16float, 4 for rgb10a2unorm, the same multiple of 256.
 //!
 //! Ordering is the semaphores' job. The host signals after writing a frame and `copy_in` makes the engine's next
 //! submit wait for it; `copy_out` signals after the engine has written its frame, and the host waits before reading.
@@ -92,6 +93,24 @@ pub fn device_uuid(engine: &Engine) -> Option<[u8; 16]> {
     let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
     unsafe { instance.get_physical_device_properties2(hal.raw_physical_device(), &mut props) };
     Some(id.device_uuid)
+}
+
+/// The LUID and the `deviceUUID` of a Vulkan adapter (`gpu::device::Identity`); none before Vulkan 1.1.
+pub(crate) fn adapter_identity(adapter: &wgpu::Adapter) -> crate::gpu::device::Identity {
+    let none = crate::gpu::device::Identity::default();
+    let Some(hal) = (unsafe { adapter.as_hal::<Vulkan>() }) else { return none };
+    let shared = hal.shared_instance();
+    let device_version = hal.physical_device_capabilities().properties().api_version;
+    if shared.instance_api_version() < vk::API_VERSION_1_1 || device_version < vk::API_VERSION_1_1 {
+        return none;
+    }
+    let mut id = vk::PhysicalDeviceIDProperties::default();
+    let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+    unsafe { shared.raw_instance().get_physical_device_properties2(hal.raw_physical_device(), &mut props) };
+    crate::gpu::device::Identity {
+        luid: (id.device_luid_valid == vk::TRUE).then(|| u64::from_le_bytes(id.device_luid)),
+        uuid: Some(id.device_uuid),
+    }
 }
 
 /// Exported memory as the host allocated it. Vulkan requires the import to repeat the exporter's allocation size and
@@ -272,11 +291,16 @@ unsafe fn import_semaphore_as(
 }
 
 fn check_rows(texture: &wgpu::Texture, buffer: &wgpu::Buffer, bytes_per_row: u32) -> Result<()> {
-    ensure!(texture.format() == wgpu::TextureFormat::Rgba8Unorm, "interop frames are rgba8unorm");
+    use wgpu::TextureFormat as F;
+    let format = texture.format();
     ensure!(
-        bytes_per_row.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) && bytes_per_row >= texture.width() * 4,
-        "bytes_per_row {bytes_per_row}: at least {} and a multiple of 256",
-        texture.width() * 4
+        matches!(format, F::Rgba8Unorm | F::Rgba16Float | F::Rgb10a2Unorm),
+        "interop frames are rgba8unorm, rgba16float or rgb10a2unorm, not {format:?}"
+    );
+    let row = texture.width() * format.block_copy_size(None).unwrap_or(4);
+    ensure!(
+        bytes_per_row.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) && bytes_per_row >= row,
+        "bytes_per_row {bytes_per_row}: at least {row} and a multiple of 256"
     );
     ensure!(
         buffer.size() >= bytes_per_row as u64 * texture.height() as u64,

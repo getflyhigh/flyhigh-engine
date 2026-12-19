@@ -1,17 +1,22 @@
 // The Core and the Stream over C; the tests that need a GPU are ignored by default.
 use flyhigh::{
-    fh_engine_create, fh_engine_destroy, fh_engine_info, fh_engine_options_default, fh_generator_create,
-    fh_generator_destroy, fh_generator_pop, fh_generator_push, fh_model_destroy, fh_model_from_bytes, fh_model_info,
-    fh_model_load, fh_options_init, fh_session_add_input, fh_session_add_output, fh_session_create, fh_session_destroy,
-    fh_session_mid, fh_session_options_default, fh_session_pair, fh_session_read_rgba, fh_session_report_json,
-    fh_session_write_rgba, fh_stream_add_output, fh_stream_classify, fh_stream_create, fh_stream_destroy,
-    fh_stream_generate, fh_stream_next_input, fh_stream_options_default, fh_stream_push, fh_stream_push_idle,
-    fh_stream_read_rgba, fh_stream_remove_input, fh_stream_remove_output, fh_stream_set_warp_options,
-    fh_stream_write_rgba, fh_warp_options_init, FhClassification, FhOptions, FhPush, FhSessionOptions, FhStreamOptions,
-    FhWarpOptions,
+    fh_engine_create, fh_engine_destroy, fh_engine_estimate_ladder, fh_engine_info, fh_engine_options_default,
+    fh_generator_create, fh_generator_destroy, fh_generator_pop, fh_generator_push, fh_model_destroy,
+    fh_model_from_bytes, fh_model_info, fh_model_load, fh_options_init, fh_pacer_create, fh_pacer_destroy,
+    fh_pacer_report_json, fh_pacer_source_frame, fh_session_add_input, fh_session_add_output, fh_session_create,
+    fh_session_destroy, fh_session_mid, fh_session_options_default, fh_session_pair, fh_session_read_rgba,
+    fh_session_report_json, fh_session_write_rgba, fh_stream_add_output, fh_stream_classified, fh_stream_classify,
+    fh_stream_classify_begin, fh_stream_create, fh_stream_create_ladder, fh_stream_destroy, fh_stream_generate,
+    fh_stream_next_input, fh_stream_options_default, fh_stream_push, fh_stream_push_idle, fh_stream_read_rgba,
+    fh_stream_remove_input, fh_stream_remove_output, fh_stream_report_json, fh_stream_set_held_test,
+    fh_stream_set_warp_options, fh_stream_write_rgba, fh_warp_options_init, FhClassification, FhCosts, FhOptions,
+    FhPush, FhSessionOptions, FhSourceFrame, FhStreamOptions, FhWarpOptions,
 };
 use flyhigh_engine::stream::{HeldFrames, Mode, SceneCut, StreamOptions};
-use flyhigh_engine::{Blend, Contrail, Internal, PreciseMotion, RenderSampling, SessionOptions, StaticProtection};
+use flyhigh_engine::{
+    Anchor, Blend, Contrail, Encoding, FrameFormat, Frames, Internal, PreciseMotion, RenderSampling, SessionOptions,
+    StaticProtection,
+};
 use std::ffi::{c_char, CStr, CString};
 
 const W: u32 = 256;
@@ -34,7 +39,7 @@ fn session_options_round_trip_through_the_c_struct() {
             ..SessionOptions::new(1280, 720)
         },
         SessionOptions {
-            static_protection: Some(StaticProtection { frames: 12, tolerance: 6, cell: 2 }),
+            static_protection: Some(StaticProtection { frames: 12, tolerance: 6, cell: 2, anchor: Anchor::Contours }),
             fast_render: true,
             linear_t: true,
             keep_maps: true,
@@ -55,11 +60,22 @@ fn session_options_round_trip_through_the_c_struct() {
         },
         SessionOptions { blend: Blend::Soft, pin: false, contrail: Contrail::Off, ..SessionOptions::new(1920, 1080) },
         SessionOptions { blend: Blend::Decisive, contrail: Contrail::On, ..SessionOptions::new(1280, 720) },
+        SessionOptions {
+            fast_render: true,
+            frames: Frames { format: FrameFormat::Rgb10a2, encoding: Encoding::Pq, sdr_white: 250.0, headroom: 4.0 },
+            ..SessionOptions::new(3840, 2160)
+        },
+        SessionOptions { fast_render: true, linear_t: true, crosswind: true, ..SessionOptions::new(1920, 1080) },
+        SessionOptions { fast_render: true, linear_t: true, vernier: true, ..SessionOptions::new(3840, 2160) },
     ] {
         assert_eq!(unsafe { FhSessionOptions::from_rust(&o).to_rust() }.unwrap(), o);
     }
     let bad = FhSessionOptions { k: 7, ..fh_session_options_default(W, H) };
     assert!(unsafe { bad.to_rust() }.unwrap_err().contains("k"));
+    let bad = FhSessionOptions { frame_format: 3, ..fh_session_options_default(W, H) };
+    assert!(unsafe { bad.to_rust() }.unwrap_err().contains("frame_format"));
+    let bad = FhSessionOptions { frame_format: 1, encoding: 1, ..fh_session_options_default(W, H) };
+    assert!(unsafe { bad.to_rust() }.unwrap_err().contains("fast_render"), "HDR frames need the fast render");
 }
 
 #[test]
@@ -194,6 +210,114 @@ fn a_c_host_generates_an_inbetween_through_the_core_and_the_stream() {
     assert_eq!(unsafe { fh_stream_remove_output(st, e, 0) }, 0, "{}", last_error());
     assert_eq!(unsafe { fh_stream_read_rgba(st, e, 0, got.as_mut_ptr(), got.len()) }, -1);
     assert_eq!(unsafe { fh_stream_add_output(st, e) }, 0, "the next output takes the removed index");
+    let ladder = [m as *const _, m as *const _];
+    let lst = unsafe { fh_stream_create_ladder(e, ladder.as_ptr(), ladder.len(), &so, &sto) };
+    assert!(!lst.is_null(), "{}", last_error());
+    let n = unsafe { fh_stream_report_json(lst, json.as_mut_ptr() as *mut c_char, json.len()) };
+    assert!(n > 0 && std::str::from_utf8(&json[..n as usize]).unwrap().contains("\"model_index\":0"));
+    unsafe { fh_stream_destroy(lst) };
+    assert!(unsafe { fh_stream_create_ladder(e, ladder.as_ptr(), 0, &so, &sto) }.is_null());
+    assert!(last_error().contains("no model"), "{}", last_error());
+    let mut costs = FhCosts { pair_ms: 0.0, mid_ms: 0.0, bytes: 0 };
+    let est = unsafe { fh_engine_estimate_ladder(e, ladder.as_ptr(), ladder.len(), &so, &sto, &mut costs) };
+    assert_eq!(est, 0, "{}", last_error());
+    assert!(costs.bytes > 0 && costs.pair_ms.is_nan(), "{costs:?}");
+    assert_eq!(unsafe { fh_engine_estimate_ladder(e, ladder.as_ptr(), 0, &so, &sto, &mut costs) }, -1);
+    unsafe {
+        fh_stream_destroy(st);
+        fh_model_destroy(m);
+        fh_engine_destroy(e);
+    }
+}
+
+fn json_field(json: &[u8], n: i32, key: &str) -> f64 {
+    let v: serde_json::Value = serde_json::from_slice(&json[..n as usize]).unwrap();
+    let path: Vec<&str> = key.split('.').collect();
+    path.iter().fold(&v, |v, k| &v[*k]).as_f64().unwrap_or_else(|| panic!("{key} in the report"))
+}
+
+#[test]
+#[ignore]
+fn a_capture_host_drops_repeats_and_the_pacer_counts_unique_frames_over_c() {
+    capture_host(true);
+}
+
+#[test]
+#[ignore]
+fn a_capture_host_that_never_waits_drops_repeats_over_c() {
+    capture_host(false);
+}
+
+// `waiting`: fh_stream_classify; else fh_stream_classify_begin and fh_stream_classified asked until the answer is back
+fn capture_host(waiting: bool) {
+    let o = fh_engine_options_default();
+    let e = unsafe { fh_engine_create(&o) };
+    if e.is_null() {
+        eprintln!("skipped: {}", last_error());
+        return;
+    }
+    let dir = CString::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../models")).unwrap();
+    let m = unsafe { fh_model_load(dir.as_ptr()) };
+    assert!(!m.is_null(), "{}", last_error());
+    let (so, sto) = (fh_session_options_default(W, H), fh_stream_options_default());
+    let st = unsafe { fh_stream_create(e, m, &so, &sto) };
+    assert!(!st.is_null(), "{}", last_error());
+    assert_eq!(unsafe { fh_stream_set_held_test(st, 0, 0, 0, 0, 256) }, -1);
+    assert!(last_error().contains("noise level"), "{}", last_error());
+    assert_eq!(unsafe { fh_stream_set_held_test(st, 0, 0, 0, 0, 0) }, 0, "{}", last_error());
+    // a 60 fps game captured at 240 Hz: every fourth capture is new
+    let (pacer_drop, pacer_hold) = unsafe { (fh_pacer_create(std::ptr::null()), fh_pacer_create(std::ptr::null())) };
+    let mut push = FhPush { ready: 0, base_slot: 0, stats_pending: 0, start_pts: 0.0, end_pts: 0.0 };
+    let mut c = FhClassification { kind: 9, mean: 0.0, max: 0.0, black: 0, motion: 0.0 };
+    let (mut accepted, mut repeats) = (-1, 0);
+    for k in 0..48u32 {
+        let pts = k as f64 * 1000.0 / 240.0;
+        let capture = frame((k / 4) as f32 * 2.0);
+        let in_use = [accepted.max(0) as u32];
+        let slot = unsafe { fh_stream_next_input(st, in_use.as_ptr(), (accepted >= 0) as usize) };
+        assert!(slot >= 0, "{}", last_error());
+        assert_eq!(unsafe { fh_stream_write_rgba(st, e, slot as u32, capture.as_ptr(), capture.len()) }, 0);
+        let kind = if accepted < 0 {
+            0
+        } else if waiting {
+            assert_eq!(unsafe { fh_stream_classify(st, e, accepted as u32, slot as u32, &mut c) }, 1);
+            c.kind
+        } else {
+            assert_eq!(unsafe { fh_stream_classify_begin(st, e, accepted as u32, slot as u32) }, 1);
+            let back = loop {
+                match unsafe { fh_stream_classified(st, e, &mut c) } {
+                    0 => std::thread::yield_now(),
+                    r => break r,
+                }
+            };
+            assert_eq!(back, 1, "{}", last_error());
+            c.kind
+        };
+        assert_eq!(kind, if k % 4 == 0 { 0 } else { 2 }, "capture {k}: {c:?}");
+        let source =
+            |kind| FhSourceFrame { id: slot as u32, pts_ms: pts, kind, has_motion: 0, motion: 0.0, skipped: 0 };
+        assert!(unsafe { fh_pacer_source_frame(pacer_hold, pts, &source(kind)) } >= 0);
+        if kind == 2 {
+            repeats += 1;
+            continue;
+        }
+        assert!(unsafe { fh_pacer_source_frame(pacer_drop, pts, &source(0)) } >= 0);
+        assert_eq!(unsafe { fh_stream_push(st, e, slot as u32, pts, &mut push) }, 0, "{}", last_error());
+        accepted = slot;
+    }
+    assert_eq!(repeats, 36);
+    let mut json = vec![0u8; 1 << 16];
+    let n = unsafe { fh_stream_report_json(st, json.as_mut_ptr() as *mut c_char, json.len()) };
+    assert!(n > 0, "{}", last_error());
+    assert_eq!(json_field(&json, n, "counters.pairs"), 11.0, "a pair for each new frame after the first only");
+    for p in [pacer_drop, pacer_hold] {
+        let n = unsafe { fh_pacer_report_json(p, json.as_mut_ptr() as *mut c_char, json.len()) };
+        assert!(n > 0, "{}", last_error());
+        let unique = json_field(&json, n, "unique_interval_ms");
+        eprintln!("unique interval {unique:.2} ms");
+        assert!((unique - 1000.0 / 60.0).abs() < 1.7, "the source's own rate: {unique:.2} ms");
+        unsafe { fh_pacer_destroy(p) };
+    }
     unsafe {
         fh_stream_destroy(st);
         fh_model_destroy(m);

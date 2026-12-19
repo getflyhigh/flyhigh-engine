@@ -149,7 +149,9 @@ pub struct Replay {
 }
 
 /// GPU time a replay charges before a requested frame counts as generated (`replay_with`): one pair per source frame,
-/// one frame per request, on a single queue.
+/// one frame per request, on a single queue, in the order a host submits them: a source frame's leftovers before its
+/// pair. A re-time request costs nothing and is answered `Pacer::skipped`, as the Stream answers one on moving content
+/// (`Generated::SourceIsEnough`); one on held frames would cost a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Compute {
     pub pair_ms: f64,
@@ -272,6 +274,7 @@ pub fn replay_host(trace: &Trace, opts: &PacerOptions, host: Host) -> Result<Rep
             sec.requests += 1;
             tally.of_request.insert(r.id, r.current);
             match host.compute {
+                Some(_) if r.retime => pacer.skipped(r.id),
                 Some(c) => {
                     *gpu_free = gpu_free.max(now) + c.mid_ms;
                     done.push_back((*gpu_free, r.id));
@@ -344,11 +347,11 @@ pub fn replay_host(trace: &Trace, opts: &PacerOptions, host: Host) -> Result<Rep
             TraceEvent::Source { t, id, pts, kind, motion, skipped } => {
                 tally.arrivals.insert(id, t);
                 tally.arrived.insert(id, t);
+                let flush = pacer.source_frame(t, super::SourceFrame { id, pts_ms: pts, kind, motion, skipped });
+                generate(&mut pacer, t, flush, &mut seconds[s], &mut tally, &mut done, &mut gpu_free);
                 if let Some(c) = host.compute {
                     gpu_free = gpu_free.max(t) + c.pair_ms;
                 }
-                let flush = pacer.source_frame(t, super::SourceFrame { id, pts_ms: pts, kind, motion, skipped });
-                generate(&mut pacer, t, flush, &mut seconds[s], &mut tally, &mut done, &mut gpu_free);
                 if host.pair_ready {
                     let soon = pacer.pair_ready(t);
                     generate(&mut pacer, t, soon, &mut seconds[s], &mut tally, &mut done, &mut gpu_free);

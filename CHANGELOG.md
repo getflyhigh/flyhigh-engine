@@ -3,13 +3,334 @@
 Notable changes to the engine, in the format of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions
 follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## [Unreleased]
+## [0.25.0] - 2026-12-19
+
+### Added
+
+- FH_Crosswind and FH_Vernier, two corrections of the network's motion, session options `crosswind` and `vernier`
+  (the same words in C ABI 1.15's `FhSessionOptions`, the browser and Python; `FH_CROSSWIND=1` and `FH_VERNIER=1` in
+  the environment set the defaults). Both are off by default and need the fast render with `linear_t`. Each costs GPU
+  time on every pair: on an RTX 4090 about 0.1 and 0.2 ms from 720p to 4K, on a GTX 1060 at 1080p a source frame at x2
+  from 6.0 to 7.4 ms with both, so they are for GPUs with time to spare. Their memory, about 32 MB and 5.2 MB a source
+  slot at 1080p and 4K, is in the stream's costs and the estimate, and their time in the pair's time and in what the
+  auto settings count. Both work at any frame size and are left out on frames of 128 lines or fewer; the reports say
+  whether each runs.
+  - FH_Crosswind: a list, a document, a chat or code scrolled by more than a row a frame, or a slide of the whole
+    picture, came out as rows sliding the wrong way in the in-betweens. The pair is now searched for shifts of the
+    whole picture, and the parts of the frame that follow one take it.
+  - FH_Vernier: edges, text over a moving picture and fine detail landed up to a pixel or two off, which reads as a
+    soft or wobbling in-between. A step of a fraction of a pixel, solved from the two frames, now moves them where they
+    belong.
+- The kernels in C and Python (C ABI 1.15 `fh_engine_compiled_kernels_json` / `fh_engine_precompile`, Python
+  `Engine.compiled_kernels` / `precompile`), as Rust and the browser have them: a host records the kernels after a
+  warm-up and compiles them one a call before its next first open, so a driver that has not seen them makes no long
+  call. On a 4090 at 1080p the open on such a driver goes from 1.0 to 1.3 s to about 25 ms, and a call takes at most
+  the compile of one kernel, up to 0.3 s. `texbench --auto` takes `--precompile` and `--kernels-out`.
+
+- The warm-up in steps (`Stream::warm_up_begin` and `warm_up_step`, C ABI 1.15 `fh_stream_warm_up_begin` /
+  `fh_stream_warm_up_step`, Python `warm_up_begin` / `warm_up_step`), for a host with several streams on one engine or
+  a loop that must keep presenting: a warm-up that takes seconds no longer holds the host for them. No step waits on
+  the GPU, the stream keeps at most one timed run on it, and the longest step builds one stage; between steps every
+  other stream of the engine can push and generate, and the stream ends on the stage the blocking warm-up keeps.
+  `measure_costs_begin` / `measure_costs_step` (C `fh_stream_measure_costs_begin` / `_step`) do the same for the cost
+  measurement. In the browser `settlePrecise` now goes a step at a time and gives the page its turn after each, also
+  between building a stage and timing it. `warm_up` and the other blocking calls do what they did, on the same steps.
+  A step that builds a stage takes tens of milliseconds on a fast GPU; the first time the stage's kernels or, with
+  autotune, its convolution shapes meet the GPU, it compiles or times them too (up to about a second, once per GPU
+  and driver where a tune cache is kept).
+- A ladder of models for a stream (`Stream::open_ladder`, C ABI 1.15 `fh_stream_create_ladder`, in the browser
+  `engine.streamLadder` with an `FhLadder`, in Python a list of models): open it with FlyHighFG2 and FlyHighFG2s and
+  the warm-up runs FlyHighFG2 where it keeps its 480-line network within the budget, and FlyHighFG2s where FlyHighFG2
+  would have to go below it. The auto settings walk the stages of all the models, the larger network first and at one
+  size the models in their order, and build a model only when they reach it. The report's `model` and `model_index`
+  say which runs. A host no longer opens the stream twice to find out; one model is what it was. Costs a ladder
+  stream measures are kept under the model that runs, and `Engine::estimate_ladder` (C `fh_engine_estimate_ladder`,
+  in the browser `engine.estimateLadder`) gives those of the model a stream of the ladder starts on: the one whose
+  stage a warm-up kept on the device, else the first.
+- The stage a warm-up kept, with its model, is kept on disk beside the autotune table when the host gives the engine
+  a tune cache directory, so the next process starts at it as a reopen in the same process does. The file is named by
+  the device, its driver and the engine version; an entry that cannot be read or no longer matches the stages is
+  ignored and replaced.
+- `spread` 0 (auto, C ABI 1.15): with `low_latency` the source frame 0.6 of a display tick sooner, what a game whose
+  frame times wander takes before its picture stands 20 ms or more once a second more often. On ticks it stays at 1
+  (the floor of a tick apart); polled it saves 1 to 3 ms at 30 to 90 fps for up to two more such stands a second.
+  Not the default.
+- `timestamps` (C ABI 1.15, `timestamps` in the browser): a host says what its `pts` are, `Content` (the default, as
+  before) or `Arrival`: capture times from a host that cannot tell whether a game holds a frame limiter. The Pacer then
+  takes, while the frame times wander, the arrival of the frame before as each frame's moment, and while they are even
+  the timestamp itself. With `uneven_source` `Even` a game without a limiter is then shown closer to its own pace, for
+  more delay; frames that come evenly are shown as with `Content`.
+- `half_rate` (C ABI 1.15, `halfRate` in the browser): with `low_latency`, what Auto does for a source near half the
+  display's rate. `Smooth`, the default, keeps x2 with the in-betweens the ticks have room for, at x2's delay; `Fast`
+  keeps x1 until the source is as far under half the rate (2.5 ticks a frame) for a second, the least delay without
+  leaving Auto under the band. A game wandering around 120 fps on 240 Hz: Smooth 0 changes a minute, about 95
+  in-betweens a second, a picture 14 ms old; Fast 5 changes, 3 in-betweens, 8 ms.
+- HDR frames: a host whose frames go past SDR white hands them over as they are and gets the in-betweens in the same
+  format, highlights, colours and peaks kept, nothing clamped at SDR white. `frames` in the session options takes the
+  texel format (`rgba8`, the default and everything as before; `rgba16float`; `rgb10a2`), the encoding (sRGB, which in
+  `rgba16float` may go past 1.0 as an extended-range canvas does; linear scRGB, as a Windows HDR desktop, a capture
+  and many games have it; PQ BT.2020, as HDR10 swap chains and video have it), where SDR white sits and how far the
+  content goes above it (`headroom`). The network and every test in levels see an 8-bit view of each frame, its own
+  colours up to half of SDR white's light and the highlights rolled off above; the in-between is rendered from the
+  frames themselves and blended in PQ codes, where a highlight the motion misses leaves a dim ghost instead of a
+  bright one. `headroom` 1 marks SDR content in an HDR format, which then gives the in-betweens of the same frames in
+  rgba8. HDR frames need `fast_render`; `repair` 2 and the exact render are refused with the reason, a stream's
+  camera warp stays off. `rgb10a2` outputs need a device that writes the format from a compute shader (the engine
+  now asks for the adapter's own format features): most native GPUs, not the browser. Slots, `write_rgba` /
+  `read_rgba` and the D3D11 and Vulkan imports take the frames' format; `report().frames` says what runs and the
+  memory it holds, which `Engine::estimate` counts. A capture host's exact held test compares the frames as it gave
+  them, so a change the 8-bit view does not show is still a new frame; a ladder carries HDR frames on all its models.
+  Rust `SessionOptions::frames` (`Frames`, `FrameFormat`, `Encoding`), C ABI 1.15 (`FhSessionOptions.frame_format`,
+  `encoding`, `sdr_white`, `headroom`), browser `frames: { format, encoding, sdrWhite, headroom }` with
+  `CanvasPresenter`'s canvas configuration, Python `frames={...}`.
+- `source_fps` and `factor` in the session options (C ABI 1.14, `sourceFps` and `factor` in the browser): the budget
+  of the auto settings (`precise_motion` auto, `k` auto) follows the source's frame interval, `precise_budget_ms` at
+  60 fps, and the timed cost of a source frame counts its `factor - 1` in-betweens, each with the t-dependent network
+  where the render runs it for every frame. The defaults, 60 fps and x2, choose as before.
+- Pair slices: a pair stage that costs several display ticks can go out in slices between the host's presents, so a
+  present waits for a slice of it at most instead of the whole pair. On a fast display (144 Hz and up) a pair that
+  takes more than a tick or two made the presents after it come late in a burst on every source frame. The slices are
+  of about equal GPU time (the first sliced pair measures what each step costs; FlyHighFG2's global match, a large
+  share of a pair at a large internal size, runs in parts) and the frames are the same, bit for bit, as from a whole
+  pair. A host opts in with the Pacer option `slice_pair`: a pair over 1.5 ticks is then cut into `pair_slices()`
+  slices of about half a tick, its in-betweens wait for `pair_ready` after the last slice, and the delay covers the
+  ticks the pair spans. Rust: `Stream::set_pair_slices`, `slice`, `slices_left`, `Pacer::pair_slices`; C ABI 1.12:
+  `fh_stream_set_pair_slices`, `fh_stream_slice`, `fh_stream_slices_left`, `fh_pacer_pair_slices`,
+  `FhPacerOptions.slice_pair`; browser: `setPairSlices`, `slice`, `slicesLeft`, `pairSlices`, the `slicePair` option.
+  Reports: `pair_slices` in the Pacer's and the Stream's, the Stream's `slice_costs` and `pairs_sliced`. `flyhigh-dev
+  slices` runs a display loop on the real clock with and without slices and says when each present's GPU work
+  completes.
+- `uneven_source`, a Pacer option for games (with `low_latency`): what to do with a source whose frames come unevenly,
+  further apart and closer than the display's ticks explain, as a game without a frame limiter does. `Fast`, the
+  default and what the Pacer did so far, keeps the least delay: in-betweens at k / n of each pair, so a short pair's
+  come close together and a long pair's far apart, and a pair longer than the delay covers leaves the screen standing
+  until its second frame is in. `Even` shows such a source on an even grid: Auto takes the grid where its own factors
+  generate and goes back to them after some five seconds of even frames, and on the grid, Auto's or an exact mode's,
+  the clock follows the frames' timestamps and the delay covers the wait for the second frame of all but the longest
+  pairs plus the work, instead of the average interval or the video window. The motion keeps the source's own pace
+  and the screen seldom stands, for about half a source interval to a whole one more delay: in the Pacer's tests, a
+  game at 37 fps with frame times from 12 to 42 ms on 240 Hz shows 100 % of its pictures a regular step apart instead
+  of 37 %, never stands 20 ms or more instead of 5.5 times a second, at 42 ms from a frame's arrival to its slot instead
+  of 26. An even source, and one whose frames merely land on the display's ticks (60 fps on 144 Hz), is shown as before
+  either way. On the grid the Pacer's `delay_ms` is the average from a frame's arrival to its slot. Rust
+  `PacerOptions::uneven_source` (`UnevenSource`); C ABI 1.13: `FhPacerOptions.uneven_source`, 0 fast, 1 even, in the
+  place of the reserved field, so a host built for 1.12 gets `Fast`; browser: the `unevenSource` option, `'fast'` or
+  `'even'`. [integration.md](docs/integration.md) says what a host passes as `pts` for a game without a frame limiter
+  (the arrival of the frame before) and what that buys.
+- The engine on a host's GPU: the adapter selector takes a LUID (`luid:` and 16 hex digits, Windows) or a Vulkan
+  `deviceUUID` (`uuid:` and 32), so a capture host puts the engine on the GPU its D3D11 or Vulkan device is on, through
+  any backend that reaches it. The engine's info names its adapter with that selector and its LUID / UUID
+  (`adapter`) and the adapters it tried before and why they made no device (`skipped`); `adapter_order` lists the
+  adapters it would try for a host's options, in that order (a settings screen's GPU list). A D3D11 texture of another
+  GPU is refused at the import with both GPUs named, where it failed as out of memory or later. A selector that names
+  one GPU through several backends goes on to the next backend when one makes no device. C ABI 1.15
+  (`fh_adapters_json`, `FhEngineOptions.adapter`); Python `flyhigh.adapters()`.
+- GPU times without waiting, for hosts that cannot await a timed run: `Stream::set_gpu_timing` puts the pushes and
+  in-betweens under timestamp queries and `gpu_times` returns the latest that came back and how many, for the Pacer's
+  `cost_sample`. The pair's time carries the work once a pair that runs with its first in-between (with `linear_t`, or
+  FlyHighFG2's exact render, the t-dependent network at the middle), so a pair and its in-betweens add up to what the
+  GPU spends on a source frame and the Pacer does not plan more than fits; `classify_begin` / `classified` keep a
+  classification's readback in the stream. With pair slices, a C host's display loop then has no call that waits for the
+  GPU (`examples/c/sliced.c`). C ABI 1.15 (`fh_stream_set_gpu_timing`, `fh_stream_gpu_times`,
+  `fh_stream_classify_begin`, `fh_stream_classified`).
+- What a stream costs before it opens: `Engine::estimate(model, session options, stream options)` gives the GPU
+  memory the stream would reserve (its plans built and freed again, nothing run) and the GPU time of its pair stage
+  and of an in-between as a stream with the same options measured them on this device, unknown until one has;
+  `Stream::measure_costs` measures them after the warm-up (about half a second), and with `tune_cache` the engine
+  remembers them across runs. The pair stage's time counts the work done once a pair before its first in-between:
+  with `linear_t`, or FlyHighFG2's exact render, the t-dependent network at the middle. The stream's report has them
+  as `costs`. C ABI 1.15 (`fh_engine_estimate`, `fh_stream_measure_costs`); browser `engine.estimate`,
+  `stream.measureCosts()`.
+- A lost device (a driver reset, a GPU removed, sleep and resume on some drivers): `Engine::lost` says so and why,
+  calls on it fail with an error instead of the process's end or a hang, and dropping what was made on it no longer
+  waits on it. [integration.md](docs/integration.md) says what a host does then. C ABI 1.15 (`fh_engine_lost`,
+  `FH_ERROR_DEVICE_LOST`); browser `engine.lost()`.
+- The release version for hosts that key caches by it: `flyhigh_engine::VERSION`, C `fh_version()`, Python
+  `flyhigh.version()`, browser `version()`.
+- `fh_last_error_code()` tells a buffer too small for a JSON call (`FH_ERROR_BUFFER_TOO_SMALL`) from any other
+  failure, so a host grows its buffer only then. C ABI 1.15.
+- A held test for capture hosts. A host that captures a window or a monitor gets a frame at every refresh whether
+  anything changed or not, and the content that matters may be one window, with a clock, a cursor or a chat changing
+  elsewhere. `Stream::set_held_test` (C ABI 1.15 `fh_stream_set_held_test`, browser `setHeldTest`, Python
+  `set_held_test`, C++ `setHeldTest`) narrows the held test to a region of the frame and can make it exact: every pixel
+  of the region compared, a repeat only when no channel of any pixel changed by more than a noise level the host sets (0
+  for a capture). The host classifies each capture against the last frame it accepted, waiting or not (`classify_begin`:
+  the exact test rides the same readback), and drops the repeats, so the Pacer sees each new picture once, at its own
+  time, and measures the source's own rate; [integration.md](docs/integration.md#realtime-or-video-mode) shows how. A
+  change after an exact repeat stays motion. Without a held test nothing changes: the test samples the whole frame and
+  lets codec noise pass, as a decoded video needs. `flyhigh-dev classify` takes `--region` and `--exact`.
+- `StaticProtection::anchor` (C ABI 1.15 `static_anchor`, `staticProtection.anchor` in the browser, `anchor` in Python's
+  `static_protection`). `Auto`, the default, runs all of FH_Anchor where the auto settings time a source frame against
+  the budget (`precise_motion` auto or `k` 0): a Stream then gives the hold up, and then FH_Anchor, below static
+  protection on 2 x 2 cells and before a smaller network, since those cost a HUD its hold and a smaller network the
+  whole picture. With fixed settings, and in a Core session or the Generator, which time nothing, `Auto` runs the dense
+  contours only: the frames and the cost of 0.24.0. `Hold` runs all of it at any settings and is never given up;
+  `Contours` leaves the hold out (text, digits and crosshairs move with the world behind them again); `Off` leaves
+  FH_Anchor out. The report's `anchor` says what runs. `FH_ANCHOR=0` and `FH_ANCHOR_HOLD=0` (or `1`) override them for
+  comparisons. The low-level `TexOptions::new` and `NetOpts::new` leave the hold out as fixed settings do;
+  `flyhigh-dev texbench --hold` times it.
 
 ### Changed
 
+- The plans of each stream, session and generator keep their small buffers (weights and parameters) in memory of their
+  own. A stream that stepped down its stages no longer keeps memory of the stages it left (up to 4 MB), and a stream
+  opened at the stage a warm-up kept holds exactly what the stream that stepped down to it holds. Two streams on one
+  engine no longer share that memory (up to 4 MB more for the second).
+- FH_Anchor holds HUD text, digits, crosshairs and the edges of icons from the second pair the world moves behind them.
+  Their pixels change with the world behind an antialiased edge, a shadow or a half-transparent backing, so static
+  protection, which holds only what stays within its tolerance, never held them, and FH_Anchor held them only where an
+  overlay's contours are dense, from the fifth pair: in generated frames pieces of each glyph moved with the world. It
+  now also counts, cell by cell, the pairs in which the contours around a cell stayed in place while the world went
+  across them (around a mark of a few pixels, a crosshair or a dot, in a smaller window as well), holds the cell from
+  the second such pair together with the inside of the glyph, and keeps the world's samples off the contours. It sees
+  brightness only, so a coloured mark about as bright as what is behind it is held less. A cell is about a pixel of a
+  1080-line frame and the distances it looks at follow the frame's height, so a HUD at 720p or 4K is held as at 1080p.
+  It takes about a seventh of the pair stage's GPU time at the 480-line network (0.09 of 0.67 ms at 1720 x 968 on an
+  RTX 4090; `flyhigh-dev texbench --hold` times it) and 12.8 MB of frame state; by default it runs only where the
+  auto settings time a source frame against the budget, and they give it up before a smaller network
+  (`StaticProtection::anchor`).
+- FH_Anchor's hold also runs when the fast render works at the frame's own size: with precise motion, frames of 800
+  lines or fewer on the short side (a 720p game, a 1024 x 768 one); without it, frames up to 960 px. FH_Anchor was left
+  out there. Its dense contours stay out: there they also held still background beside small objects moving over it. At
+  720p the hold adds about 0.06 ms to a pair on an RTX 4090.
+- FH_Anchor's lengths follow the frame's height. The cells it finds an overlay's contours on are 2 x 2 pixels of a
+  1080-line frame at any size (sampled between pixels at other heights), and how far the world has to go across a
+  contour, the patch it looks for where the world went and the window of the motion around are those of a 1080-line
+  frame scaled to the frame. They were sized for 1080 lines only: at 2160 lines a cell covered a quarter of what it does
+  now, at 720 lines more than twice. In a frame under 540 lines (a picture-in-picture window, a preview) they stay those
+  of 540 lines. At 1080 lines nothing changes; at 2160 lines it takes 0.03 ms less of a pair on an RTX 4090.
+- Portrait frames run the network at the same scale as landscape ones: the 480-line rung (and precise motion's
+  800-line one) counts its lines on the short side, so 1080 x 1920 runs at 480 x 856 instead of 272 x 480, as the same
+  picture turned does. Landscape frames run as before.
+- Precise motion auto times the 800-line stage first and builds the stage on the frame's own size only when that time
+  says it can fit half the budget, instead of trying it first at every warm-up: on frames above 1440p it seldom fits
+  the default budget, and building and timing it there took seconds of warm-up. Where it fits it is still kept. The
+  engine remembers the stage a warm-up kept: a stream opened again with the same options (after a seek, for the next
+  video) starts there, still timed, and steps down when it no longer fits.
 - FlyHighFG2's global match takes about a sixth less GPU time, with the same output: each key's cell position is
   computed once per tile instead of in every comparison, and each lane overlaps the dot products of its two keys. The
   pair stage is 4 to 13% faster on an RTX 5070 Ti.
+- `pacerDefaults(format)` asks for presents at least 7 ms apart only where Firefox needs it: for a canvas that is not
+  `bgra8unorm`, which it reads back through the CPU. With the preferred format the presents follow the display, 240 a
+  second on a 240 Hz one.
+- The camera warp is marked experimental: it does not hold up in real play yet.
+- `trace::replay_with` (and `flyhigh-dev replay --pair-ms --mid-ms`) puts a source frame's leftover requests on the GPU
+  before its pair, in the order `source_frame` asks a host for, and charges nothing for a re-time request, which the
+  Stream answers with no GPU work on moving content. It charged the pair first, so the leftovers came out late by a
+  pair, and a re-time as an in-between.
+- FlyHighFG2s takes one refinement pass only: its `K_range` is 1 to 1, and a `k` of 2 is refused like any other count
+  outside a model's range.
+- The browser module is 65 KB smaller: the shaders are embedded without their comments and indentation.
+
+### Fixed
+
+- An exact grid the GPU limits in video mode (`lookahead`, the Stream's cadence re-timing) still gave up its
+  in-betweens after an uneven step of the source's clock: the grid's move back onto the source frames was left out
+  there, since the tick on a frame was counted as an in-between. It is the re-time of the real frame, which costs no GPU
+  work on moving content, so the move now applies in video mode too. 24 fps on 240 Hz at 72 a second with a 23 ms pair:
+  46 in-betweens a second instead of 2; on a Stream at 24 fps on 240 Hz with a clock step every 37 frames, 268 of 360
+  intervals were given up in 15 seconds.
+- Video mode at a clip that loops (the timestamps step four frames on while the frames keep their pace): the interval
+  before the jump was placed the jump early, its ticks in the past, and the picture stood up to about 100 ms. It now
+  starts back from the current frame by the step the clock took.
+- An exact grid whose costs rose past its plan (an in-between going from 3.6 to 3.9 ms where three ticks an interval
+  just fit) gave up every interval's in-betweens for the 16 source frames it held the plan, and once more at each step
+  of a rising cost. Once an interval no longer fits, a lower rate the costs ask for is now taken at the next source
+  frame, on the same clock.
+- Auto near half the display's rate, with `low_latency`: a game at 100 to 130 fps on 240 Hz (and the like on 120, 144,
+  165 and 360 Hz) went from x2 to x1 and back 30 to 60 times a minute and sat at x1 most of the time, because x2 was
+  allowed only while twice the fastest recent interval's rate fit the display. Auto at x2 now keeps it while the display
+  has 1.5 ticks a source frame or more by the steady interval (leaving after a second past that) and asks only for the
+  in-betweens the display has a tick for; a source steady over half the rate stays at x1 as before. A game wandering
+  around 120 fps on 240 Hz: no changes a minute instead of 39, about 100 in-betweens a second instead of 10, at x2's
+  delay (14 ms against 7 averaged over the x1 stretches).
+- A device without timestamp queries ended the auto settings on the cheapest stage, a network on 264 lines whatever
+  the GPU. On a native host it is now timed by the clock, from a submit to the queue's report that the work is done.
+  The browser module has no clock and still takes the cheapest stage there.
+- An engine without a chosen adapter failed when the adapter it picked could not make a device (a GPU's GL beside a
+  software Vulkan); it now goes on to the next adapter that can, in the same order.
+- `display_hz` took a display within 1 % of a whole multiple of the source for that multiple, and on a fast display
+  the multiple runs over it: 24 fps on 500 Hz ran at 504 a second (21x), and four ticks a second had two frames for one
+  (12 fps on 500 Hz and 20 fps on 576 Hz the same). The multiple now may run at most a frame a second over the display;
+  else the grid runs at the display's own rate.
+- An exact grid the GPU limits (`display_hz`, `target` or Auto's grid, without `lookahead`; 72 a second from 24 fps
+  when a pair takes 24 ms) showed next to no in-betweens in some runs: it counts on one tick an interval being the
+  source frame, and once an uneven step of the source's clock (a browser's media time, a clip that loops) had moved the
+  ticks off the frames every tick was an in-between, one more than the GPU fits, and every interval was given up to its
+  source frames, each shown three or four times. The grid now moves back onto the frames when that one does not fit.
+- Fast displays: the Pacer's queue held 24 presentations whatever the display, 400 a second at the video delay. On
+  480 Hz and up Auto's factors and the display's rate asked for more, and each new frame pushed out the one about to be
+  shown: 144 fps on 576 Hz showed nothing, 120 fps on 480 Hz only the source frames, 100 fps on 500 Hz 300 a second.
+  The queue now holds what the display shows over the delay, `queue_capacity` at the least, and the exact modes plan as
+  many frames per source frame as it holds (12 fps on 480 Hz in Display mode had 288 a second).
+- A display between two listed refresh rates was taken for its neighbour within 3 %: a 288 Hz panel ran as 280, a 400 Hz
+  one as 390 and a 610 Hz one as 600, so the grid missed a tick several times a second. Once the tick period is
+  measured over its whole window a rate snaps only within 1 %, else it is kept as measured.
+- With `low_latency` a source slower than 10 fps counted as at rest whatever it showed, so a slow game's delay stood
+  where it started and its in-betweens came late (8 fps on 60 Hz: 97 % of the steps off their time). Four frames in a
+  row that slow and moving now make it a source to wait for, its delay moving as far a second as at 60 fps; a blinking
+  cursor and the first frames of a motion after a rest are handled as before.
+- The factors' delay did not cover the first in-between of a source under about 16 fps: at 12 fps on 240 Hz in Auto one
+  in-between in eight came too late and the screen stood still 12 times a second. The delay now covers it.
+- A source whose rate changes lost its in-betweens on the exact grid (`DisplayHz`, `Target`, Auto's grid for video)
+  for eight frames after each change: the Pacer measured the rate anew from nothing, and the grid started over without
+  the pair the change came in. A game whose rate wanders changes it often, about once a second at 35 to 60 fps, and a
+  fifth of its pairs went without in-betweens, the screen standing still each time. The grid keeps the rate through a
+  change (the newer half of the window measured it), the pair and its in-betweens; it only starts again on the delay,
+  as it did.
+- The exact modes' delay floor (42 ms with cheap in-betweens and three or fewer per source frame, else 60) went by the
+  frames of the last interval, which come and go with its length, and so moved between the two; it goes by the grid's
+  whole frames per source frame. 50 fps on 165 Hz in Auto is shown 4 ms sooner.
+- FH_Contrail took the cadence of game footage in a video for a change of speed. Such footage often shows a frame twice
+  or skips one (30 fps footage in a 25 fps video), and the pair after it was bent as if the motion had sped up or
+  slowed down, so moving things were drawn off their place, with rings along their outlines. The pair after a held or
+  repeated frame or a doubled step that stands out of steps alike now takes the straight path, in a Generator and a
+  Stream alike, with FlyHighFG2 and FlyHighFG2s. A start from still, a gradual speed-up and a cadence that alternates
+  keep the bend.
+- FlyHighFG2s drew moving things badly when precise motion was on, by the host's setting or by `precise_motion` auto
+  on a GPU with time to spare. The model has one level and takes one pass; its picture breaks when the fine flow runs a
+  second time. Its meta now says so (`lifted_iterations` 0) and precise motion is left out for it; `report()` shows the
+  stage that runs. A host that hands back a precise stage it remembered (its internal size) gets the model's own
+  size, and the browser's `autotune` times the stage that runs.
+- FlyHighFG2 off the middle of a pair on the exact render (video mode, a Session, any host without `linear_t`): frames
+  away from the middle of the interval came out clearly worse than the middle one, with moving things placed too far
+  along their path. The model's phase head reads its plane as the frame's place against the middle, and was given the
+  phase on top of motion already scaled to it. Its graph (model format 3) now runs the head at the middle and scales
+  the result to the phase, as the fast render with `linear_t` always did; frames at the middle are unchanged. An
+  engine before this release refuses the new model files instead of drawing them wrong. The exact render now also
+  draws those frames the way the fast render does: it reads the motion and the visibility where the pixel's content
+  stood at the middle, and weighs the nearer frame more, so the edges of moving things sit in their place. It runs the
+  t-dependent network once a pair instead of for every frame, which makes each further frame cheaper. With
+  `nearest_source` on, whose regions read each frame's own motion, it still runs the network for every frame.
+- The realtime exact render cut pieces of the background into small things that moved further than their own width
+  between two frames: a leaf or a thin branch without static protection, where its still test took one pair's word
+  that a pixel stayed, and thin lines over flat fills (drawn content) with it. The still test now runs only with
+  static protection, which counts three unchanged pairs first, and leaves flat patches out.
+- Older Firefox (seen in 142 and 147, not in 153) refused the pair classifier's shader for a variable name, so cuts and
+  held frames went unnoticed there.
+- The pair classifier gave other answers for the same video at other frame sizes and shapes. It read every frame on a
+  grid stretched over the frame's width and height, one read a cell sized for 1920x1080: at 4K it saw a little more
+  motion than at 1080p (Auto makes fewer in-betweens above its motion levels), at 640x360 less motion, more held frames
+  and more steps after them; on a portrait frame a sideways move over a sixth of the width was out of the cut test's
+  reach, and a 32:9 frame was searched twice as far sideways as a 16:9 frame of the same height. The grid's cells are
+  now square at any shape, as many across the short side as on a 1920x1080 frame (a portrait frame is read like its
+  landscape twin), each read covers the same share of the picture at any size (more reads on a frame of more than 1080
+  lines; on a smaller one a read that averages as much, down to the nearest pixel), and the cut test reaches as far as
+  before, counted on the short side. A 1920x1080 frame is classified exactly as before. A frame of fewer lines holds
+  less detail than a 1080p one, which no read brings back: there the answers come closer to the 1080p ones, not all the
+  way. A frame wider than 16:9 is taken for a wider view at the height of its short side, as an ultrawide game is; a
+  film cut to 21:9 without its bars is read a little finer than the same film at 1920x1080.
+- Large frames crashed the engine instead of failing with a reason: the exact render of an 8K frame, whose planes pass
+  WebGPU's smallest limit of 128 MiB a binding, a side above 8192 px, and FlyHighFG2 under `precise_motion` auto at
+  4K, whose first stage runs the network at the frame's own size. The engine's own device now takes the limits its GPU
+  has. On a device of the host's, or a GPU that still falls short, a session or stream it cannot hold is refused with
+  the limit in the message, and the auto settings go on to their next stage. A network at a 5K or 8K frame's own size
+  (that first stage there, or `internal` set to the frame) crashed as well: a few kernels asked for more than 65535
+  workgroups in a row, which they now take in rows; a network whose kernels would still ask for more is refused before
+  it runs.
+- FH_Contrail on a network at the frame's own size (frames up to 960 px, precise motion at 720p) measured the motion
+  against the network's padded height instead of the picture's: its bend and its fade on large moves came out a few
+  percent off.
 
 ## [0.24.0] - 2026-12-17
 

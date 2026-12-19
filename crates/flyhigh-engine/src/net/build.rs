@@ -33,8 +33,10 @@ pub(crate) struct PlanResources {
     /// Static protection's counters and the protection mask, one for every pair session of a generator: the counters
     /// see each pair once, in order, whichever session runs it, as the one session of realtime does.
     pub(crate) static_state: Option<Rc<Buffer>>,
-    /// FH_Anchor's count per 2 x 2 cell, shared like `static_state`.
+    /// FH_Anchor's count per cell of its contours (`options::anchor_cell`), shared like `static_state`.
     pub(crate) anchor_count: Option<Rc<Buffer>>,
+    /// FH_Anchor's hold (anchor_hold.wgsl): its count per cell, its bits and its cells' luma, shared the same way.
+    pub(crate) anchor_hold: Option<(Rc<Buffer>, Rc<Buffer>, Rc<Buffer>)>,
     pub(crate) mask: Option<Rc<Buffer>>,
     /// The fast render's quarter-cell maps (`pack_maps.wgsl`): the texture and its array view.
     pub(crate) maps: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -42,6 +44,9 @@ pub(crate) struct PlanResources {
     pub(crate) contrail: Option<(Step, Step)>,
     /// FH_Contrail learned: whether the gate is on, read when the phase's parameters are written.
     pub(crate) contrail_gate: Option<Rc<std::cell::Cell<bool>>>,
+    /// The exact render of a head held at the middle: the mid plan's first step of the frame's render, after the
+    /// steps that make the middle's maps.
+    pub(crate) middle: Option<usize>,
 }
 
 /// The pair plan for a frame A that was the last frame B: `copies` take over the encoder steps marked in `skip`.
@@ -91,6 +96,10 @@ pub struct BuildCtx<'a> {
     pub contrail_gate: Option<Rc<std::cell::Cell<bool>>>,
     /// `NetOpts::contrail_gate`
     pub gated: bool,
+    /// the t-dependent stage runs at the middle and the render moves its maps to the phase (render flag bit 5)
+    middle: bool,
+    /// the picture's short side in the network's pixels, the frame's own in a network padded below it
+    lines: u32,
 }
 
 impl<'a> BuildCtx<'a> {
@@ -123,6 +132,8 @@ impl<'a> BuildCtx<'a> {
             contrail: None,
             contrail_gate: None,
             gated: false,
+            middle: false,
+            lines: hs,
         }
     }
     fn rebound(&mut self, name: &str) {
@@ -246,9 +257,10 @@ fn zero_residual(g: &Gpu, f: &Tensor) -> Tensor {
     Tensor { buf: g.zeroed((3 * f.h * f.w) as usize), c: 3, h: f.h, w: f.w, c0: 0, scale: 1.0 }
 }
 
-// with the in-place class (render flag bit 4) the render reads t: its parameters follow the phase like mul_t's
+// with the in-place class (render flag bit 4) or the middle's maps (bit 5) the render reads t: its parameters follow
+// the phase like mul_t's
 fn render_t_dep(t_deps: &mut Vec<PhaseDep>, flags: u32, steps: &[Step]) {
-    if flags & 16 == 0 {
+    if flags & 48 == 0 {
         return;
     }
     let Some(Step::Compute { meta, .. }) = steps.first() else { return };
@@ -503,6 +515,9 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
             "scale" => {
                 (t(env, 0).scaled(op["factor"].as_f64().expect("graph::validate checked the attribute") as f32), vec![])
             }
+            // the head reads the pair's motion as at t = 0.5, factor 1; such a graph scales to the phase after it, or
+            // the exact render does (`middle`)
+            "mul_t" if op["phase"] == "middle" || cx.middle => (t(env, 0), vec![]),
             "mul_t" => {
                 // materialized (not a view) so that t lives in one rewritable uniform: `set_t` retargets the plan
                 let fwd = op["mode"].as_str() == Some("fwd");
@@ -555,16 +570,18 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
             "contrail_feats" => {
                 let flow = t(env, 0);
                 match cx.contrail.clone().filter(|(f, ..)| (f.h, f.w) == (flow.h, flow.w)) {
-                    Some((_, state, thr)) => g.contrail_feats(&flow, &state, thr, cx.hs),
+                    Some((_, state, thr)) => g.contrail_feats(&flow, &state, thr, cx.lines),
                     None => g.zeros(12, flow.h, flow.w),
                 }
             }
             "contrail_plane" => {
                 let k = t(env, 0);
+                let middle = op["phase"] == "middle";
+                let at = move |t: f32| if middle { 0.5 } else { t };
                 let flow = cx.contrail.as_ref().filter(|(f, ..)| (f.h, f.w) == (k.h, k.w)).map(|(f, ..)| f.clone());
                 if let Some(flow) = flow {
-                    // CONTRAIL_GATE_PX in the network's pixels: the network is cx.hs lines tall
-                    let px = cx.hs as f32 / crate::ops::contrail::CONTRAIL_LEARNED_LINES as f32;
+                    // CONTRAIL_GATE_PX in the network's pixels: the picture's short side is cx.lines of them
+                    let px = cx.lines as f32 / crate::ops::contrail::CONTRAIL_LEARNED_LINES as f32;
                     let (out, steps, dep): (_, Vec<Step>, PhaseDep) = if cx.gated {
                         let (lo, hi) = crate::ops::contrail::CONTRAIL_GATE_PX;
                         let on = cx.contrail_gate.get_or_insert_with(|| Rc::new(std::cell::Cell::new(false))).clone();
@@ -572,29 +589,34 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                         // gate off: the fade starts past any motion, so the bend stays in full everywhere
                         let gate = move || if on.get() { (lo, hi) } else { (1e9, 1e9) };
                         let (glo, ghi) = gate();
-                        let (out, steps, p0) = g.contrail_plane_gated(&k, &flow, glo, ghi, cx.t);
+                        let (out, steps, p0) = g.contrail_plane_gated(&k, &flow, glo, ghi, at(cx.t));
                         let pb = step_params(&steps[0]);
-                        let at = move |t: f32| {
+                        // the dependency stays for a plane held at the middle: the gate's bounds change with it
+                        let set = move |t: f32| {
                             let (lo, hi) = gate();
-                            bytemuck::bytes_of(&crate::ops::contrail::ContrailGateParams { lo, hi, ..p0.at(t) })
+                            bytemuck::bytes_of(&crate::ops::contrail::ContrailGateParams { lo, hi, ..p0.at(at(t)) })
                                 .to_vec()
                         };
-                        (out, steps, (pb, Box::new(at)))
+                        (out, steps, (pb, Box::new(set)))
                     } else {
-                        let (out, steps, p0) = g.contrail_plane(&k, cx.t);
+                        let (out, steps, p0) = g.contrail_plane(&k, at(cx.t));
                         let pb = step_params(&steps[0]);
-                        (out, steps, (pb, Box::new(move |t: f32| bytemuck::bytes_of(&p0.at(t)).to_vec())))
+                        (out, steps, (pb, Box::new(move |t: f32| bytemuck::bytes_of(&p0.at(at(t))).to_vec())))
                     };
                     cx.t_deps.push(dep);
                     (out, steps)
                 } else {
                     let x = Tensor { c: 1, c0: 0, ..k };
-                    let r = g.unary(&x, 4, 0.0, cx.t);
-                    let Step::Compute { meta, .. } = &r.1[0] else { unreachable!("unary step") };
-                    let pb = meta.params_buffer.as_ref().expect("unary bind").clone();
-                    let p0 = UnaryParams { c: 1, h: x.h, w: x.w, op: 4, a: 0.0, b: cx.t, c0: x.c0, scale: x.scale };
-                    cx.t_deps
-                        .push((pb, Box::new(move |t: f32| bytemuck::bytes_of(&UnaryParams { b: t, ..p0 }).to_vec())));
+                    let r = g.unary(&x, 4, 0.0, at(cx.t));
+                    if !middle {
+                        let Step::Compute { meta, .. } = &r.1[0] else { unreachable!("unary step") };
+                        let pb = meta.params_buffer.as_ref().expect("unary bind").clone();
+                        let p0 = UnaryParams { c: 1, h: x.h, w: x.w, op: 4, a: 0.0, b: cx.t, c0: x.c0, scale: x.scale };
+                        cx.t_deps.push((
+                            pb,
+                            Box::new(move |t: f32| bytemuck::bytes_of(&UnaryParams { b: t, ..p0 }).to_vec()),
+                        ));
+                    }
                     r
                 }
             }
@@ -851,6 +873,9 @@ pub(crate) fn build_network_with(
     let workspace_was = gpu.workspace.replace(resources.workspace.take());
     let mut env: HashMap<String, Tensor> = HashMap::new();
     let mut cx = BuildCtx::new(gpu, blob, k, t, ihp, iwp);
+    // a network at the frame's own size runs on the frame padded below it, not stretched; the lines are the short
+    // side's, as a portrait frame is a landscape picture turned
+    cx.lines = if internal { ihp.min(iwp) } else { ih.min(hp).min(iw.min(wp)) };
     cx.weights = std::mem::take(&mut resources.weights);
     cx.render_target = resources.render.clone();
     cx.cubic = net.cubic;
@@ -959,9 +984,16 @@ pub(crate) fn build_network_with(
     }
     count_uses(ops, &mut cx.uses); // over the FULL graph, so render_pix's inputs are not treated as dead outputs
     count_uses_unrolled(ops, k, &mut cx.remaining);
-    // the graph's own render_pix is the last op; in internal mode a full-resolution render replaces it
+    // a head held at the middle on the exact render: the t-dependent stage stays there and the render moves its maps to
+    // the phase, as the fast render's linear_t; nearest-source regions read the phase's own motion
+    cx.middle = plan_mid.is_some() && !net.fast_render && !net.near && ops.iter().any(|o| o["phase"] == "middle");
+    if cx.middle {
+        cx.render_flags |= 32;
+    }
+    // the graph's own render_pix is the last op; in internal mode, and for the middle's maps, a full-resolution render
+    // replaces it
     let rend = ops.iter().rposition(|o| o["op"] == "render_pix");
-    let (body, rop) = match (internal || net.fast_render, rend) {
+    let (body, rop) = match (internal || net.fast_render || cx.middle, rend) {
         (true, Some(i)) => (&ops[..i], Some(&ops[i])),
         _ => (ops, None),
     };
@@ -986,10 +1018,12 @@ pub(crate) fn build_network_with(
                 let state = gpu.contrail_state(&flow);
                 // still under 2 px of the frame's motion, as |d|^2 in the network's pixels
                 let s = iwp as f32 / wp as f32;
-                cx.contrail = Some((flow.clone(), state.clone(), 4.0 * s * s));
+                let still = 4.0 * s * s;
+                cx.contrail = Some((flow.clone(), state.clone(), still));
                 cx.gated = net.contrail_gate;
                 resources.contrail =
                     Some((gpu.contrail_save(&flow, &state, true), gpu.contrail_save(&flow, &state, false)));
+                plan.push(gpu.contrail_cadence(&flow, &state, still));
             }
             None => eprintln!("contrail: no four-plane pair motion `flow` in the graph env; left out"),
         }
@@ -1037,7 +1071,9 @@ pub(crate) fn build_network_with(
             }),
         }
     }
-    if fast && net.anchors() {
+    // at the frame's own size the hold alone: the dense contours there also held still background beside small moving
+    // objects, which then left a band of it along their edges
+    if net.anchors() && (fast || net.anchor_hold) {
         // `flow` may be gone from env by now, as for the repair above
         let f = env.get("flow").cloned().or_else(|| {
             env.get("flowf").map(|v| Tensor { buf: v.buf.clone(), c: 4, h: v.h, w: v.w, c0: 0, scale: 1.0 })
@@ -1049,7 +1085,8 @@ pub(crate) fn build_network_with(
                     h: f.h,
                     w: f.w,
                     c0: f.c0,
-                    step: (20.0 * f.w as f32 / wp as f32).round().max(1.0) as i32,
+                    // 20 pixels of a 1080-line frame
+                    step: (20.0 * crate::options::anchor_scale(hp) * f.w as f32 / wp as f32).round().max(1.0) as i32,
                     sx: f.scale * wp as f32 / iwp as f32,
                     sy: f.scale * hp as f32 / ihp as f32,
                     _a: 0,
@@ -1058,9 +1095,32 @@ pub(crate) fn build_network_with(
                 let groups = workgroups_2d(f.w, f.h, 1);
                 plan.push(gpu.compute_step("anchor_motion", &[&*f.buf], bytemuck::bytes_of(&p), &motion, groups));
                 env.insert("anchor:motion".into(), Tensor { buf: motion, c: 2, h: f.h, w: f.w, c0: 0, scale: 1.0 });
-                let (ch, cw) = (hp / 2, wp / 2);
-                let count = resources.anchor_count.get_or_insert_with(|| gpu.frame_state((ch * cw) as usize)).clone();
-                env.insert("anchor:count".into(), Tensor { buf: count, c: 1, h: ch, w: cw, c0: 0, scale: 1.0 });
+                if fast {
+                    // as many cells as a frame of the fewest lines these pad to has
+                    let c = crate::options::anchor_cell(hp - 31);
+                    let (ch, cw) = ((hp as f32 / c).ceil() as u32, (wp as f32 / c).ceil() as u32);
+                    let count =
+                        resources.anchor_count.get_or_insert_with(|| gpu.frame_state((ch * cw) as usize)).clone();
+                    env.insert("anchor:count".into(), Tensor { buf: count, c: 1, h: ch, w: cw, c0: 0, scale: 1.0 });
+                }
+                if net.anchor_hold {
+                    // the hold's cells, a row padded to whole words of bits and the rows to whole workgroups
+                    let m = crate::options::hold_cell(hp, wp / swp);
+                    let (hwp, hhp) = (swp.div_ceil(m).next_multiple_of(32), shp.div_ceil(m).next_multiple_of(8));
+                    let (count, bits, luma) = resources
+                        .anchor_hold
+                        .get_or_insert_with(|| {
+                            let words = |n: u32| gpu.frame_state(n as usize * 4 / gpu.esize());
+                            (gpu.frame_state((hwp * hhp) as usize), words(hwp / 32 * hhp), words(hwp * hhp))
+                        })
+                        .clone();
+                    env.insert("anchor:hold".into(), Tensor { buf: count, c: 1, h: hhp, w: hwp, c0: 0, scale: 1.0 });
+                    env.insert(
+                        "anchor:bits".into(),
+                        Tensor { buf: bits, c: 1, h: hhp, w: hwp / 32, c0: 0, scale: 1.0 },
+                    );
+                    env.insert("anchor:luma".into(), Tensor { buf: luma, c: 1, h: hhp, w: hwp, c0: 0, scale: 1.0 });
+                }
             }
             None => eprintln!("anchor: no four-plane pair motion `flow` in the graph env; left out"),
         }
@@ -1227,9 +1287,21 @@ pub(crate) fn build_network_with(
     }
     if let Some(op) = rop {
         let ins = names(op, "in"); // A, B, flow_tq, vis_tq, R_t; FlyHighFG2's lacks R_t and reads the zeros
-        let (ftq, vtq) = (env[&ins[2]].clone(), env[&ins[3]].clone());
-        let (rt, s) = gpu.mat(&env[ins.get(4).map_or("R_t", String::as_str)]);
+        let (mut ftq, mut vtq) = (env[&ins[2]].clone(), env[&ins[3]].clone());
+        let (mut rt, s) = gpu.mat(&env[ins.get(4).map_or("R_t", String::as_str)]);
         tail.extend(s);
+        if cx.middle {
+            // the frames read the middle's maps after the pair stage may have run again (timing), and the arena can
+            // have handed their buffers on from a tensor of it: buffers of their own, as the fast render's texture
+            let e = gpu.esize() as u64;
+            for x in [&mut ftq, &mut vtq, &mut rt] {
+                let n = x.c * x.h * x.w;
+                let held = gpu.frame_state(n as usize);
+                let so = (x.c0 * x.h * x.w) as u64 * e;
+                tail.push(Step::Copy { src: x.buf.clone(), so, dst: held.clone(), dof: 0, size: n as u64 * e });
+                *x = Tensor { buf: held, c0: 0, ..x.clone() };
+            }
+        }
         let (fsx, fsy) = (ftq.scale * wp as f32 / iwp as f32, ftq.scale * hp as f32 / ihp as f32);
         let (o, s) = gpu.render_ex_to(
             &RenderInputs { a, b, flow: &ftq, vis: &vtq, residual: &rt },
@@ -1237,14 +1309,14 @@ pub(crate) fn build_network_with(
                 fsx,
                 fsy,
                 cubic: net.cubic,
-                flags: net.render_flags(),
+                flags: cx.render_flags,
                 static_age: static_age.as_deref().map(|b| (b, static_frames)),
                 age_tiles: cx.age_tiles.as_deref(),
                 t: cx.t,
             },
             cx.render_target.as_ref(),
         );
-        render_t_dep(&mut cx.t_deps, net.render_flags(), &s);
+        render_t_dep(&mut cx.t_deps, cx.render_flags, &s);
         tail.extend(s);
         cx.pin(&o);
         env.insert(names(op, "out")[0].clone(), o);
@@ -1267,6 +1339,10 @@ pub(crate) fn build_network_with(
             workgroups_2d(wp, hp, 1),
         ));
     }
+    resources.middle = tail
+        .iter()
+        .position(|s| matches!(s, Step::Compute { pipe: "render" | "render_static", .. }))
+        .filter(|_| cx.middle);
     resources.workspace = gpu.workspace.replace(workspace_was);
     if let Some(workspace) = resources.workspace.as_mut() {
         // only data that crosses the pair/mid boundary or feeds the GMHS stats/composite must stay pair-local

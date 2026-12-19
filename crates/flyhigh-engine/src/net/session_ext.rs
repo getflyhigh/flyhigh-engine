@@ -2,7 +2,8 @@
 
 use crate::gpu::memory::{Buffer, Charge};
 use crate::net::build::{build_network_with, CarriedPair, PlanResources};
-use crate::ops::params::{AnchorEdgesParams, AnchorRaiseParams};
+use crate::net::motion_fix::MotionFix;
+use crate::ops::params::{AnchorEdgesParams, AnchorHoldParams, AnchorRaiseParams, ChangeParams};
 use crate::ops::step::meta;
 use crate::{
     clone_step, set_t, workgroups_2d, Binding, Blob, Gpu, NetOpts, PhaseDep, StaticParams, Step, Tensor, TuneTable,
@@ -46,14 +47,21 @@ pub struct SessionExt {
     photo_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>, // the same -> photo_stats
     tile_change: std::cell::RefCell<Option<TileChange>>,
     carry: Option<CarriedPair>,
+    middle: Option<usize>, // `renders_middle`: plan_mid's first step of the frame's render
     contrail: Option<(Step, Step)>,
     contrail_gate: Option<Rc<std::cell::Cell<bool>>>,
     maps: Option<(wgpu::Texture, wgpu::TextureView)>,
     tile_step: std::cell::RefCell<Option<Step>>,
     anchor_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>, // the same -> anchor_edges
+    hold_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>,   // the same -> anchor_hold
     raise_steps: std::cell::RefCell<Option<(Rc<Buffer>, [Step; 2])>>, // its tiles, anchor_spread, anchor_raise
     mask_step: std::cell::RefCell<Option<Step>>,
     lock_steps: std::cell::RefCell<Option<[Step; 1]>>,
+    /// HDR frames (`NetOpts::frames`): the slots' analysis views and pictures, shared by a generator's sessions
+    pub(crate) hdr: Option<Rc<crate::hdr::HdrIn>>,
+    motion_fix: Option<MotionFix>,
+    /// the input slots of the pair `pair_steps_from` ran last: the stage after the maps reads their planes
+    pair_slots: std::cell::Cell<(usize, usize)>,
 }
 type FastRenderCache = HashMap<(usize, usize, usize), (Step, Buffer, RenderTexParams)>;
 /// Static protection on the fast path: changed pixels and tiles, tiles near a change, the pass that dilates them, and
@@ -163,6 +171,13 @@ impl SessionExt {
             });
             (samp, ftq.scale * wp as f32 / iwp as f32, ftq.scale * hp as f32 / ihp as f32)
         });
+        let motion_fix = match (&fast, resources.maps.is_some(), net.motion_fix) {
+            (Some((_, fsx, fsy)), true, level) if level != 0 && MotionFix::fits((w, h)) => {
+                let (ftq, vtq) = (&env["fast:ftq"], &env["fast:vtq"]);
+                Some(MotionFix::new(gpu, level, (w, h), (wp, hp), (ftq.w, ftq.h), (*fsx, *fsy), vtq.scale))
+            }
+            _ => None,
+        };
         SessionExt {
             w,
             h,
@@ -195,14 +210,19 @@ impl SessionExt {
             photo_steps: Default::default(),
             tile_change: Default::default(),
             carry: resources.carry.take(),
+            middle: resources.middle.take(),
             contrail: resources.contrail.take(),
             contrail_gate: resources.contrail_gate.take(),
             maps: resources.maps.take(),
             tile_step: Default::default(),
             anchor_steps: Default::default(),
+            hold_steps: Default::default(),
             raise_steps: Default::default(),
             mask_step: Default::default(),
             lock_steps: Default::default(),
+            hdr: None,
+            motion_fix,
+            pair_slots: Default::default(),
         }
     }
     /// built with `NetOpts::fast_render` (and an internal size below the frame size): generate with `mid_fast`
@@ -237,8 +257,15 @@ impl SessionExt {
         out: (usize, &wgpu::TextureView),
     ) -> Vec<Step> {
         let mut s: Vec<Step> = self.plan_mid.iter().map(clone_step).collect();
+        self.motion_fix_stage(gpu, a.0, b.0, &mut s);
         s.push(self.render_tex_step(gpu, a, b, out, None));
         s
+    }
+    fn motion_fix_stage(&self, gpu: &Gpu, a: usize, b: usize, s: &mut Vec<Step>) {
+        if let Some(o) = &self.motion_fix {
+            let maps = &self.maps.as_ref().expect("fast render builds the maps texture").1;
+            s.extend(o.stage_steps(gpu, maps, a, b));
+        }
     }
     // `linear_t`: Some(t) reuses maps computed at t = 0.5 for phase t
     pub fn render_tex_step(
@@ -249,11 +276,19 @@ impl SessionExt {
         out: (usize, &wgpu::TextureView),
         linear_t: Option<f32>,
     ) -> Step {
+        let pics = self.hdr.as_ref().map(|h| (h.picture(gpu, a.0, a.1), h.picture(gpu, b.0, b.1)));
+        let (a, b) = match &pics {
+            Some((pa, pb)) => ((a.0, pa), (b.0, pb)),
+            None => (a, b),
+        };
         let (samp, fsx, fsy) = self.fast.as_ref().expect("session built without fast_render");
         let mut c = self.fast_steps.borrow_mut();
         let step = c.entry((a.0, b.0, out.0)).or_insert_with(|| {
             let (ftq, vtq) = (&self.env["fast:ftq"], &self.env["fast:vtq"]);
-            let maps = &self.maps.as_ref().expect("fast render builds the maps texture").1;
+            let maps = match &self.motion_fix {
+                Some(o) => o.maps(),
+                None => &self.maps.as_ref().expect("fast render builds the maps texture").1,
+            };
             let age = self.env.get("fast:age");
             let photo = self.env.get("fast:photo");
             let p = RenderTexParams {
@@ -297,22 +332,27 @@ impl SessionExt {
             let tiles = self.env.get("fast:tiles").map_or(&gpu.zero, |t| &t.buf);
             let smask = self.env.get("fast:smask").map_or(&gpu.zero, |t| &t.buf);
             let pin = self.env.get("fast:pin").map_or(&gpu.zero, |t| &t.buf);
+            let pipe = self.hdr.as_ref().map_or("render_tex", |h| h.render_pipe());
+            let mut entries = vec![
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(samp) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(maps) },
+                wgpu::BindGroupEntry { binding: 6, resource: age_buf.binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(out.1) },
+                wgpu::BindGroupEntry { binding: 8, resource: pb.binding() },
+                wgpu::BindGroupEntry { binding: 9, resource: tiles.binding() },
+                wgpu::BindGroupEntry { binding: 10, resource: smask.binding() },
+                wgpu::BindGroupEntry { binding: 11, resource: pin.binding() },
+                wgpu::BindGroupEntry { binding: 12, resource: photo.map_or(&gpu.zero, |t| &t.buf).binding() },
+            ];
+            if let Some(h) = &self.hdr {
+                entries.push(wgpu::BindGroupEntry { binding: 13, resource: h.par.binding() });
+            }
             let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fh_render_tex"),
-                layout: &gpu.pipeline("render_tex").get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(samp) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(maps) },
-                    wgpu::BindGroupEntry { binding: 6, resource: age_buf.binding() },
-                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(out.1) },
-                    wgpu::BindGroupEntry { binding: 8, resource: pb.binding() },
-                    wgpu::BindGroupEntry { binding: 9, resource: tiles.binding() },
-                    wgpu::BindGroupEntry { binding: 10, resource: smask.binding() },
-                    wgpu::BindGroupEntry { binding: 11, resource: pin.binding() },
-                    wgpu::BindGroupEntry { binding: 12, resource: photo.map_or(&gpu.zero, |t| &t.buf).binding() },
-                ],
+                layout: &gpu.pipeline(pipe).get_bind_group_layout(0),
+                entries: &entries,
             });
             let m = meta(
                 vec![
@@ -332,7 +372,7 @@ impl SessionExt {
                 [&**age_buf, &**tiles, &**smask, &**pin, &**photo.map_or(&gpu.zero, |t| &t.buf), &pb],
                 None,
             );
-            (Step::Compute { pipe: "render_tex", bg, groups: workgroups_2d(self.w, self.h, 1), meta: m }, pb, p)
+            (Step::Compute { pipe, bg, groups: workgroups_2d(self.w, self.h, 1), meta: m }, pb, p)
         });
         let (sa, sb, sr) = match linear_t {
             Some(t) => (2.0 * t, 2.0 * (1.0 - t), 1.0 - (2.0 * t - 1.0).abs()),
@@ -350,13 +390,22 @@ impl SessionExt {
         }
         clone_step(&step.0)
     }
-    /// linear_t: run the t-dependent network once for the current pair (at t = 0.5)
+    /// linear_t, or a session that `renders_middle`: run the t-dependent network once for the current pair (at t = 0.5)
     pub fn mid_maps_half(&self, gpu: &Gpu) {
         gpu.replay(&self.mid_map_steps_half(gpu));
     }
-    pub(crate) fn mid_map_steps_half(&self, gpu: &Gpu) -> Vec<Step> {
+    pub fn mid_map_steps_half(&self, gpu: &Gpu) -> Vec<Step> {
         self.set_t(gpu, 0.5);
-        self.plan_mid.iter().map(clone_step).collect()
+        let mut s: Vec<Step> =
+            self.plan_mid[..self.middle.unwrap_or(self.plan_mid.len())].iter().map(clone_step).collect();
+        let (a, b) = self.pair_slots.get();
+        self.motion_fix_stage(gpu, a, b, &mut s);
+        s
+    }
+    /// The exact render of a model whose head is held at the middle: the t-dependent network makes the middle's maps,
+    /// once a pair (`mid_map_steps_half`), and `mid_steps` renders each frame from them.
+    pub fn renders_middle(&self) -> bool {
+        self.middle.is_some()
     }
     pub fn mid_fast(
         &self,
@@ -370,14 +419,16 @@ impl SessionExt {
         gpu.replay(&self.mid_steps_fast(gpu, a, b, out));
     }
     pub fn add_input(&mut self, gpu: &Gpu) -> usize {
-        let t = gpu.input_texture_l(self.w, self.h, &format!("fh_in_{}", self.ins.len()));
+        let format = self.net.frames.texture_format();
+        let t = gpu.input_texture_f(self.w, self.h, format, &format!("fh_in_{}", self.ins.len()));
         self.owned_slots.push(gpu.memory.rgba8_slot(&t));
         let v = t.create_view(&wgpu::TextureViewDescriptor::default());
         self.ins.push((t, v));
         self.ins.len() - 1
     }
     pub fn add_output(&mut self, gpu: &Gpu) -> usize {
-        let t = gpu.output_texture_l(self.w, self.h, &format!("fh_out_{}", self.outs.len()));
+        let format = self.net.frames.texture_format();
+        let t = gpu.output_texture_f(self.w, self.h, format, &format!("fh_out_{}", self.outs.len()));
         self.owned_slots.push(gpu.memory.rgba8_slot(&t));
         let v = t.create_view(&wgpu::TextureViewDescriptor::default());
         self.outs.push((t, v));
@@ -393,7 +444,11 @@ impl SessionExt {
         self.change_steps.borrow_mut().clear();
         self.pin_steps.borrow_mut().clear();
         self.anchor_steps.borrow_mut().clear();
+        self.hold_steps.borrow_mut().clear();
         self.photo_steps.borrow_mut().clear();
+        if let Some(o) = &self.motion_fix {
+            o.forget_slots();
+        }
     }
     fn tex_in_cached(&self, gpu: &Gpu, slot: usize, view: &wgpu::TextureView, is_b: bool) -> Step {
         let mut c = self.in_steps.borrow_mut();
@@ -526,10 +581,23 @@ impl SessionExt {
         b: (usize, &wgpu::TextureView),
         carried: bool,
     ) -> Vec<Step> {
+        let views = self.hdr.as_ref().map(|h| (h.analysis(gpu, a.0, a.1), h.analysis(gpu, b.0, b.1)));
+        let (a, b) = match &views {
+            Some((va, vb)) => ((a.0, va), (b.0, vb)),
+            None => (a, b),
+        };
         let mut s = Vec::with_capacity(self.plan_pair.len() + 8);
         // before anything of this pair writes: the motion the last pair left is this pair's previous one
         if let Some((save, fresh)) = &self.contrail {
             s.push(clone_step(if carried { save } else { fresh }));
+        }
+        self.pair_slots.set((a.0, b.0));
+        if let Some(o) = self.motion_fix.as_ref().filter(|_| self.fast.is_some()) {
+            // frame A's planes are the ones it got as the last pair's frame B, unless a removed slot dropped them
+            if !carried || !o.has_planes(a.0) {
+                s.extend(o.plane_steps(gpu, a));
+            }
+            s.extend(o.plane_steps(gpu, b));
         }
         if let Some(c) = self.carry.as_ref().filter(|_| carried) {
             // the copies go first: they read frame B's buffers before this pair writes them
@@ -566,6 +634,11 @@ impl SessionExt {
     /// What a pair still has to run when nothing will be generated from it: the static protection's counters, which
     /// every later pair reads. Empty without static protection.
     pub fn idle_steps(&self, gpu: &Gpu, a: (usize, &wgpu::TextureView), b: (usize, &wgpu::TextureView)) -> Vec<Step> {
+        let views = self.hdr.as_ref().map(|h| (h.analysis(gpu, a.0, a.1), h.analysis(gpu, b.0, b.1)));
+        let (a, b) = match &views {
+            Some((va, vb)) => ((a.0, va), (b.0, vb)),
+            None => (a, b),
+        };
         let mut s = Vec::new();
         if self.fast.is_some() {
             self.age_step(gpu, a, b, &mut s);
@@ -680,7 +753,17 @@ impl SessionExt {
         });
         let mut cs = self.change_steps.borrow_mut();
         let change = cs.entry((a.0, b.0)).or_insert_with(|| {
-            let p = params();
+            // FH_Anchor's hold takes its cells' luma from here, where every pixel is read anyway
+            let luma = self.env.get("anchor:luma");
+            let p = ChangeParams {
+                s: params(),
+                hold: luma.map_or(0, |_| crate::options::hold_cell(self.hp, scale)),
+                hwp: luma.map_or(0, |l| l.w),
+                _a: 0,
+                _b: 0,
+            };
+            let luma = luma.map_or(&gpu.zero, |l| &l.buf);
+            let samp = &self.fast.as_ref().expect("fast render").0;
             let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("fh_change_params"),
                 contents: bytemuck::bytes_of(&p),
@@ -695,6 +778,8 @@ impl SessionExt {
                     wgpu::BindGroupEntry { binding: 2, resource: changed.binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: pb.binding() },
                     wgpu::BindGroupEntry { binding: 4, resource: pix.binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: luma.binding() },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(samp) },
                 ],
             });
             Step::Compute {
@@ -708,9 +793,11 @@ impl SessionExt {
                         Binding::Buffer(changed.size()),
                         Binding::Params,
                         Binding::Buffer(pix.size()),
+                        Binding::Buffer(luma.size()),
+                        Binding::Sampler,
                     ],
                     bytemuck::bytes_of(&p),
-                    [&**changed, &pb, &**pix],
+                    [&**changed, &pb, &**pix, luma],
                     None,
                 ),
             }
@@ -829,9 +916,19 @@ impl SessionExt {
     ) {
         let (Some(motion), Some(age)) = (self.env.get("anchor:motion"), self.env.get("fast:age")) else { return };
         let tile_change = self.tile_change.borrow();
-        let own = &tile_change.as_ref().expect("age_step ran before").4;
-        let count = &self.env["anchor:count"];
-        let (tw, th) = (self.w.div_ceil(8), self.h.div_ceil(8));
+        let (_, changed, _, _, own) = tile_change.as_ref().expect("age_step ran before");
+        let count = self.env.get("anchor:count");
+        let hold = self.env.get("anchor:hold").zip(self.env.get("anchor:bits"));
+        let luma = self.env.get("anchor:luma").map_or(&gpu.zero, |l| &l.buf);
+        // the hold's cells: plane positions a side, their valid grid, frame pixels a side
+        let scale = self.wp / age.w;
+        let m = crate::options::hold_cell(self.hp, scale);
+        let (hw, hh) = (self.w.div_ceil(scale).div_ceil(m), self.h.div_ceil(scale).div_ceil(m));
+        let k = crate::options::anchor_scale(self.h);
+        // FH_Anchor's contours: frame pixels a cell, tiles of 4 x 4 cells
+        let cell = crate::options::anchor_cell(self.h);
+        let (cw, ch) = ((self.w as f32 / cell).ceil() as u32, (self.h as f32 / cell).ceil() as u32);
+        let (tw, th) = (cw.div_ceil(4), ch.div_ceil(4));
         let mut raise = self.raise_steps.borrow_mut();
         let (tiles, after) = &*raise.get_or_insert_with(|| {
             let n = (tw * th) as usize;
@@ -839,7 +936,6 @@ impl SessionExt {
             let p = [tw, th, 0, 0];
             let groups = workgroups_2d(tw, th, 1);
             let spread = gpu.compute_step("anchor_spread", &[&tiles], bytemuck::cast_slice(&p), &dense, groups);
-            let scale = self.wp / age.w;
             let p = AnchorRaiseParams {
                 w: self.w.div_ceil(scale),
                 h: self.h.div_ceil(scale),
@@ -849,80 +945,164 @@ impl SessionExt {
                 th,
                 scale,
                 min_age: age.scale,
+                hold: if hold.is_some() { m } else { 0 },
+                hw,
+                hh,
+                hwp: hold.map_or(0, |(c, _)| c.w),
+                hhp: hold.map_or(0, |(c, _)| c.h),
+                // 2 px of a 1080-line frame
+                reach: ((2.0 * k / (scale * m) as f32).round() as u32).max(1),
+                tile: 4.0 * cell,
+                _b: 0,
             };
+            let bits = hold.map_or(&gpu.zero, |(_, b)| &b.buf);
             let raise = gpu.compute_step_ex(
                 "anchor_raise",
                 &[&dense],
                 bytemuck::bytes_of(&p),
                 &age.buf,
-                &[own, &self.env["fast:old"].buf],
+                &[own, &self.env["fast:old"].buf, bits, luma],
                 // four 8 x 8 tiles a workgroup (anchor_raise.wgsl)
                 (age.w.div_ceil(32), age.h.div_ceil(8), 1),
             );
             (tiles, [spread, raise])
         });
-        let mut c = self.anchor_steps.borrow_mut();
-        let edges = c.entry((a.0, b.0)).or_insert_with(|| {
-            let p = AnchorEdgesParams {
-                w: self.w,
-                h: self.h,
-                cw: self.w.div_ceil(2),
-                ch: self.h.div_ceil(2),
-                tw,
-                th,
-                mw: motion.w,
-                mh: motion.h,
-                ux: 2.0 * motion.w as f32 / self.wp as f32,
-                uy: 2.0 * motion.h as f32 / self.hp as f32,
-                _a: 0,
-                _b: 0,
-            };
-            let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("fh_anchor_params"),
-                contents: bytemuck::bytes_of(&p),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-            let samp = &self.fast.as_ref().expect("fast render").0;
-            let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &gpu.pipeline("anchor_edges").get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(samp) },
-                    wgpu::BindGroupEntry { binding: 3, resource: motion.buf.binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: count.buf.binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: tiles.binding() },
-                    wgpu::BindGroupEntry { binding: 6, resource: pb.binding() },
-                ],
-            });
-            Step::Compute {
-                pipe: "anchor_edges",
-                bg,
-                // 16 x 16 cells a workgroup (anchor_edges.wgsl)
-                groups: (p.cw.div_ceil(16), p.ch.div_ceil(16), 1),
-                meta: meta(
-                    vec![
-                        Binding::Texture(self.w, self.h),
-                        Binding::Texture(self.w, self.h),
-                        Binding::Sampler,
-                        Binding::Buffer(motion.buf.size()),
-                        Binding::Buffer(count.buf.size()),
-                        Binding::Buffer(tiles.size()),
-                        Binding::Params,
+        if let Some(count) = count {
+            let mut c = self.anchor_steps.borrow_mut();
+            let edges = c.entry((a.0, b.0)).or_insert_with(|| {
+                let p = AnchorEdgesParams {
+                    w: self.w,
+                    h: self.h,
+                    cw,
+                    ch,
+                    tw,
+                    th,
+                    mw: motion.w,
+                    mh: motion.h,
+                    ux: cell * motion.w as f32 / self.wp as f32,
+                    uy: cell * motion.h as f32 / self.hp as f32,
+                    cell,
+                    k,
+                };
+                let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("fh_anchor_params"),
+                    contents: bytemuck::bytes_of(&p),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                let samp = &self.fast.as_ref().expect("fast render").0;
+                let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &gpu.pipeline("anchor_edges").get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(samp) },
+                        wgpu::BindGroupEntry { binding: 3, resource: motion.buf.binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: count.buf.binding() },
+                        wgpu::BindGroupEntry { binding: 5, resource: tiles.binding() },
+                        wgpu::BindGroupEntry { binding: 6, resource: pb.binding() },
                     ],
-                    bytemuck::bytes_of(&p),
-                    [&*motion.buf, &*count.buf, &**tiles, &pb],
-                    None,
-                ),
-            }
-        });
-        s.push(clone_step(edges));
-        s.extend(after.iter().map(clone_step));
+                });
+                Step::Compute {
+                    pipe: "anchor_edges",
+                    bg,
+                    // 16 x 16 cells a workgroup (anchor_edges.wgsl)
+                    groups: (p.cw.div_ceil(16), p.ch.div_ceil(16), 1),
+                    meta: meta(
+                        vec![
+                            Binding::Texture(self.w, self.h),
+                            Binding::Texture(self.w, self.h),
+                            Binding::Sampler,
+                            Binding::Buffer(motion.buf.size()),
+                            Binding::Buffer(count.buf.size()),
+                            Binding::Buffer(tiles.size()),
+                            Binding::Params,
+                        ],
+                        bytemuck::bytes_of(&p),
+                        [&*motion.buf, &*count.buf, &**tiles, &pb],
+                        None,
+                    ),
+                }
+            });
+            s.push(clone_step(edges));
+        }
+        if let Some((held, bits)) = hold {
+            let mut c = self.hold_steps.borrow_mut();
+            s.push(clone_step(c.entry((a.0, b.0)).or_insert_with(|| {
+                let (sw, sh) = (self.w.div_ceil(scale), self.h.div_ceil(scale));
+                let p = AnchorHoldParams {
+                    w: hw,
+                    h: hh,
+                    wp: held.w,
+                    hp: held.h,
+                    fw: self.w,
+                    fh: self.h,
+                    cell: scale * m,
+                    pscale: scale,
+                    tw: sw.div_ceil(8),
+                    th: sh.div_ceil(8),
+                    mw: motion.w,
+                    mh: motion.h,
+                    ux: (scale * m * motion.w) as f32 / self.wp as f32,
+                    uy: (scale * m * motion.h) as f32 / self.hp as f32,
+                    k,
+                    _a: 0,
+                };
+                let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("fh_anchor_hold_params"),
+                    contents: bytemuck::bytes_of(&p),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                let samp = &self.fast.as_ref().expect("fast render").0;
+                let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &gpu.pipeline("anchor_hold").get_bind_group_layout(0),
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(samp) },
+                        wgpu::BindGroupEntry { binding: 3, resource: motion.buf.binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: changed.binding() },
+                        wgpu::BindGroupEntry { binding: 5, resource: held.buf.binding() },
+                        wgpu::BindGroupEntry { binding: 6, resource: bits.buf.binding() },
+                        wgpu::BindGroupEntry { binding: 7, resource: pb.binding() },
+                        wgpu::BindGroupEntry { binding: 8, resource: luma.binding() },
+                    ],
+                });
+                Step::Compute {
+                    pipe: "anchor_hold",
+                    bg,
+                    // 32 x 8 cells a workgroup (anchor_hold.wgsl)
+                    groups: (held.w / 32, held.h / 8, 1),
+                    meta: meta(
+                        vec![
+                            Binding::Texture(self.w, self.h),
+                            Binding::Texture(self.w, self.h),
+                            Binding::Sampler,
+                            Binding::Buffer(motion.buf.size()),
+                            Binding::Buffer(changed.size()),
+                            Binding::Buffer(held.buf.size()),
+                            Binding::Buffer(bits.buf.size()),
+                            Binding::Params,
+                            Binding::Buffer(luma.size()),
+                        ],
+                        bytemuck::bytes_of(&p),
+                        [&*motion.buf, &**changed, &*held.buf, &*bits.buf, &pb, luma],
+                        None,
+                    ),
+                }
+            })));
+        }
+        if count.is_some() {
+            s.push(clone_step(&after[0]));
+        }
+        s.push(clone_step(&after[1]));
         self.age_maps(gpu, age, own, s);
     }
+    /// The exact render's frame at the phase last set: the t-dependent network and the render, or the render alone in a
+    /// session that `renders_middle`.
     pub fn mid_steps(&self, gpu: &Gpu, slot: usize, out: &wgpu::TextureView) -> Vec<Step> {
-        let mut s: Vec<Step> = self.plan_mid.iter().map(clone_step).collect();
+        let mut s: Vec<Step> = self.plan_mid[self.middle.unwrap_or(0)..].iter().map(clone_step).collect();
         s.push(self.tex_out_cached(gpu, slot, out));
         s
     }
@@ -934,6 +1114,15 @@ impl SessionExt {
             (true, false) => crate::Blend::Decisive,
             _ => crate::Blend::Soft,
         }
+    }
+
+    /// `NetOpts::motion_fix` in effect: 0 on a frame the stage does not fit (`MotionFix::fits`).
+    pub fn motion_fix(&self) -> u32 {
+        self.motion_fix.as_ref().map_or(0, |o| o.level)
+    }
+    /// The memory the stage of `NetOpts::motion_fix` keeps of each input slot.
+    pub fn motion_fix_plane_bytes(&self) -> u64 {
+        self.motion_fix.as_ref().map_or(0, |o| o.plane_bytes())
     }
 
     /// FH_Contrail bends the path of the in-betweens.

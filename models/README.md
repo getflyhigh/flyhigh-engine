@@ -10,9 +10,9 @@ Three models ship. FlyHighFG (this directory, 776 k parameters) is the one the e
 FlyHighFG2 (`flyhighfg2/`, 768 k) is the model for games and video: a global match for large motion, a fourth
 visibility class for pixels unmoved in both sources and, in realtime mode, a learned bend of the motion path
 (`contrail`). Its pair stage costs more. FlyHighFG2s (`flyhighfg2s/`, 245 k) is its light version: the same design
-without the global match, with the bend computed instead of learned. A host whose FlyHighFG2 Stream settles below the
-480-line stage (`internal_height` in the stream report after the warm-up) can run FlyHighFG2s instead, whose cheaper
-pair stage keeps a larger picture on the same GPU.
+without the global match, with the bend computed instead of learned. A Stream opened with both as a ladder
+(`Stream::open_ladder`, docs/integration.md) runs FlyHighFG2s where its cheaper pair stage keeps a larger picture within
+the budget than FlyHighFG2 does; at the same size FlyHighFG2 runs.
 
 `models.json` lists the three models. The engine does not read it; it is the human-readable catalogue and the file
 the model test checks against the manifests, so the two cannot drift. Point `FH_MODEL_DIR` (CLI, player) or the load call at any directory

@@ -15,7 +15,8 @@ use std::rc::Rc;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Internal {
-    /// The frame itself up to 960 px on the long side, above that the 480-line rung (`default_internal`).
+    /// The frame itself up to 960 px on the long side, above that the 480-line rung, lines counted on the short side
+    /// (`default_internal`).
     Auto,
     /// The frame size.
     Frame,
@@ -66,6 +67,23 @@ pub enum PreciseMotion {
     Auto,
 }
 
+/// What FH_Anchor holds beside static protection on the fast render (`StaticProtection::anchor`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Anchor {
+    /// `Hold` under the auto settings (`precise_motion` auto, or `k` 0 where precise motion does not apply), where a
+    /// Stream's stage search gives the hold and then FH_Anchor up before a smaller network when a source frame does not
+    /// fit the budget; `Contours` with fixed settings and in a Core session, which measure nothing.
+    #[default]
+    Auto,
+    /// Overlays the world shows through by their dense contours, and text, digits, crosshairs and the edges of icons
+    /// cell by cell, at about an eighth of the pair stage's GPU time in games; the stage search never gives it up.
+    Hold,
+    /// Only the dense contours: a minimap, a hotbar; text and crosshairs move with the world behind them.
+    Contours,
+    Off,
+}
+
 /// Pixels unchanged for `frames` source pairs (a HUD, burnt-in subtitles, a logo) are taken from the sources instead of
 /// the network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -77,11 +95,18 @@ pub struct StaticProtection {
     /// quarter of the protection's GPU time; an edge of a protected cell that moved may keep its pixel from the
     /// sources).
     pub cell: u32,
+    /// FH_Anchor, the fast render only (`Anchor`).
+    pub anchor: Anchor,
 }
 
 impl Default for StaticProtection {
     fn default() -> Self {
-        StaticProtection { frames: crate::DEFAULT_STATIC_FRAMES, tolerance: crate::DEFAULT_STATIC_TOLERANCE, cell: 1 }
+        StaticProtection {
+            frames: crate::DEFAULT_STATIC_FRAMES,
+            tolerance: crate::DEFAULT_STATIC_TOLERANCE,
+            cell: 1,
+            anchor: Anchor::Auto,
+        }
     }
 }
 
@@ -90,16 +115,18 @@ impl Default for StaticProtection {
 /// `validate()` names the field and the reason when one is out of range.
 #[derive(Clone, Debug, PartialEq, Options)]
 pub struct SessionOptions {
-    /// Width of the source frames and of the generated frames, at least 64.
+    /// Width of the source frames and of the generated frames, at least 64. A frame the device cannot hold is refused
+    /// with the limit it passes: a side above its largest texture (8192 px on WebGPU's minimum), or a buffer above its
+    /// largest binding (128 MiB there: the exact render's planes of an 8K frame).
     #[option(default = "(required)", values = ">= 64")]
     pub width: u32,
-    /// Height of the source frames and of the generated frames, at least 64.
+    /// Height of the source frames and of the generated frames, at least 64; the most as for `width`.
     #[option(default = "(required)", values = ">= 64")]
     pub height: u32,
     /// Resolution the network runs at; only the final render runs at the frame size. Automatic: the frame itself up to
-    /// 960 px on the long side, above that the 480-line rung (1920 x 1080 runs at 856 x 480). The model is trained at
-    /// that scale: raising it above about 540 lines makes the motion estimates worse, not better, and costs more. Lower
-    /// it only to save GPU time.
+    /// 960 px on the long side, above that the 480-line rung, lines counted on the short side (1920 x 1080 runs at 856
+    /// x 480, 1080 x 1920 at 480 x 856). The model is trained at that scale: raising it above about 540 lines makes the
+    /// motion estimates worse, not better, and costs more. Lower it only to save GPU time.
     #[option(
         default = "automatic",
         values = "automatic, frame, w x h (32 x 32 up to the frame)",
@@ -111,7 +138,8 @@ pub struct SessionOptions {
     /// one without the residual head (`refine`), then that with static protection on 2 x 2 cells of the frame, then,
     /// with `internal` auto, a network on 352 and on 264 lines of a 1080p frame (coarser motion, softer on fine
     /// detail). A Session runs two (on precise motion, one on its coarse level). Auto runs no more passes than the
-    /// model's `default_K`: two for FlyHighFG, one for FlyHighFG2 and FlyHighFG2s.
+    /// model's `default_K`: two for FlyHighFG, one for FlyHighFG2 and FlyHighFG2s. A count outside the model's
+    /// `K_range` is refused: FlyHighFG2s takes one pass only.
     #[option(default = "0 (auto)", values = "0 = auto, 1 to 3")]
     pub k: u32,
     /// Periodic-structure repair of the flow (fences, railings, window grids under a camera pan), once per source pair.
@@ -129,13 +157,18 @@ pub struct SessionOptions {
     /// per-channel change still counted as unchanged. The defaults also suit streamed (compressed) video: a looser
     /// tolerance or fewer frames hold parts of the moving picture as overlays. With `fast_render`, FH_Anchor also holds
     /// overlays the world shows through (a minimap, a hotbar), by the contours that stay while the world moves across
-    /// them in five pairs; the environment variable `FH_ANCHOR=0` leaves that out. Nothing is protected for the first
+    /// them in five pairs, and text, digits and the edges of icons, whose pixels change with the world behind them, by
+    /// their contours in two; `anchor` auto (the default) does both under the auto settings, where a Stream's stage
+    /// search gives the hold and then FH_Anchor up before a smaller network, and only the first with fixed settings;
+    /// hold does both at any settings, contours only the first, off neither. The environment variables `FH_ANCHOR=0`
+    /// and `FH_ANCHOR_HOLD=0` (or `1`) override them for comparisons. Static protection holds nothing for the first
     /// `frames` frames after a session starts or an overlay appears, nor in the first in-between after the camera
     /// starts moving. `cell` 2 tests and keeps cells of 2 x 2 pixels instead of each pixel (the fast render only): a
     /// quarter of the GPU time; under `k` auto a Stream steps there below one pass without the residual head.
     #[option(
-        values = "off, or frames 1 to 255 with tolerance 0 to 255 and cell 1 or 2",
-        c = "keep_static (0, 1), static_frames, static_tolerance, static_cell (0 or 1 per pixel, 2)"
+        values = "off, or frames 1 to 255 with tolerance 0 to 255, cell 1 or 2 and anchor auto, hold, contours or off",
+        c = "keep_static (0, 1), static_frames, static_tolerance, static_cell (0 or 1 per pixel, 2), static_anchor \
+             (0 auto, 1 hold, 2 contours, 3 off)"
     )]
     pub static_protection: Option<StaticProtection>,
     /// Renders the in-between straight from the source textures into the output (one RGBA texel per tap, no
@@ -147,6 +180,8 @@ pub struct SessionOptions {
     /// phases scale its motion linearly, so each further generated frame is only a render. A frame off the middle
     /// reads the motion where its pixel stood at the middle. Motion that bends within one source interval is followed
     /// less closely: under `contrail` the bend places the middle, and the other phases lie on straight lines from it.
+    /// FlyHighFG2's exact render does the same without it (its network works at the middle), unless `nearest_source`
+    /// is on.
     #[option(values = "on, off", c = "linear_t (0, 1)")]
     pub linear_t: bool,
     /// Keep the repair stage's maps after the pair: the Stream's cadence re-timing reads them. Raises `repair` to 1.
@@ -166,21 +201,34 @@ pub struct SessionOptions {
     #[option(default = "off", values = "on, off", c = "nearest_source (0, 1)")]
     pub nearest_source: bool,
     /// Frames above 960 px on the long side: the motion is found on a 400-line picture and refined on an 800-line
-    /// one (`internal` `Auto` picks that size; a frame of 800 lines or fewer, on half of it and the frame itself),
-    /// instead of one pass at 480 lines. More precise motion for more GPU time: with `fast_render` (and `linear_t`)
-    /// only the pair stage costs more, each generated frame costs the same. No effect on smaller frames. The motion is
-    /// refined three times on the 800-line picture (at most the model's `lifted_iterations`). `auto`: a
-    /// Stream keeps it when its pair fits `precise_budget_ms` (measured at the warm-up), refined twice when only that
-    /// fits, else runs the plain pair stage; on frames above 800 lines with `internal` auto it first tries the motion
-    /// on the frame's own size, within half the budget. The environment variable `FH_PRECISE` (1 or auto) sets the
-    /// default.
+    /// one, lines counted on the short side (`internal` `Auto` picks that size; a frame of 800 lines or fewer, on half
+    /// of it and the frame itself), instead of one pass at 480 lines. More precise motion for more GPU time: with
+    /// `fast_render` (and `linear_t`) only the pair stage costs more, each generated frame costs the same. No effect on
+    /// smaller frames. The motion is refined three times on the 800-line picture (at most the model's
+    /// `lifted_iterations`). `auto`: a Stream keeps it when its pair fits `precise_budget_ms` (measured at the
+    /// warm-up), refined twice when only that fits, else runs the plain pair stage; on frames above 800 lines with
+    /// `internal` auto, when the 800-line stage fits and its time says the frame's own size can fit half the budget, it
+    /// then tries the motion on the frame's own size, kept within half the budget. Left out, whatever is set, for a
+    /// model without a lifted level (FlyHighFG2s); the report says so. The environment variable `FH_PRECISE` (1 or
+    /// auto) sets the default.
     #[option(default = "off", values = "on, off, auto", c = "precise_motion (0 off, 1 on, 2 auto)")]
     pub precise_motion: PreciseMotion,
-    /// With `precise_motion` auto or `k` auto: the most GPU time a source frame may cost at x2 (the pair stage, the
-    /// t-dependent network and one frame), in milliseconds, for a Stream to keep the more precise stage. Measured with
-    /// GPU timestamps; a device without them runs the cheapest one. A game host sharing the GPU sets it lower.
+    /// With `precise_motion` auto or `k` auto: the most GPU time a source frame of a 60 fps source may cost at x2 (the
+    /// pair stage, the t-dependent network and one frame), in milliseconds, for a Stream to keep the more precise
+    /// stage; `source_fps` and `factor` say what the source and the output really are. Measured with GPU timestamps; on
+    /// a device without them natively from a submit to the queue's report that the work is done, while the browser
+    /// module, without a clock, takes the cheapest stage there. A Stream opened again on the same engine with the same
+    /// options starts at the stage the last warm-up kept. A game host sharing the GPU sets it lower.
     #[option(default = "6", values = "> 0")]
     pub precise_budget_ms: f64,
+    /// With `precise_motion` auto or `k` auto: the frame rate of the source. The budget follows its frame interval:
+    /// `precise_budget_ms` at 60 fps, half of it at 120, two and a half times it at 24. 0 = 60.
+    #[option(default = "0 (60)", values = "0, or a rate above 0")]
+    pub source_fps: f64,
+    /// With `precise_motion` auto or `k` auto: the frames shown per source frame. A stage's cost counts its
+    /// (factor - 1) in-betweens, each with the t-dependent network where the render runs it for every frame. 0 = 2.
+    #[option(default = "0 (2)", values = "0, 2 to 32")]
+    pub factor: u32,
     /// Refinements of precise motion on the 800-line picture, 1 to 3 (at most the model's `lifted_iterations`); 0 =
     /// three. Under `precise_motion` auto a Stream starts there and steps down: a host that remembers the stage a
     /// device kept last time starts it there and skips timing the stages above, which a GPU without room for them pays
@@ -210,23 +258,53 @@ pub struct SessionOptions {
     /// FH_Contrail, with a model that bends the motion path (others ignore it): an in-between follows the acceleration
     /// seen across the previous pair instead of the straight path from one frame to the next. `mouse`: while a
     /// Stream's camera warp is on, a learned bend fades out where a pair moves 12 to 24 px of an 800-line picture, as
-    /// a mouse flick does not keep the acceleration of the pair before it. A Stream in video mode and a Core session
-    /// leave it out. The environment variable `FH_CONTRAIL` (off, on, mouse) sets the default.
+    /// a mouse flick does not keep the acceleration of the pair before it. The pair after a held or repeated frame or a
+    /// doubled step that stands out of steps alike (a video's cadence) is not bent. A Stream in video mode and a Core
+    /// session leave it out. FlyHighFG2 bends the middle of a pair; its other phases lie on straight lines from it. The
+    /// environment variable `FH_CONTRAIL` (off, on, mouse) sets the default.
     #[option(default = "mouse", values = "off, on, mouse", c = "contrail (0 mouse, 1 on, 2 off)")]
     pub contrail: Contrail,
+    /// FH_Crosswind, with `fast_render` and `linear_t`: the pair is searched for shifts of the whole picture that the
+    /// network's reduced picture cannot tell apart, rows alike (a list, a page of text, a chat) scrolled by more than a
+    /// row a frame; where the regions around a cell agree on one, the cell takes it if it fits the cell exactly. Off by
+    /// default: it costs GPU time on every pair and changes nothing where no such shift is found. Frames above 128 px
+    /// on the short side. The environment variable `FH_CROSSWIND=1` sets the default to on.
+    #[option(default = "off", values = "on, off", c = "crosswind (0, 1)")]
+    pub crosswind: bool,
+    /// FH_Vernier, with `fast_render` and `linear_t`: the network's motion moved by a step of a fraction of a pixel,
+    /// solved from the two source frames around each cell where the frames warped by it still differ: edges, text and
+    /// fine texture land where they belong instead of up to a pixel or two off. Off by default: it costs GPU time on
+    /// every pair. Frames above 128 px on the short side. The environment variable `FH_VERNIER=1` sets the default to
+    /// on.
+    #[option(default = "off", values = "on, off", c = "vernier (0, 1)")]
+    pub vernier: bool,
     /// Kernel choices from an earlier autotune on this device at this size (the text of a `TuneTable`); without one
     /// the engine tunes at the first build, or uses the fixed routing when the autotune is off.
     #[option(default = "none", values = "an autotune table", c = "tune (text, NULL = none)")]
     pub tune: Option<TuneTable>,
+    /// The frames' texel format and what their values mean, in and out alike: `rgba8` sRGB frames, or HDR frames
+    /// (`rgba16float` sRGB-coded past 1.0, linear scRGB or PQ; `rgb10a2` PQ or sRGB) whose highlights the in-betweens
+    /// keep. The network, the classifier and every test in levels read an 8-bit view of an HDR frame: up to half of
+    /// SDR white's light the picture itself, above it the highlights rolled off up to `headroom` times SDR white; the
+    /// in-between blends in PQ codes. `sdr_white` says where SDR white sits: a linear value (1.0 = 80 nits), nits for
+    /// PQ. `headroom` 1 marks SDR content in an HDR format, treated exactly as SDR frames. HDR frames need
+    /// `fast_render` and leave `repair` 2 out; a stream's camera warp stays off.
+    #[option(
+        default = "rgba8, srgb",
+        values = "format rgba8, rgba16float, rgb10a2; encoding srgb, linear, pq; sdr_white >= 0; headroom 0 or >= 1",
+        c = "frame_format (0 rgba8, 1 rgba16float, 2 rgb10a2), encoding (0 srgb, 1 linear, 2 pq), sdr_white, headroom"
+    )]
+    pub frames: crate::Frames,
 }
 
 /// Network heights of the stages `k` auto steps down to after one pass without the residual head, with `internal`
 /// auto: a third of a 1080p frame's lines and a quarter, for GPUs well below the budget at the 480-line rung.
 const SMALL_STAGE_LINES: [u32; 2] = [352, 264];
 
-/// The network size at `lines` lines for a frame, the aspect kept, multiples of 8 (as `default_internal`).
+/// The network size at `lines` lines on the short side for a frame, the aspect kept, multiples of 8 (as
+/// `default_internal`).
 fn lines_internal(w: u32, h: u32, lines: u32) -> (u32, u32) {
-    let s = (lines as f64 / h as f64).min(1.0);
+    let s = (lines as f64 / w.min(h) as f64).min(1.0);
     let rw = ((w as f64 * s / 8.0).round() as u32 * 8).max(64);
     let rh = ((h as f64 * s / 8.0).round() as u32 * 8).max(64);
     (rw.min(w), rh.min(h))
@@ -249,12 +327,17 @@ impl SessionOptions {
             nearest_source: crate::options::near_default(),
             precise_motion: crate::options::precise_default(),
             precise_budget_ms: crate::DEFAULT_PRECISE_BUDGET_MS,
+            source_fps: 0.0,
+            factor: 0,
             precise_iterations: 0,
             refine: true,
             blend: crate::options::blend_default(),
             pin: crate::options::pin_default(),
             contrail: crate::options::contrail_default(),
+            crosswind: crate::options::crosswind_default(),
+            vernier: crate::options::vernier_default(),
             tune: None,
+            frames: crate::Frames::default(),
         }
     }
 
@@ -278,10 +361,11 @@ impl SessionOptions {
     /// The pair stages a Stream may run, the most precise first: under `precise_motion` auto precise motion on the
     /// frame's own size (`internal` auto, frames above 800 lines, no remembered `precise_iterations`), then with
     /// `precise_iterations` refinements and fewer down to two, then the plain stage with two passes and one under `k`
-    /// auto, then without the residual head and FH_Pin, then static protection on 2 x 2 cells, then the smaller
-    /// networks of `SMALL_STAGE_LINES`.
+    /// auto, then without the residual head and FH_Pin, then static protection on 2 x 2 cells, then without FH_Anchor's
+    /// hold and then without FH_Anchor, then the smaller networks of `SMALL_STAGE_LINES`.
     pub(crate) fn tiers(&self) -> Vec<TexOptions> {
         let mut tiers = Vec::new();
+        let searched = self.searched();
         if self.precise() {
             let t = self.tex_options();
             if self.precise_motion != PreciseMotion::Auto {
@@ -297,11 +381,12 @@ impl SessionOptions {
                 tiers.push(TexOptions { precise_iterations: iterations, ..t.clone() });
             }
         }
-        let plain = SessionOptions { precise_motion: PreciseMotion::Off, ..self.clone() }.tex_options();
+        let plain = SessionOptions { precise_motion: PreciseMotion::Off, ..self.clone() }.tex_options_for(searched);
+        let mut lean = plain.clone();
         if self.k == 0 {
             tiers.push(TexOptions { k: 2, ..plain.clone() });
             tiers.push(TexOptions { k: 1, ..plain.clone() });
-            let mut lean = TexOptions { k: 1, refine: false, pin: false, ..plain };
+            lean = TexOptions { k: 1, refine: false, pin: false, ..plain };
             if self.refine || (self.pin && self.fast_render) {
                 tiers.push(lean.clone());
             }
@@ -310,30 +395,57 @@ impl SessionOptions {
                 lean.static_half = true;
                 tiers.push(lean.clone());
             }
-            if self.internal == Internal::Auto {
-                for lines in SMALL_STAGE_LINES {
-                    let (iw, ih) = lines_internal(self.width, self.height, lines);
-                    if ih < lean.ih {
-                        tiers.push(TexOptions { iw, ih, ..lean.clone() });
-                    }
-                }
-            }
         } else {
             tiers.push(plain);
+        }
+        // then FH_Anchor's hold and its dense contours, where the host left `anchor` auto: a smaller network costs the
+        // whole picture, they the HUD
+        let stepped = searched && self.static_protection.is_some_and(|s| s.anchor == Anchor::Auto);
+        if stepped && lean.keep_static && lean.fast_render && lean.anchor && lean.anchor_hold {
+            lean.anchor_hold = false;
+            tiers.push(lean.clone());
+        }
+        if stepped && lean.keep_static && lean.fast_render && lean.anchor {
+            lean.anchor = false;
+            tiers.push(lean.clone());
+        }
+        if self.k == 0 && self.internal == Internal::Auto {
+            for lines in SMALL_STAGE_LINES {
+                let (iw, ih) = lines_internal(self.width, self.height, lines);
+                if ih < lean.ih {
+                    tiers.push(TexOptions { iw, ih, ..lean.clone() });
+                }
+            }
         }
         tiers
     }
 
+    /// These options as a session of `blob` runs them: no precise motion for a model that does not lift.
+    pub fn for_model(&self, blob: &Blob) -> SessionOptions {
+        let mut o = self.clone();
+        if !blob.lifts() {
+            o.precise_motion = PreciseMotion::Off;
+            // a host hands back the stage it remembered: a size only precise motion picks is no size for one level
+            let (w, h) = (self.width, self.height);
+            let picked = [Some(crate::options::precise_internal(w, h)), crate::options::precise_full_internal(w, h)];
+            let sized = matches!(self.internal, Internal::Size(..));
+            if self.precise() && sized && picked.contains(&Some(self.internal_size())) {
+                o.internal = Internal::Auto;
+            }
+        }
+        o
+    }
+
     /// `tiers` for `blob`: `k` auto keeps the stages within the model's `default_K`, and its `lifted_iterations` caps
-    /// the precise stages, so the ones above its count become one stage.
+    /// the precise stages, so the ones above its count become one stage (none at all for a model that does not lift).
     pub(crate) fn model_tiers(&self, blob: &Blob) -> Vec<TexOptions> {
         let mut tiers: Vec<TexOptions> = Vec::new();
-        for mut t in self.tiers() {
+        for mut t in self.for_model(blob).tiers() {
             if self.k == 0 && blob.default_k.is_some_and(|d| t.k > d) {
                 continue;
             }
             if let Some(n) = blob.lifted_iterations {
-                t.precise_iterations = t.precise_iterations.min(n);
+                t.precise_iterations = t.precise_iterations.min(n.max(1));
             }
             let same = tiers.last().is_some_and(|b| {
                 b.precise
@@ -408,8 +520,23 @@ impl SessionOptions {
         if !(self.precise_budget_ms > 0.0 && self.precise_budget_ms.is_finite()) {
             return err("precise_budget_ms", format!("{} is not a positive number", self.precise_budget_ms));
         }
+        if !(self.source_fps >= 0.0 && self.source_fps.is_finite()) {
+            return err("source_fps", format!("{} is not 0 or a rate above 0", self.source_fps));
+        }
+        if self.factor == 1 || self.factor > crate::pacer::rate::MAX_FACTOR {
+            return err("factor", format!("{} is not 0 or 2..={}", self.factor, crate::pacer::rate::MAX_FACTOR));
+        }
         if self.precise_iterations > 3 {
             return err("precise_iterations", format!("{} is not 0 (three) or 1..=3", self.precise_iterations));
+        }
+        if let Err(reason) = self.frames.check() {
+            return err("frames", reason);
+        }
+        if self.frames.hdr() && !self.fast_render {
+            return err("frames", "HDR frames need fast_render: the exact render builds 8-bit pictures".into());
+        }
+        if self.frames.hdr() && self.repair == 2 {
+            return err("frames", "HDR frames take repair 0 or 1: repair 2's pan render writes 8-bit pictures".into());
         }
         Ok(())
     }
@@ -419,7 +546,7 @@ impl SessionOptions {
         let iterations = self.resolved_precise_iterations();
         let cascade = crate::options::cascade_for(
             self.precise(),
-            model.blob().lifted_iterations.map_or(iterations, |n| iterations.min(n)),
+            model.blob().lifted_iterations.map_or(iterations, |n| iterations.min(n.max(1))),
         );
         NetOpts {
             repair: if self.keep_maps { self.repair.max(1) } else { self.repair },
@@ -440,22 +567,45 @@ impl SessionOptions {
             // a Core session is handed each pair on its own and cannot tell which pair came before
             contrail: false,
             contrail_gate: false,
-            still: crate::options::still_default() && !self.fast_render,
+            still: crate::options::still_default() && self.static_protection.is_some() && !self.fast_render,
             pin: self.pin && self.fast_render,
             near: self.nearest_source,
             cascade: cascade.0,
             cascade_iters: cascade.1,
             refine: self.refine,
             static_half: s.cell == 2,
-            anchor: crate::options::anchor_default(),
+            anchor: s.anchor != Anchor::Off && crate::options::anchor_default(),
+            anchor_hold: crate::options::anchor_hold_override().unwrap_or(s.anchor == Anchor::Hold),
             vis4: model.blob().vis4,
+            frames: self.frames,
+            motion_fix: if self.fast_render && self.linear_t {
+                u32::from(self.crosswind) | u32::from(self.vernier) << 1
+            } else {
+                0
+            },
+        }
+    }
+
+    /// Whether a Stream's stage search measures what a source frame costs against the budget (`tiers` lists more than
+    /// one stage): `precise_motion` auto where precise motion applies, else `k` 0.
+    pub(crate) fn searched(&self) -> bool {
+        if self.precise() {
+            self.precise_motion == PreciseMotion::Auto
+        } else {
+            self.k == 0
         }
     }
 
     /// The same options in the generator's shape (mode and cadence are the Stream's).
     pub fn tex_options(&self) -> TexOptions {
+        self.tex_options_for(self.searched())
+    }
+
+    /// `tex_options` for a stage of a search or of none (`Anchor::Auto`).
+    fn tex_options_for(&self, searched: bool) -> TexOptions {
         let (iw, ih) = self.internal_size();
         let s = self.static_protection.unwrap_or_default();
+        let hold = s.anchor == Anchor::Hold || (s.anchor == Anchor::Auto && searched);
         TexOptions {
             w: self.width,
             h: self.height,
@@ -481,10 +631,14 @@ impl SessionOptions {
             precise_iterations: self.resolved_precise_iterations(),
             refine: self.refine,
             static_half: s.cell == 2,
-            anchor: crate::options::anchor_default(),
+            anchor: s.anchor != Anchor::Off && crate::options::anchor_default(),
+            anchor_hold: crate::options::anchor_hold_override().unwrap_or(hold),
             blend: self.blend,
             pin: self.pin,
             contrail: self.contrail,
+            frames: self.frames,
+            crosswind: self.crosswind,
+            vernier: self.vernier,
         }
     }
 }
@@ -516,6 +670,13 @@ pub struct SessionReport {
     pub pin: bool,
     /// FH_Contrail bends the path of the in-betweens: `contrail` with a model that has a plane of phases
     pub contrail: bool,
+    /// HDR frames: their format and encoding as the session runs them (`frames`); none for rgba8
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frames: Option<crate::FramesReport>,
+    /// FH_Crosswind runs: `crosswind` with the fast render and `linear_t`, on a frame above 128 px on the short side
+    pub crosswind: bool,
+    /// FH_Vernier runs: `vernier`, as `crosswind`
+    pub vernier: bool,
 }
 
 pub struct Session {
@@ -526,7 +687,7 @@ pub struct Session {
     k: u32,
     /// Own slots only: `pair_views` pairs are the caller's to remember.
     pair: Cell<Option<(usize, usize)>>,
-    /// linear_t: the t = 0.5 maps of the current pair are computed.
+    /// linear_t or `SessionExt::renders_middle`: the t = 0.5 maps of the current pair are computed.
     half_done: Cell<bool>,
     _release: Release,
 }
@@ -534,6 +695,7 @@ pub struct Session {
 impl Session {
     pub fn new(engine: &Engine, model: &Model, opts: &SessionOptions) -> Result<Session> {
         opts.validate()?;
+        let opts = &opts.for_model(model.blob());
         let gpu = engine.shared();
         let (iw, ih) = opts.internal_size();
         let net = opts.net_opts(model);
@@ -541,18 +703,17 @@ impl Session {
         if let Some((lo, hi)) = model.blob().k_range {
             anyhow::ensure!((lo..=hi).contains(&k), "k {k} is outside the model's K_range {lo}..={hi}");
         }
-        let ext = SessionExt::new(
-            &gpu,
-            model.blob(),
-            model.ops(),
-            opts.width,
-            opts.height,
-            k,
-            iw,
-            ih,
-            opts.tune.as_ref(),
-            &net,
-        );
+        gpu.check_frame((opts.width, opts.height), (iw, ih), &net)?;
+        let mut ext = gpu.checked(|| {
+            let (blob, ops, tune) = (model.blob(), model.ops(), opts.tune.as_ref());
+            let ext =
+                gpu.build_plans(|| SessionExt::new(&gpu, blob, ops, opts.width, opts.height, k, iw, ih, tune, &net));
+            gpu.check_groups(&ext.plan_pair)?;
+            gpu.check_groups(&ext.plan_mid)?;
+            Ok(ext)
+        })?;
+        let frames = opts.frames;
+        ext.hdr = frames.hdr().then(|| Rc::new(crate::hdr::HdrIn::new(&gpu, frames, opts.width, opts.height)));
         Ok(Session {
             _release: Release::new(&gpu),
             gpu,
@@ -597,11 +758,7 @@ impl Session {
             tex.width(),
             tex.height()
         );
-        anyhow::ensure!(
-            matches!(tex.format(), wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm),
-            "input texture format {:?}: rgba8unorm or bgra8unorm",
-            tex.format()
-        );
+        crate::hdr::check_input(&self.opts.frames, tex.format())?;
         anyhow::ensure!(tex.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING), "input texture is not sampleable");
         let v = tex.create_view(&wgpu::TextureViewDescriptor::default());
         self.ext.ins.push((tex, v));
@@ -623,11 +780,7 @@ impl Session {
             tex.width(),
             tex.height()
         );
-        anyhow::ensure!(
-            tex.format() == wgpu::TextureFormat::Rgba8Unorm,
-            "output texture format {:?}: rgba8unorm",
-            tex.format()
-        );
+        crate::hdr::check_output(&self.opts.frames, tex.format())?;
         let need = crate::gen_tex::OUTPUT_USAGE;
         anyhow::ensure!(tex.usage().contains(need), "output texture usage {:?}: {need:?} needed", tex.usage());
         let v = tex.create_view(&wgpu::TextureViewDescriptor::default());
@@ -676,17 +829,18 @@ impl Session {
         self.ext.write_mask(&self.gpu, mask)
     }
 
-    /// CPU hosts: a frame (RGBA8, width x height x 4 bytes) into an input slot.
+    /// CPU hosts: a frame (RGBA8, width x height x 4 bytes; HDR frames their texels, `Frames::bytes_per_pixel`) into
+    /// an input slot.
     pub fn write_rgba(&self, slot: usize, rgba: &[u8]) -> Result<()> {
         self.check_in(slot)?;
-        let (w, h) = (self.opts.width, self.opts.height);
+        let (w, h, px) = (self.opts.width, self.opts.height, self.opts.frames.bytes_per_pixel());
         anyhow::ensure!(
-            rgba.len() == (w * h * 4) as usize,
-            "frame is {} bytes, {}x{}x4 = {} expected",
+            rgba.len() == (w * h * px) as usize,
+            "frame is {} bytes, {}x{}x{px} = {} expected",
             rgba.len(),
             w,
             h,
-            w * h * 4
+            w * h * px
         );
         self.gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -696,17 +850,18 @@ impl Session {
                 aspect: wgpu::TextureAspect::All,
             },
             rgba,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * px), rows_per_image: Some(h) },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         Ok(())
     }
 
-    /// CPU hosts: an output slot back as RGBA8 bytes (native: `block`; browser: `finish().await`).
+    /// CPU hosts: an output slot back as RGBA8 bytes (HDR frames: their texels) (native: `block`; browser:
+    /// `finish().await`).
     pub fn read_rgba(&self, slot: usize) -> Result<Readback<Vec<u8>>> {
         self.check_out(slot)?;
-        let (w, h) = (self.opts.width, self.opts.height);
-        let bpr = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let (w, h, px) = (self.opts.width, self.opts.height, self.opts.frames.bytes_per_pixel());
+        let bpr = (w * px).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let stage = self.gpu.buffer(&wgpu::BufferDescriptor {
             label: Some("fh_read_rgba"),
             size: (bpr * h) as u64,
@@ -735,7 +890,7 @@ impl Session {
         Ok(Readback::tracked(
             &stage,
             Box::new(move |d: &[u8]| {
-                let row = (w * 4) as usize;
+                let row = (w * px) as usize;
                 let mut v = Vec::with_capacity(row * h as usize);
                 for y in 0..h as usize {
                     let o = y * bpr as usize;
@@ -759,8 +914,16 @@ impl Session {
     /// The pair on two views of the host's own textures, keyed by the host's slot ids (a view behind an id must never
     /// change: the steps are cached per id).
     pub fn pair_views(&self, a: (usize, &wgpu::TextureView), b: (usize, &wgpu::TextureView)) {
-        self.gpu.replay(&self.ext.pair_steps_views(&self.gpu, a, b));
+        let mut steps = self.converted(a, b);
+        steps.extend(self.ext.pair_steps_views(&self.gpu, a, b));
+        self.gpu.replay(&steps);
         self.half_done.set(false);
+    }
+
+    /// HDR frames: the conversion of both frames of a pair; a session cannot tell which of them is new.
+    fn converted(&self, a: (usize, &wgpu::TextureView), b: (usize, &wgpu::TextureView)) -> Vec<Step> {
+        let Some(h) = &self.ext.hdr else { return Vec::new() };
+        vec![h.convert(&self.gpu, a.0, a.1), h.convert(&self.gpu, b.0, b.1)]
     }
 
     /// Phase `t` of the last `pair` into output slot `out`: the cheap, t-dependent half plus the render.
@@ -780,6 +943,9 @@ impl Session {
         out: (usize, &wgpu::TextureView),
     ) {
         if !self.ext.is_fast() {
+            if self.ext.renders_middle() && !self.half_done.replace(true) {
+                self.ext.mid_maps_half(&self.gpu);
+            }
             self.ext.mid(&self.gpu, t, out.0, out.1);
         } else if self.opts.linear_t {
             if !self.half_done.get() {
@@ -799,7 +965,10 @@ impl Session {
     }
 
     fn pair_steps(&self, a: usize, b: usize) -> Vec<Step> {
-        self.ext.pair_steps_views(&self.gpu, (a, &self.ext.ins[a].1), (b, &self.ext.ins[b].1))
+        let (a, b) = ((a, &self.ext.ins[a].1), (b, &self.ext.ins[b].1));
+        let mut steps = self.converted(a, b);
+        steps.extend(self.ext.pair_steps_views(&self.gpu, a, b));
+        steps
     }
 
     fn mid_steps(&self, t: f32, out: usize) -> Result<Vec<Step>> {
@@ -850,12 +1019,11 @@ impl Session {
     /// One more generated frame of the last pair, submitted with timestamps (see `pair_timed_begin`).
     pub fn mid_timed_begin(&self, t: f32, out: usize) -> Result<Option<TimedRun>> {
         self.check_out(out)?;
+        let once = (self.ext.is_fast() && self.opts.linear_t) || self.ext.renders_middle();
+        // before the frame's steps: the phase they write last is the one the queue runs them with
+        let setup =
+            if once && !self.half_done.replace(true) { self.ext.mid_map_steps_half(&self.gpu) } else { Vec::new() };
         let steps = self.mid_steps(t, out)?;
-        let setup = if self.ext.is_fast() && self.opts.linear_t && !self.half_done.replace(true) {
-            self.ext.mid_map_steps_half(&self.gpu)
-        } else {
-            Vec::new()
-        };
         Ok(self.gpu.submit_optional_timing(&setup, &steps, true))
     }
 
@@ -895,6 +1063,9 @@ impl Session {
             blend: self.ext.blend(),
             pin: self.ext.net.pin,
             contrail: self.ext.contrail_bends(),
+            frames: self.ext.hdr.as_ref().map(|h| h.report()),
+            crosswind: self.ext.motion_fix() & 1 != 0,
+            vernier: self.ext.motion_fix() & 2 != 0,
         }
     }
 }
@@ -941,29 +1112,62 @@ mod tests {
         assert!(stages(&small).iter().all(|s| s.3 <= 360), "no stage above the frame");
         let protected =
             SessionOptions { static_protection: Some(Default::default()), fast_render: true, pin: true, ..o.clone() };
-        let half: Vec<_> = protected.tiers().iter().map(|t| (t.static_half, t.refine, t.ih)).collect();
+        let half: Vec<_> =
+            protected.tiers().iter().map(|t| (t.static_half, t.refine, t.anchor, t.anchor_hold, t.ih)).collect();
         assert_eq!(
             half,
             [
-                (false, true, 480),
-                (false, true, 480),
-                (false, false, 480),
-                (true, false, 480),
-                (true, false, 352),
-                (true, false, 264)
+                (false, true, true, true, 480),
+                (false, true, true, true, 480),
+                (false, false, true, true, 480),
+                (true, false, true, true, 480),
+                (true, false, true, false, 480),
+                (true, false, false, false, 480),
+                (true, false, false, false, 352),
+                (true, false, false, false, 264)
             ],
-            "static protection on 2 x 2 cells before the smaller networks, and kept on them"
+            "static protection on 2 x 2 cells, then FH_Anchor's hold and FH_Anchor leave before the smaller networks"
         );
         let pins: Vec<_> = protected.tiers().iter().map(|t| t.pin).collect();
-        assert_eq!(pins, [true, true, false, false, false, false], "FH_Pin leaves with the residual head");
+        assert!(pins[..2] == [true, true] && !pins[2..].contains(&true), "FH_Pin leaves with the residual head");
+        for anchor in [Anchor::Hold, Anchor::Contours] {
+            let chosen = SessionOptions {
+                static_protection: Some(StaticProtection { anchor, ..Default::default() }),
+                ..protected.clone()
+            };
+            let held: Vec<_> = chosen.tiers().iter().map(|t| (t.anchor, t.anchor_hold)).collect();
+            assert!(held.len() == 6 && held.iter().all(|&h| h == held[0]), "{anchor:?}, the host's choice, is kept");
+        }
         let pinned =
             SessionOptions { refine: false, fast_render: true, internal: Internal::Size(856, 480), ..o.clone() };
-        assert_eq!(pinned.tiers().iter().map(|t| t.pin).collect::<Vec<_>>(), [true, true, false, false]);
+        assert_eq!(pinned.tiers().iter().map(|t| t.pin).collect::<Vec<_>>(), [true, true, false, false, false, false]);
         let slow = SessionOptions { fast_render: false, ..protected };
         assert!(
             slow.tiers().iter().all(|t| !t.static_half),
             "the full-resolution render keeps its per-pixel protection"
         );
+    }
+
+    #[test]
+    fn the_anchor_option_reaches_the_generator() {
+        let set = |anchor, k| {
+            let static_protection = Some(StaticProtection { anchor, ..Default::default() });
+            let fixed = SessionOptions { precise_motion: PreciseMotion::Off, ..SessionOptions::new(1920, 1080) };
+            let t = SessionOptions { static_protection, k, ..fixed }.tex_options();
+            (t.anchor, t.anchor_hold)
+        };
+        assert_eq!(
+            [Anchor::Auto, Anchor::Hold, Anchor::Contours, Anchor::Off].map(|a| set(a, 0)),
+            [(true, true), (true, true), (true, false), (false, false)],
+            "under k auto: all of FH_Anchor, all of it, its dense contours only, none"
+        );
+        assert_eq!(
+            [Anchor::Auto, Anchor::Hold].map(|a| set(a, 1)),
+            [(true, false), (true, true)],
+            "with a fixed k auto keeps to the dense contours, as before the hold"
+        );
+        let on = SessionOptions { precise_motion: PreciseMotion::On, ..SessionOptions::new(1920, 1080) };
+        assert!(!on.tex_options().anchor_hold && on.tiers().len() == 1, "precise motion on and k 0: nothing searched");
     }
 
     #[test]
@@ -986,5 +1190,17 @@ mod tests {
         let it: Vec<_> =
             precise.model_tiers(&lifted).iter().filter(|t| t.precise).map(|t| (t.precise_iterations, t.ih)).collect();
         assert_eq!(it, [(2, 1056), (2, 800)], "three iterations become two, the same stage once");
+        let flat = blob(r#"{"lifted_iterations": 0}"#);
+        assert!(precise.model_tiers(&flat).iter().all(|t| !t.precise), "no precise stage for a model of one level");
+        let on = SessionOptions { precise_motion: PreciseMotion::On, ..SessionOptions::new(1920, 1080) };
+        assert!(!on.for_model(&flat).precise() && on.for_model(&lifted).precise());
+        assert_eq!(on.for_model(&flat).internal_size(), (856, 480), "and the size of one level");
+        for size in [(1408, 800), (1920, 1056)] {
+            let kept = SessionOptions { internal: Internal::Size(size.0, size.1), ..on.clone() };
+            assert_eq!(kept.for_model(&flat).internal_size(), (856, 480), "a remembered precise stage is not kept");
+            assert_eq!(kept.for_model(&lifted).internal_size(), size);
+        }
+        let own = SessionOptions { internal: Internal::Size(1280, 720), ..on.clone() };
+        assert_eq!(own.for_model(&flat).internal_size(), (1280, 720), "a size of the host's own is");
     }
 }

@@ -121,16 +121,16 @@ pub struct CompP {
 pub const DS: u32 = 2;
 
 pub const PIPES: [(&str, &str, &str); 10] = [
-    ("gm_fit_reduce", include_str!("../../../shaders/gm_fit_reduce.wgsl"), "main"),
-    ("gm_fit_solve", include_str!("../../../shaders/gm_fit_solve.wgsl"), "main"),
-    ("gm_cost", include_str!("../../../shaders/gm_cost.wgsl"), "main"),
-    ("gm_box_h", include_str!("../../../shaders/gm_box.wgsl"), "box_h"),
-    ("gm_box_v", include_str!("../../../shaders/gm_box.wgsl"), "box_v"),
-    ("gm_select", include_str!("../../../shaders/gm_select.wgsl"), "main"),
-    ("gm_stats", include_str!("../../../shaders/gm_stats.wgsl"), "main"),
-    ("gm_mask", include_str!("../../../shaders/gm_mask.wgsl"), "main"),
-    ("gm_composite", include_str!("../../../shaders/gm_composite.wgsl"), "main"),
-    ("gm_trust", include_str!("../../../shaders/gm_trust.wgsl"), "main"),
+    ("gm_fit_reduce", shader!("gm_fit_reduce.wgsl"), "main"),
+    ("gm_fit_solve", shader!("gm_fit_solve.wgsl"), "main"),
+    ("gm_cost", shader!("gm_cost.wgsl"), "main"),
+    ("gm_box_h", shader!("gm_box.wgsl"), "box_h"),
+    ("gm_box_v", shader!("gm_box.wgsl"), "box_v"),
+    ("gm_select", shader!("gm_select.wgsl"), "main"),
+    ("gm_stats", shader!("gm_stats.wgsl"), "main"),
+    ("gm_mask", shader!("gm_mask.wgsl"), "main"),
+    ("gm_composite", shader!("gm_composite.wgsl"), "main"),
+    ("gm_trust", shader!("gm_trust.wgsl"), "main"),
 ];
 
 /// The cost maps kept for cadence smoothing: 5 x hc x wc f32 (`[0]` model cost, `[1]` affine cost, `[2]` displacement

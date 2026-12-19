@@ -65,13 +65,16 @@ impl Gpu {
         self.input_texture_l(w, h, "fh_in")
     }
     pub fn input_texture_l(&self, w: u32, h: u32, label: &str) -> wgpu::Texture {
+        self.input_texture_f(w, h, wgpu::TextureFormat::Rgba8Unorm, label)
+    }
+    pub fn input_texture_f(&self, w: u32, h: u32, format: wgpu::TextureFormat, label: &str) -> wgpu::Texture {
         self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC
@@ -83,13 +86,16 @@ impl Gpu {
         self.output_texture_l(w, h, "fh_out")
     }
     pub fn output_texture_l(&self, w: u32, h: u32, label: &str) -> wgpu::Texture {
+        self.output_texture_f(w, h, wgpu::TextureFormat::Rgba8Unorm, label)
+    }
+    pub fn output_texture_f(&self, w: u32, h: u32, format: wgpu::TextureFormat, label: &str) -> wgpu::Texture {
         self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format,
             // COPY_DST: the camera warp writes a turned output back into its slot
             usage: wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::COPY_SRC

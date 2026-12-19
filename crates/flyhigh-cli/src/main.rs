@@ -31,6 +31,8 @@ enum Command {
     Quality(cli::quality::Args),
     /// GPU time of the pair and mid stages on the texture path
     Texbench(cli::texbench::Args),
+    /// A display loop on the real clock, pair whole and in slices: when each present's GPU work completes
+    Slices(cli::slices::Args),
     /// PSNR per generated phase against the dropped frames of a high-frame-rate video
     Phases(cli::phases::Args),
     /// A recorded host trace (`trace v1`) through the Pacer: what it would present and generate, per second
@@ -54,6 +56,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Texbench(a) => cli::texbench::run(a),
+        Command::Slices(a) => cli::slices::run(a),
         Command::Phases(a) => cli::phases::run(a),
         Command::Replay(a) => cli::replay::run(a),
         Command::OptionsDoc(a) => cli::options_doc::run(a),

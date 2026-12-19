@@ -2,8 +2,9 @@
 
 The engine's layers as classes: Engine (the device), Model, Session (two frames in, one frame at phase t out), Stream
 (frames with timestamps in, intervals out), Generator (source frames in, the frames to display out, all on the CPU)
-and Pacer (what to present on this tick, what to generate). Frames are RGBA8 bytes (width * height * 4); any object
-with the buffer protocol works (bytes, bytearray, numpy arrays).
+and Pacer (what to present on this tick, what to generate). Frames are RGBA8 bytes (width * height * 4), HDR frames
+(the `frames` option) their texels (rgba16float: 8 bytes a pixel, numpy float16); any object with the buffer protocol
+works (bytes, bytearray, numpy arrays).
 
     import flyhigh
     engine = flyhigh.Engine()                         # the device; Engine(precision="f32") forces the f32 path
@@ -25,10 +26,10 @@ import os
 import sys
 from ctypes import (POINTER, Structure, byref, c_char, c_char_p, c_double, c_float, c_int, c_int32, c_size_t, c_uint8,
                     c_uint32, c_uint64, c_void_p, create_string_buffer)
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Tuple
 
 __all__ = ["FlyHighError", "Engine", "Model", "Session", "Stream", "Generator", "Pacer", "Classification", "Push",
-           "Request", "Tick", "Present", "library_path"]
+           "Request", "Tick", "Present", "library_path", "version", "adapters"]
 
 
 class FlyHighError(RuntimeError):
@@ -36,7 +37,7 @@ class FlyHighError(RuntimeError):
 
 
 # The C ABI this module is written for (FH_ABI_MAJOR / FH_ABI_MINOR in flyhigh.h).
-ABI_MAJOR, ABI_MINOR = 1, 11
+ABI_MAJOR, ABI_MINOR = 1, 15
 
 # The C structs, field for field as in flyhigh.h.
 
@@ -53,7 +54,10 @@ class SessionOptions(Structure):
                 ("fast_render", c_uint32), ("linear_t", c_uint32), ("keep_maps", c_uint32), ("protection_mask", c_uint32),
                 ("tune", c_char_p), ("nearest_source", c_uint32), ("precise_motion", c_uint32),
                 ("precise_budget_ms", c_double), ("precise_iterations", c_uint32), ("skip_refine", c_uint32),
-                ("static_cell", c_uint32), ("blend", c_uint32), ("skip_pin", c_uint32), ("contrail", c_uint32)]
+                ("static_cell", c_uint32), ("blend", c_uint32), ("skip_pin", c_uint32), ("contrail", c_uint32),
+                ("factor", c_uint32), ("static_anchor", c_uint32), ("source_fps", c_double), ("frame_format", c_uint32),
+                ("encoding", c_uint32), ("sdr_white", c_float), ("headroom", c_float), ("crosswind", c_uint32),
+                ("vernier", c_uint32)]
 
 
 class GeneratorOptions(Structure):
@@ -97,7 +101,9 @@ class PacerOptions(Structure):
                 ("recovery_after_ms", c_double), ("stall_window_ms", c_double), ("stall_rate_limit", c_double),
                 ("settle_ms", c_double), ("motion_adaptive", c_uint32), ("min_present_interval_ms", c_double),
                 ("playback_rate", c_double), ("mid_cost_seed_ms", c_double), ("pair_cost_seed_ms", c_double),
-                ("gpu_timestamps", c_uint32), ("low_latency", c_uint32), ("spread", c_double)]
+                ("gpu_timestamps", c_uint32), ("low_latency", c_uint32), ("spread", c_double),
+                ("slice_pair", c_uint32), ("uneven_source", c_uint32), ("half_rate", c_uint32),
+                ("timestamps", c_uint32)]
 
 
 class _SourceFrame(Structure):
@@ -108,6 +114,14 @@ class _SourceFrame(Structure):
 class _Request(Structure):
     _fields_ = [("id", c_uint64), ("previous", c_uint32), ("current", c_uint32), ("t", c_float), ("due_ms", c_double),
                 ("retime", c_uint32), ("probe", c_uint32)]
+
+
+class _Costs(Structure):
+    _fields_ = [("pair_ms", c_double), ("mid_ms", c_double), ("bytes", c_uint64)]
+
+
+class _GpuTimes(Structure):
+    _fields_ = [("pair_ms", c_double), ("mid_ms", c_double), ("pairs", c_uint64), ("mids", c_uint64)]
 
 
 class _Tick(Structure):
@@ -193,6 +207,8 @@ def _load():
     f("fh_warp_options_init", c_int, POINTER(WarpOptions), c_size_t)
     f("fh_stream_set_warp_options", c_int, c_void_p, c_void_p, POINTER(WarpOptions))
     f("fh_stream_create", c_void_p, c_void_p, c_void_p, POINTER(SessionOptions), POINTER(StreamOptions))
+    f("fh_stream_create_ladder", c_void_p, c_void_p, POINTER(c_void_p), c_size_t, POINTER(SessionOptions),
+      POINTER(StreamOptions))
     f("fh_stream_destroy", None, c_void_p)
     f("fh_stream_add_input", c_int, c_void_p, c_void_p)
     f("fh_stream_add_output", c_int, c_void_p, c_void_p)
@@ -204,6 +220,9 @@ def _load():
     f("fh_stream_classify", c_int, c_void_p, c_void_p, c_uint32, c_uint32, POINTER(_Classification))
     f("fh_stream_push", c_int, c_void_p, c_void_p, c_uint32, c_double, POINTER(_Push))
     f("fh_stream_push_idle", c_int, c_void_p, c_void_p, c_uint32, c_double, POINTER(_Push))
+    f("fh_stream_set_pair_slices", c_int, c_void_p, c_uint32)
+    f("fh_stream_slice", c_int, c_void_p)
+    f("fh_stream_slices_left", c_int, c_void_p)
     f("fh_stream_resolve_stats", c_int, c_void_p, c_void_p)
     f("fh_stream_real_replaced", c_int, c_void_p)
     f("fh_stream_generate", c_int, c_void_p, c_void_p, c_float, c_uint32)
@@ -226,6 +245,7 @@ def _load():
     f("fh_pacer_generated", c_int, c_void_p, c_double, c_uint64, c_uint32)
     f("fh_pacer_skipped", c_int, c_void_p, c_uint64)
     f("fh_pacer_wants_pair", c_int, c_void_p)
+    f("fh_pacer_pair_slices", c_int, c_void_p)
     f("fh_pacer_request_deadline", c_double, c_void_p, c_uint64)
     f("fh_pacer_pair_ready", c_int, c_void_p, c_double)
     f("fh_pacer_cost_sample", c_int, c_void_p, c_double, c_uint32, c_double)
@@ -235,6 +255,26 @@ def _load():
     f("fh_pacer_report_json", c_int, c_void_p, c_char_p, c_size_t)
     f("fh_pacer_record", c_int, c_void_p, c_char_p)
     f("fh_pacer_trace_json", c_int, c_void_p, c_char_p, c_size_t)
+    f("fh_version", c_char_p)
+    f("fh_last_error_code", c_int)
+    f("fh_adapters_json", c_int, POINTER(EngineOptions), c_char_p, c_size_t)
+    f("fh_engine_lost", c_int, c_void_p)
+    f("fh_engine_estimate", c_int, c_void_p, c_void_p, POINTER(SessionOptions), POINTER(StreamOptions),
+      POINTER(_Costs))
+    f("fh_engine_estimate_ladder", c_int, c_void_p, POINTER(c_void_p), c_size_t, POINTER(SessionOptions),
+      POINTER(StreamOptions), POINTER(_Costs))
+    f("fh_stream_measure_costs", c_int, c_void_p, c_void_p, POINTER(_Costs))
+    f("fh_stream_set_gpu_timing", c_int, c_void_p, c_uint32)
+    f("fh_stream_gpu_times", c_int, c_void_p, c_void_p, POINTER(_GpuTimes))
+    f("fh_stream_classify_begin", c_int, c_void_p, c_void_p, c_uint32, c_uint32)
+    f("fh_stream_classified", c_int, c_void_p, c_void_p, POINTER(_Classification))
+    f("fh_stream_set_held_test", c_int, c_void_p, c_uint32, c_uint32, c_uint32, c_uint32, c_int)
+    f("fh_stream_warm_up_begin", c_int, c_void_p, c_void_p)
+    f("fh_stream_warm_up_step", c_int, c_void_p, c_void_p)
+    f("fh_stream_measure_costs_begin", c_int, c_void_p, c_void_p)
+    f("fh_stream_measure_costs_step", c_int, c_void_p, c_void_p, POINTER(_Costs))
+    f("fh_engine_compiled_kernels_json", c_int, c_void_p, c_char_p, c_size_t)
+    f("fh_engine_precompile", c_int, c_void_p, POINTER(c_char_p), c_size_t)
     _lib = lib
     return lib
 
@@ -256,6 +296,9 @@ def _options(init, cls, *args):
     return o
 
 
+_BUFFER_TOO_SMALL = 2
+
+
 def _json(fn, handle, *args) -> dict:
     cap = 1 << 16
     while True:
@@ -263,11 +306,44 @@ def _json(fn, handle, *args) -> dict:
         n = fn(handle, *args, buf, cap)
         if n >= 0:
             return json.loads(buf.raw[:n].decode("utf-8"))
-        msg = _load().fh_last_error()
-        if msg and b"buffer too small" in msg and cap < (1 << 26):
+        if _load().fh_last_error_code() == _BUFFER_TOO_SMALL:
             cap *= 4
             continue
         raise _error()
+
+
+def _costs(c: _Costs) -> dict:
+    """FhCosts as a dict; a time not measured yet is None."""
+    def ms(v):
+        return None if v != v else v
+    return {"pair_ms": ms(c.pair_ms), "mid_ms": ms(c.mid_ms), "bytes": c.bytes}
+
+
+def version() -> str:
+    """The engine's release version."""
+    return _load().fh_version().decode()
+
+
+def _engine_options(backend: str = "auto", precision: str = "auto", tensor_cores: bool = True, autotune: bool = True,
+                    adapter: Optional[str] = None, tune_cache: Optional[str] = None, compact_memory: bool = True,
+                    dxc_path: Optional[str] = None) -> EngineOptions:
+    o = _options(_load().fh_engine_options_init, EngineOptions)
+    o.backend = _BACKENDS[backend]
+    o.precision = _PRECISION[precision]
+    o.tensor_cores = int(tensor_cores)
+    o.autotune = int(autotune)
+    o.compact_memory = int(compact_memory)
+    o._strings = [x.encode() if x else None for x in (adapter, tune_cache, dxc_path)]
+    o.adapter, o.tune_cache, o.dxc_path = o._strings
+    return o
+
+
+def adapters(**engine_options) -> list:
+    """The adapters Engine(**engine_options) would try, in the order it tries them: dicts with the selector that picks
+    each one as Engine(adapter=...), its name, backend, device type, vendor and device ids, LUID (Windows) and Vulkan
+    device UUID."""
+    o = _engine_options(**engine_options)
+    return _json(lambda _, buf, cap: _load().fh_adapters_json(byref(o), buf, cap), None)
 
 
 def _bytes(data) -> tuple:
@@ -285,6 +361,9 @@ _PRECISION = {"auto": 0, "f16": 1, "f32": 2}
 _RENDER = {"model": 0, "bilinear": 1, "bicubic": 2}
 _BLEND = {"fh_v1": 0, "decisive": 1, "soft": 2}
 _CONTRAIL = {"mouse": 0, "on": 1, "off": 2}
+_ANCHOR = {"auto": 0, "hold": 1, "contours": 2, "off": 3}
+_FRAME_FORMAT = {"rgba8": 0, "rgba16float": 1, "rgb10a2": 2}
+_ENCODING = {"srgb": 0, "linear": 1, "pq": 2}
 _MODE = {"realtime": 0, "video": 1}
 _KIND = {0: "motion", 1: "cut", 2: "hold"}
 _KIND_CODE = {v: k for k, v in _KIND.items()}
@@ -300,25 +379,49 @@ class Engine:
     def __init__(self, backend: str = "auto", precision: str = "auto", tensor_cores: bool = True, autotune: bool = True,
                  adapter: Optional[str] = None, tune_cache: Optional[str] = None, compact_memory: bool = True,
                  dxc_path: Optional[str] = None):
-        lib = _load()
-        o = _options(lib.fh_engine_options_init, EngineOptions)
-        o.backend = _BACKENDS[backend]
-        o.precision = _PRECISION[precision]
-        o.tensor_cores = int(tensor_cores)
-        o.autotune = int(autotune)
-        o.compact_memory = int(compact_memory)
-        self._adapter = adapter.encode() if adapter else None
-        self._tune_cache = tune_cache.encode() if tune_cache else None
-        self._dxc_path = dxc_path.encode() if dxc_path else None
-        o.adapter = self._adapter
-        o.tune_cache = self._tune_cache
-        o.dxc_path = self._dxc_path
-        self._h = lib.fh_engine_create(byref(o))
+        o = _engine_options(backend, precision, tensor_cores, autotune, adapter, tune_cache, compact_memory, dxc_path)
+        self._h = _load().fh_engine_create(byref(o))
         if not self._h:
             raise _error()
 
     def info(self) -> dict:
+        """The device: name, kernel class, timestamps, the adapter it is on (selector, LUID, ...) and the adapters
+        tried before it that made no device, with why."""
         return _json(_load().fh_engine_info, self._h)
+
+    def compiled_kernels(self) -> list:
+        """The kernels compiled on this device so far: what to record after a warm-up and pass to precompile at the
+        next start."""
+        return _json(_load().fh_engine_compiled_kernels_json, self._h)
+
+    def precompile(self, names: Sequence[str]) -> int:
+        """Compiles the named kernels not compiled yet, unknown names skipped; how many it compiled. Pass a few names
+        a call before the first Stream, other work between the calls, so no call is long on a driver that has not
+        seen them."""
+        arr = (c_char_p * len(names))(*[n.encode() for n in names])
+        return _check(_load().fh_engine_precompile(self._h, arr, len(names)))
+
+    def lost(self) -> Optional[str]:
+        """Why the device is lost (then close everything made on it and this engine, and make a new Engine), or
+        None while it works."""
+        if _check(_load().fh_engine_lost(self._h)) == 1:
+            return _load().fh_last_error().decode("utf-8", "replace")
+        return None
+
+    def estimate(self, model, width: int, height: int, stream: Optional[dict] = None, **session_options) -> dict:
+        """What a Stream(self, model, width, height, **stream, **session_options) would cost on this device:
+        {"pair_ms", "mid_ms", "bytes"}, the times None until a stream of the same options measured them here
+        (Stream.measure_costs, Stream.gpu_times). For a list of models (a ladder), those of the model a stream of
+        it starts on: the one whose stage a warm-up kept on this device, else the first."""
+        so = _session_options(width, height, **session_options)
+        sto = _stream_options(**(stream or {}))
+        c = _Costs()
+        if isinstance(model, (list, tuple)):
+            handles = (c_void_p * len(model))(*[m._h for m in model])
+            _check(_load().fh_engine_estimate_ladder(self._h, handles, len(model), byref(so), byref(sto), byref(c)))
+        else:
+            _check(_load().fh_engine_estimate(self._h, model._h, byref(so), byref(sto), byref(c)))
+        return _costs(c)
 
     def report(self) -> dict:
         return _json(_load().fh_engine_report_json, self._h)
@@ -383,9 +486,11 @@ def _session_options(width: int, height: int, internal=None, k: Optional[int] = 
                      static_protection=None, fast_render: bool = False, linear_t: bool = False, keep_maps: bool = False,
                      protection_mask: bool = False, nearest_source: Optional[bool] = None,
                      precise_motion=None, precise_budget_ms: Optional[float] = None,
+                     source_fps: Optional[float] = None, factor: Optional[int] = None,
                      precise_iterations: Optional[int] = None, refine: Optional[bool] = None,
                      blend: Optional[str] = None, pin: Optional[bool] = None, contrail: Optional[str] = None,
-                     tune: Optional[str] = None) -> SessionOptions:
+                     crosswind: Optional[bool] = None, vernier: Optional[bool] = None,
+                     tune: Optional[str] = None, frames: Optional[dict] = None) -> SessionOptions:
     o = _options(_load().fh_session_options_init, SessionOptions, width, height)
     if internal == "frame":
         o.internal_w, o.internal_h = width, height
@@ -404,6 +509,7 @@ def _session_options(width: int, height: int, internal=None, k: Optional[int] = 
             o.static_frames = int(static_protection.get("frames", o.static_frames))
             o.static_tolerance = int(static_protection.get("tolerance", o.static_tolerance))
             o.static_cell = int(static_protection.get("cell", o.static_cell))
+            o.static_anchor = _ANCHOR[static_protection.get("anchor", "auto")]
     o.fast_render = int(fast_render)
     o.linear_t = int(linear_t)
     o.keep_maps = int(keep_maps)
@@ -414,6 +520,10 @@ def _session_options(width: int, height: int, internal=None, k: Optional[int] = 
         o.precise_motion = 2 if precise_motion == "auto" else int(precise_motion)
     if precise_budget_ms is not None:
         o.precise_budget_ms = float(precise_budget_ms)
+    if source_fps is not None:
+        o.source_fps = float(source_fps)
+    if factor is not None:
+        o.factor = int(factor)
     if precise_iterations is not None:
         o.precise_iterations = int(precise_iterations)
     if refine is not None:
@@ -424,19 +534,35 @@ def _session_options(width: int, height: int, internal=None, k: Optional[int] = 
         o.skip_pin = int(not pin)
     if contrail is not None:
         o.contrail = _CONTRAIL[contrail]
+    if frames:
+        o.frame_format = _FRAME_FORMAT[frames.get("format", "rgba8")]
+        o.encoding = _ENCODING[frames.get("encoding", "srgb")]
+        o.sdr_white = float(frames.get("sdr_white", 0.0))
+        o.headroom = float(frames.get("headroom", 0.0))
+    if crosswind is not None:
+        o.crosswind = int(crosswind)
+    if vernier is not None:
+        o.vernier = int(vernier)
     o._tune = tune.encode() if tune else None
     o.tune = o._tune
     return o
 
 
+def _frame_bytes(o: SessionOptions) -> int:
+    return o.width * o.height * (8 if o.frame_format == 1 else 4)
+
+
 class Session:
     """The plans of a model for one frame size: Session(engine, model, width, height, internal="auto"|"frame"|(w, h),
     k=None (0 = auto), repair=None, render="model"|"bilinear"|"bicubic",
-    static_protection=None|True|False|{"frames", "tolerance", "cell"},
+    static_protection=None|True|False|{"frames", "tolerance", "cell", "anchor": "auto"|"hold"|"contours"|"off"},
     fast_render=False, linear_t=False, keep_maps=False, protection_mask=False, nearest_source=None,
     precise_motion=None|True|False|"auto", precise_budget_ms=None, precise_iterations=None, refine=None,
-    blend=None|"fh_v1"|"decisive"|"soft", pin=None, contrail=None|"mouse"|"on"|"off", tune=None); None keeps the
-    library's default (FH_NEAR / FH_PRECISE / FH_BLEND / FH_PIN / FH_CONTRAIL in the environment)."""
+    blend=None|"fh_v1"|"decisive"|"soft", pin=None, contrail=None|"mouse"|"on"|"off", crosswind=None, vernier=None,
+    tune=None, frames=None|{"format": "rgba8"|"rgba16float"|"rgb10a2", "encoding": "srgb"|"linear"|"pq", "sdr_white",
+    "headroom"}); None keeps the library's default (FH_NEAR / FH_PRECISE / FH_BLEND / FH_PIN / FH_CONTRAIL /
+    FH_CROSSWIND / FH_VERNIER in the environment). HDR frames are written and read as their texels: 8 bytes a pixel for
+    rgba16float (half floats, numpy float16), 4 for rgb10a2."""
 
     def __init__(self, engine: Engine, model: Model, width: int, height: int, **options):
         self._o = _session_options(width, height, **options)
@@ -463,7 +589,7 @@ class Session:
         _check(_load().fh_session_write_mask(self._h, arr, n))
 
     def read(self, slot: int) -> bytes:
-        n = self.width * self.height * 4
+        n = _frame_bytes(self._o)
         buf = (c_uint8 * n)()
         _check(_load().fh_session_read_rgba(self._h, slot, buf, n))
         return bytes(buf)
@@ -616,29 +742,40 @@ class Push:
         return f"Push(ready={self.ready}, base_slot={self.base_slot}, {self.start_pts}..{self.end_pts})"
 
 
+def _stream_options(mode: str = "realtime", cadence: bool = False, scene_cut: Optional[float] = None,
+                    held_frames=False, inputs: int = 4, outputs: int = 4) -> StreamOptions:
+    o = _options(_load().fh_stream_options_init, StreamOptions)
+    o.mode = _MODE[mode]
+    o.cadence = int(cadence)
+    if scene_cut is not None:
+        o.scene_cut = float(scene_cut)
+    o.held_frames = int(bool(held_frames))
+    if isinstance(held_frames, dict):
+        o.held_mean = float(held_frames.get("mean", 0.0))
+        o.held_max = float(held_frames.get("max", 0.0))
+    o.inputs, o.outputs = inputs, outputs
+    return o
+
+
 class Stream:
     """Frames with timestamps in, intervals out: Stream(engine, model, width, height, mode="realtime"|"video",
     cadence=False, scene_cut=None (the engine's default; 0 = never), held_frames=False|True|{"mean", "max"},
-    inputs=4, outputs=4, plus the Session options)."""
+    inputs=4, outputs=4, plus the Session options). `model` may be a list, a ladder in order of preference: the auto
+    settings go on to a later model where it keeps a larger network (report()["model"] says which runs)."""
 
-    def __init__(self, engine: Engine, model: Model, width: int, height: int, mode: str = "realtime",
+    def __init__(self, engine: Engine, model, width: int, height: int, mode: str = "realtime",
                  cadence: bool = False, scene_cut: Optional[float] = None, held_frames=False, inputs: int = 4,
                  outputs: int = 4, **session_options):
         lib = _load()
         self._so = _session_options(width, height, **session_options)
-        o = _options(lib.fh_stream_options_init, StreamOptions)
-        o.mode = _MODE[mode]
-        o.cadence = int(cadence)
-        if scene_cut is not None:
-            o.scene_cut = float(scene_cut)
-        o.held_frames = int(bool(held_frames))
-        if isinstance(held_frames, dict):
-            o.held_mean = float(held_frames.get("mean", 0.0))
-            o.held_max = float(held_frames.get("max", 0.0))
-        o.inputs, o.outputs = inputs, outputs
+        o = _stream_options(mode, cadence, scene_cut, held_frames, inputs, outputs)
         self.width, self.height = width, height
         self._e = engine
-        self._h = lib.fh_stream_create(engine._h, model._h, byref(self._so), byref(o))
+        if isinstance(model, (list, tuple)):
+            handles = (c_void_p * len(model))(*[m._h for m in model])
+            self._h = lib.fh_stream_create_ladder(engine._h, handles, len(model), byref(self._so), byref(o))
+        else:
+            self._h = lib.fh_stream_create(engine._h, model._h, byref(self._so), byref(o))
         if not self._h:
             raise _error()
 
@@ -674,6 +811,46 @@ class Stream:
         c = _Classification()
         return Classification(c) if _check(_load().fh_stream_classify(self._h, self._e._h, previous, slot, byref(c))) == 1 else None
 
+    def classify_begin(self, previous: int, slot: int) -> bool:
+        """`classify` without the wait: True when started (ask `classified` on later ticks until it is back, before
+        the next one), False when there is no classifier or every readback is in flight (take the pair as motion)."""
+        return _check(_load().fh_stream_classify_begin(self._h, self._e._h, previous, slot)) == 1
+
+    def classified(self) -> Optional[Classification]:
+        """The classification `classify_begin` started once it is back, None while it is on its way. Never waits."""
+        c = _Classification()
+        return Classification(c) if _check(_load().fh_stream_classified(self._h, self._e._h, byref(c))) == 1 else None
+
+    def set_gpu_timing(self, on: bool = True) -> None:
+        """The pushes and in-betweens from now on go out under timestamp queries, for `gpu_times`."""
+        _check(_load().fh_stream_set_gpu_timing(self._h, int(on)))
+
+    def gpu_times(self) -> dict:
+        """The GPU times that came back so far, never waiting: {"pair_ms", "pairs", "mid_ms", "mids"} (the latest
+        times, None before the first; how many came back: a new sample for Pacer.cost_sample when one grew)."""
+        t = _GpuTimes()
+        _check(_load().fh_stream_gpu_times(self._h, self._e._h, byref(t)))
+        ms = _costs(_Costs(t.pair_ms, t.mid_ms, 0))
+        return {"pair_ms": ms["pair_ms"], "pairs": t.pairs, "mid_ms": ms["mid_ms"], "mids": t.mids}
+
+    def measure_costs(self) -> dict:
+        """After `warm_up`, before the first real frame: times the pair stage and one in-between (about half a second
+        of GPU work), remembers them for Engine.estimate, resets the stream. {"pair_ms", "mid_ms", "bytes"}."""
+        c = _Costs()
+        _check(_load().fh_stream_measure_costs(self._h, self._e._h, byref(c)))
+        return _costs(c)
+
+    def measure_costs_begin(self) -> None:
+        """measure_costs in steps: then measure_costs_step until it returns the costs."""
+        _check(_load().fh_stream_measure_costs_begin(self._h, self._e._h))
+
+    def measure_costs_step(self) -> Optional[dict]:
+        """One step of the measurement, never waiting on the GPU: None until the last, which returns what
+        measure_costs returns."""
+        c = _Costs()
+        done = _check(_load().fh_stream_measure_costs_step(self._h, self._e._h, byref(c))) == 2
+        return _costs(c) if done else None
+
     def push(self, slot: int, pts_ms: float) -> Push:
         p = _Push()
         _check(_load().fh_stream_push(self._h, self._e._h, slot, pts_ms, byref(p)))
@@ -684,6 +861,27 @@ class Stream:
         p = _Push()
         _check(_load().fh_stream_push_idle(self._h, self._e._h, slot, pts_ms, byref(p)))
         return Push(p)
+
+    def set_held_test(self, region: Optional[Tuple[int, int, int, int]] = None, exact: Optional[int] = None) -> None:
+        """What makes a frame new rather than a repeat of the last one the host accepted (pass that one's slot as
+        `previous` to `classify`; drop a repeat): `region` (x, y, w, h) in frame pixels or None for the whole frame,
+        `exact` a noise level 0..255 to compare every pixel of it (0 for a capture) or None for the sampled,
+        noise-tolerant test of held_frames."""
+        x, y, w, h = region if region is not None else (0, 0, 0, 0)
+        _check(_load().fh_stream_set_held_test(self._h, x, y, w, h, -1 if exact is None else exact))
+
+    def set_pair_slices(self, n: int) -> None:
+        """The pair stage of the pushes from now on in `n` slices (`Pacer.pair_slices()`; 1 = whole): `push` submits
+        the first, `slice` one more per display tick after the present."""
+        _check(_load().fh_stream_set_pair_slices(self._h, n))
+
+    def slice(self) -> int:
+        """Submits the next slice of the last pushed pair; the slices left, 0 once it is all submitted
+        (`Pacer.pair_ready` then)."""
+        return _check(_load().fh_stream_slice(self._h))
+
+    def slices_left(self) -> int:
+        return _check(_load().fh_stream_slices_left(self._h))
 
     def resolve_stats(self) -> None:
         _check(_load().fh_stream_resolve_stats(self._h, self._e._h))
@@ -697,13 +895,23 @@ class Stream:
         return _check(_load().fh_stream_generate(self._h, self._e._h, t, out)) == 1
 
     def read(self, out: int) -> bytes:
-        n = self.width * self.height * 4
+        n = _frame_bytes(self._so)
         buf = (c_uint8 * n)()
         _check(_load().fh_stream_read_rgba(self._h, self._e._h, out, buf, n))
         return bytes(buf)
 
     def warm_up(self) -> None:
         _check(_load().fh_stream_warm_up(self._h, self._e._h))
+
+    def warm_up_begin(self) -> None:
+        """warm_up in steps, for a host that keeps other streams of the engine going meanwhile: the warm-up runs now,
+        then warm_up_step until it returns True. Until then the stream takes no frames."""
+        _check(_load().fh_stream_warm_up_begin(self._h, self._e._h))
+
+    def warm_up_step(self) -> bool:
+        """One step of the warm-up, never waiting on the GPU (but for a device without timestamp queries); True when
+        the stream is warmed up."""
+        return _check(_load().fh_stream_warm_up_step(self._h, self._e._h)) == 2
 
     def reset(self) -> None:
         _check(_load().fh_stream_reset(self._h))
@@ -811,6 +1019,9 @@ class Pacer:
 
     def _requests(self, n: int):
         got = _check(_load().fh_pacer_requests(self._h, self._reqs, len(self._reqs)))
+        if got > len(self._reqs):
+            self._reqs = (_Request * got)()
+            got = _check(_load().fh_pacer_requests(self._h, self._reqs, len(self._reqs)))
         return [Request(self._reqs[i]) for i in range(min(got, len(self._reqs)))]
 
     def tick(self, now_ms: float) -> Tick:
@@ -859,6 +1070,10 @@ class Pacer:
         """After `source_frame`: whether the pair that frame closed will be generated from; False:
         `Stream.push_idle`."""
         return _check(_load().fh_pacer_wants_pair(self._h)) == 1
+
+    def pair_slices(self) -> int:
+        """After `source_frame`: the slices to cut the new pair into (`Stream.set_pair_slices`), 1 = whole."""
+        return _check(_load().fh_pacer_pair_slices(self._h))
 
     def cost_sample(self, now_ms: float, stage: str, ms: float) -> bool:
         """Feeds a measured GPU time ('pair' | 'mid' | 'present'); False when ignored inside the settle window."""

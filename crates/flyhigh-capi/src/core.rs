@@ -2,7 +2,8 @@
 //! frames; GPU textures through the import calls). Threads and errors: the crate documentation.
 use crate::{guard, options_init, options_read, options_size_wh, set_err, write_json};
 use flyhigh_engine::{
-    Engine, EngineOptions, Internal, Model, PreciseMotion, RenderSampling, Session, SessionOptions, StaticProtection,
+    Anchor, Encoding, Engine, EngineOptions, FrameFormat, Frames, Internal, Model, PreciseMotion, RenderSampling,
+    Session, SessionOptions, StaticProtection,
 };
 use std::ffi::{c_char, CStr};
 
@@ -71,7 +72,19 @@ impl FhEngineOptions {
 /// residual head of the t-dependent network out (0 runs it); `static_cell` 2 = static protection on 2 x 2 cells (fast
 /// render only, 0 or 1 = each pixel); `blend` 0 = FH_V1 (with fast_render, else soft), 1 decisive, 2 soft; `skip_pin`
 /// 1 = no FH_Pin (fast_render only); `contrail` (FH_Contrail) 0 = mouse (a learned bend fades out on large moves while
-/// the camera warp is on), 1 on, 2 off. A stream in video mode leaves the last three out.
+/// the camera warp is on), 1 on, 2 off. A stream in video mode leaves the last three out. `source_fps` and `factor`:
+/// the source's frame rate and the frames shown per source frame the budget of `precise_motion` 2 and `k` 0 is for (0,
+/// 0 = 60 fps and x2). `static_anchor` (FH_Anchor, with static protection and fast_render) 0 = auto: all of it where
+/// `precise_motion` 2 or `k` 0 time it (the stage search gives it up before a smaller network), else the dense contours
+/// of overlays the world shows through; 1 = all of it, never given up; 2 = the dense contours; 3 = off.
+/// `frame_format` 0 = rgba8, 1 = rgba16float, 2 = rgb10a2unorm, the texels of the frames in and
+/// out; `encoding` 0 = sRGB, 1 = linear (scRGB), 2 = PQ BT.2020; `sdr_white` where SDR white sits (a linear value, PQ
+/// nits; 0 = 1.0 and 203); `headroom` how far the content goes above SDR white (0 = 16; 1 = SDR content, treated
+/// exactly as SDR frames).
+/// `crosswind` (FH_Crosswind) 1 = with fast_render and linear_t, rows alike scrolled more than a row a frame take
+/// the shift of the whole picture the regions around them agree on; `vernier` (FH_Vernier) 1 = with fast_render and
+/// linear_t, the motion moved by a step of a fraction of a pixel where the warped frames still differ (0 = off, the
+/// default).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FhSessionOptions {
@@ -101,6 +114,16 @@ pub struct FhSessionOptions {
     pub blend: u32,
     pub skip_pin: u32,
     pub contrail: u32,
+    pub factor: u32,
+    // ABI 1.14's `reserved`: its hosts pass 0 here, so 0 is auto, the default
+    pub static_anchor: u32,
+    pub source_fps: f64,
+    pub frame_format: u32,
+    pub encoding: u32,
+    pub sdr_white: f32,
+    pub headroom: f32,
+    pub crosswind: u32,
+    pub vernier: u32,
 }
 
 impl FhSessionOptions {
@@ -145,6 +168,28 @@ impl FhSessionOptions {
             blend: crate::blend_code(o.blend),
             skip_pin: u32::from(!o.pin),
             contrail: crate::contrail_code(o.contrail),
+            factor: o.factor,
+            static_anchor: match sp.anchor {
+                Anchor::Auto => 0,
+                Anchor::Hold => 1,
+                Anchor::Contours => 2,
+                Anchor::Off => 3,
+            },
+            source_fps: o.source_fps,
+            frame_format: match o.frames.format {
+                FrameFormat::Rgba8 => 0,
+                FrameFormat::Rgba16Float => 1,
+                FrameFormat::Rgb10a2 => 2,
+            },
+            encoding: match o.frames.encoding {
+                Encoding::Srgb => 0,
+                Encoding::Linear => 1,
+                Encoding::Pq => 2,
+            },
+            sdr_white: o.frames.sdr_white,
+            headroom: o.frames.headroom,
+            crosswind: o.crosswind as u32,
+            vernier: o.vernier as u32,
         }
     }
 
@@ -165,12 +210,20 @@ impl FhSessionOptions {
             2 => RenderSampling::Bicubic,
             r => return Err(format!("unknown render {r} (0 model, 1 bilinear, 2 bicubic)")),
         };
+        let anchor = match self.static_anchor {
+            0 => Anchor::Auto,
+            1 => Anchor::Hold,
+            2 => Anchor::Contours,
+            3 => Anchor::Off,
+            a => return Err(format!("unknown static_anchor {a} (0 auto, 1 hold, 2 contours, 3 off)")),
+        };
         o.static_protection = (self.keep_static != 0).then(|| {
             let d = StaticProtection::default();
             StaticProtection {
                 frames: if self.static_frames > 0 { self.static_frames } else { d.frames },
                 tolerance: self.static_tolerance,
                 cell: self.static_cell.max(1),
+                anchor,
             }
         });
         o.fast_render = self.fast_render != 0;
@@ -192,6 +245,26 @@ impl FhSessionOptions {
         o.blend = crate::blend_from(self.blend)?;
         o.pin = self.skip_pin == 0;
         o.contrail = crate::contrail_from(self.contrail)?;
+        o.source_fps = self.source_fps;
+        o.factor = self.factor;
+        o.frames = Frames {
+            format: match self.frame_format {
+                0 => FrameFormat::Rgba8,
+                1 => FrameFormat::Rgba16Float,
+                2 => FrameFormat::Rgb10a2,
+                f => return Err(format!("unknown frame_format {f} (0 rgba8, 1 rgba16float, 2 rgb10a2)")),
+            },
+            encoding: match self.encoding {
+                0 => Encoding::Srgb,
+                1 => Encoding::Linear,
+                2 => Encoding::Pq,
+                e => return Err(format!("unknown encoding {e} (0 srgb, 1 linear, 2 pq)")),
+            },
+            sdr_white: self.sdr_white,
+            headroom: self.headroom,
+        };
+        o.crosswind = self.crosswind != 0;
+        o.vernier = self.vernier != 0;
         if !self.tune.is_null() {
             let text = unsafe { CStr::from_ptr(self.tune) }.to_string_lossy();
             o.tune = flyhigh_engine::tune_table_from(&text);
@@ -485,7 +558,8 @@ pub unsafe extern "C" fn fh_session_add_output(s: *mut Session) -> i32 {
     })
 }
 
-/// A frame (RGBA8, width * height * 4 bytes) into an input slot; 0 or -1.
+/// A frame (RGBA8, width * height * 4 bytes; HDR frames their texels, 8 bytes a pixel for rgba16float, 4 for
+/// rgb10a2unorm) into an input slot; 0 or -1.
 /// # Safety
 /// `s` is a live handle; `rgba` points to `len` readable bytes.
 #[no_mangle]
@@ -529,7 +603,8 @@ pub unsafe extern "C" fn fh_session_write_mask(s: *const Session, mask: *const u
     })
 }
 
-/// An output slot as RGBA8 bytes into `buf` (cap >= width * height * 4), waiting for the GPU; bytes written or -1.
+/// An output slot as RGBA8 bytes into `buf` (cap >= width * height * 4; HDR frames their texels), waiting for the GPU;
+/// bytes written or -1.
 /// # Safety
 /// `s` is a live handle; `buf` points to `cap` writable bytes.
 #[no_mangle]
@@ -701,7 +776,8 @@ pub unsafe extern "C" fn fh_session_report_json(s: *const Session, buf: *mut c_c
 /// Vulkan device without a copy and added as an input slot of the session (Windows; `interop` in the Rust API). Returns
 /// the slot, or -1 (on other platforms always: not supported).
 /// # Safety
-/// `s` is a live handle created on `e`; `handle` is an NT shared handle of an rgba8 texture of the session's size.
+/// `s` is a live handle created on `e`; `handle` is an NT shared handle of an rgba8 texture of the session's size (HDR
+/// frames: of the session's frame format).
 #[no_mangle]
 pub unsafe extern "C" fn fh_session_import_d3d11(
     s: *mut Session,
@@ -717,7 +793,8 @@ pub unsafe extern "C" fn fh_session_import_d3d11(
         {
             use flyhigh_engine::interop::{d3d11_shared_texture, SharedTexture};
             // SAFETY: the caller vouches for the handle (this function's contract)
-            let tex = unsafe { d3d11_shared_texture(e, handle, &SharedTexture::rgba8(width, height)) };
+            let format = s.options().frames.texture_format();
+            let tex = unsafe { d3d11_shared_texture(e, handle, &SharedTexture { width, height, format }) };
             match tex.and_then(|t| s.add_input_texture(t)) {
                 Ok(slot) => slot as i32,
                 Err(err) => {
@@ -736,8 +813,9 @@ pub unsafe extern "C" fn fh_session_import_d3d11(
 }
 
 /// A D3D11 texture shared through an NT handle as an output slot of the session (Windows): `fh_session_mid` writes
-/// into it, no copy. rgba8unorm, the session's size, created with `D3D11_BIND_UNORDERED_ACCESS` and
-/// `D3D11_BIND_SHADER_RESOURCE`. Returns the slot, or -1 (on other platforms always: not supported).
+/// into it, no copy. rgba8unorm (HDR frames: the session's frame format), the session's size, created with
+/// `D3D11_BIND_UNORDERED_ACCESS` and `D3D11_BIND_SHADER_RESOURCE`. Returns the slot, or -1 (on other platforms always:
+/// not supported).
 /// # Safety
 /// `s` is a live handle created on `e`; `handle` is an NT shared handle of such a texture.
 #[no_mangle]
@@ -755,7 +833,8 @@ pub unsafe extern "C" fn fh_session_import_output_d3d11(
         {
             use flyhigh_engine::interop::{d3d11_shared_output, SharedTexture};
             // SAFETY: the caller vouches for the handle (this function's contract)
-            let tex = unsafe { d3d11_shared_output(e, handle, &SharedTexture::rgba8(width, height)) };
+            let format = s.options().frames.texture_format();
+            let tex = unsafe { d3d11_shared_output(e, handle, &SharedTexture { width, height, format }) };
             match tex.and_then(|t| s.add_output_texture(t)) {
                 Ok(slot) => slot as i32,
                 Err(err) => {

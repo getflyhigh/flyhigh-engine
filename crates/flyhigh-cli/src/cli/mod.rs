@@ -9,6 +9,7 @@ pub mod play;
 pub mod quality;
 pub mod replay;
 pub mod selftest;
+pub mod slices;
 pub mod texbench;
 
 use anyhow::{Context, Result};

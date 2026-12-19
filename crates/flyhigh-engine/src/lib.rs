@@ -6,8 +6,16 @@
 // the `Options` derive names this crate by its package name, so the engine's own option structs can use it
 extern crate self as flyhigh_engine;
 
+/// A file of `shaders/` as build.rs strips it.
+macro_rules! shader {
+    ($file:literal) => {
+        include_str!(concat!(env!("OUT_DIR"), "/shaders/", $file))
+    };
+}
+
 pub mod engine;
 pub mod gpu;
+pub mod hdr;
 #[cfg(all(windows, not(target_arch = "wasm32")))]
 pub mod interop;
 pub mod model;
@@ -19,11 +27,12 @@ pub mod session;
 pub mod vulkan_interop;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use gpu::device::list_adapters;
+pub use gpu::device::{adapter_order, list_adapters};
+pub use gpu::device::{AdapterEntry, SkippedAdapter};
 pub use gpu::pipeline::{make_pipe, shader_f32};
 pub use gpu::priority::{set_gpu_priority, GpuPriority};
 pub use gpu::readback::{map_read, queue_done, MapWait, QueueWait};
-pub use gpu::timing::TimedRun;
+pub use gpu::timing::{BudgetTiming, TimedRun, Timing};
 pub use gpu::Gpu;
 pub use model::blob::Blob;
 pub use model::graph::{mid_start, names};
@@ -50,11 +59,16 @@ pub use options::{
     DEFAULT_STATIC_FRAMES, DEFAULT_STATIC_TOLERANCE,
 };
 
-pub use engine::{DeviceInfo, Engine, EngineReport, KernelClass};
+pub use engine::{Costs, DeviceInfo, Engine, EngineReport, KernelClass};
+pub use hdr::{Encoding, FrameFormat, Frames, FramesReport};
+
+/// The engine's release version, as the crate's.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub use gpu::dxc::ShaderCompiler;
 pub use model::{Model, ModelInfo};
 pub use session::{
-    Blend, Contrail, Internal, PreciseMotion, RenderSampling, Session, SessionOptions, SessionReport, StaticProtection,
+    Anchor, Blend, Contrail, Internal, PreciseMotion, RenderSampling, Session, SessionOptions, SessionReport,
+    StaticProtection,
 };
 
 #[cfg(not(target_arch = "wasm32"))]

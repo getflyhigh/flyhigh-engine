@@ -1,13 +1,17 @@
 //! The Pacer over C: the scheduler of `flyhigh_engine::pacer` with options in a struct, a tick as an out-parameter
 //! and the requests of the last call copied into the caller's array. Times are the host's milliseconds. Single-threaded
 //! use per handle; a failed call returns -1 or null and `fh_last_error` has the message.
-use crate::{guard, options_init, options_read, set_err};
-use flyhigh_engine::pacer::{Frame, IntervalKind, Pacer, PacerOptions, RateMode, Request, SourceFrame, Stage, Tick};
+use crate::{guard, options_init, options_read, set_err, write_json};
+use flyhigh_engine::pacer::{
+    Frame, HalfRate, IntervalKind, Pacer, PacerOptions, RateMode, Request, SourceFrame, Stage, Tick, Timestamps,
+    UnevenSource,
+};
 use std::ffi::c_char;
 
 /// Options for `fh_pacer_create`; start from `fh_pacer_options_init(&o, sizeof o)`. `mode` 0 auto, 1 a fixed `factor`
-/// (1..32), 2 the display's rate, 3 `target_fps`; `fps_limit` 0 = none. Every other field is the Rust option of the same
-/// name (ARCHITECTURE.md), flags as 0 / 1.
+/// (1..32), 2 the display's rate, 3 `target_fps`; `fps_limit` 0 = none; `uneven_source` 0 fast, 1 even; `half_rate` 0
+/// smooth, 1 fast; `timestamps` 0 content, 1 arrival. Every other
+/// field is the Rust option of the same name (ARCHITECTURE.md), flags as 0 / 1.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FhPacerOptions {
@@ -43,6 +47,10 @@ pub struct FhPacerOptions {
     pub gpu_timestamps: u32,
     pub low_latency: u32,
     pub spread: f64,
+    pub slice_pair: u32,
+    pub uneven_source: u32,
+    pub half_rate: u32,
+    pub timestamps: u32,
 }
 
 impl FhPacerOptions {
@@ -86,6 +94,19 @@ impl FhPacerOptions {
             gpu_timestamps: o.gpu_timestamps as u32,
             low_latency: o.low_latency as u32,
             spread: o.spread,
+            slice_pair: o.slice_pair as u32,
+            uneven_source: match o.uneven_source {
+                UnevenSource::Fast => 0,
+                UnevenSource::Even => 1,
+            },
+            half_rate: match o.half_rate {
+                HalfRate::Smooth => 0,
+                HalfRate::Fast => 1,
+            },
+            timestamps: match o.timestamps {
+                Timestamps::Content => 0,
+                Timestamps::Arrival => 1,
+            },
         }
     }
 
@@ -96,6 +117,21 @@ impl FhPacerOptions {
             2 => RateMode::DisplayHz,
             3 => RateMode::Target(self.target_fps),
             m => return Err(format!("unknown mode {m} (0 auto, 1 factor, 2 display_hz, 3 target)")),
+        };
+        let uneven_source = match self.uneven_source {
+            0 => UnevenSource::Fast,
+            1 => UnevenSource::Even,
+            u => return Err(format!("unknown uneven_source {u} (0 fast, 1 even)")),
+        };
+        let half_rate = match self.half_rate {
+            0 => HalfRate::Smooth,
+            1 => HalfRate::Fast,
+            h => return Err(format!("unknown half_rate {h} (0 smooth, 1 fast)")),
+        };
+        let timestamps = match self.timestamps {
+            0 => Timestamps::Content,
+            1 => Timestamps::Arrival,
+            t => return Err(format!("unknown timestamps {t} (0 content, 1 arrival)")),
         };
         Ok(PacerOptions {
             mode,
@@ -127,6 +163,10 @@ impl FhPacerOptions {
             gpu_timestamps: self.gpu_timestamps != 0,
             low_latency: self.low_latency != 0,
             spread: self.spread,
+            slice_pair: self.slice_pair != 0,
+            uneven_source,
+            half_rate,
+            timestamps,
         })
     }
 }
@@ -428,6 +468,18 @@ pub unsafe extern "C" fn fh_pacer_wants_pair(p: *const FhPacer) -> i32 {
     })
 }
 
+/// After `fh_pacer_source_frame`: the slices to cut the new pair's stage into (`fh_stream_set_pair_slices`), 1 =
+/// whole (always without `slice_pair`); -1 on error.
+/// # Safety
+/// `p` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn fh_pacer_pair_slices(p: *const FhPacer) -> i32 {
+    guard(-1, || {
+        live!(p);
+        p.pacer.pair_slices() as i32
+    })
+}
+
 /// The Stream answered that the source frame is enough for a request.
 /// # Safety
 /// `p` is a live handle.
@@ -542,17 +594,7 @@ pub unsafe extern "C" fn fh_pacer_trace_json(p: *const FhPacer, buf: *mut c_char
             set_err("not recording (fh_pacer_record first)");
             return -1;
         };
-        let s = t.to_json();
-        let b = s.as_bytes();
-        if b.len() + 1 > cap {
-            set_err(format!("buffer too small ({} needed)", b.len() + 1));
-            return -1;
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(b.as_ptr(), buf as *mut u8, b.len());
-            *buf.add(b.len()) = 0;
-        }
-        b.len() as i32
+        unsafe { write_json(&t.to_json(), buf, cap) }
     })
 }
 
@@ -567,15 +609,6 @@ pub unsafe extern "C" fn fh_pacer_report_json(p: *const FhPacer, buf: *mut c_cha
             return -1;
         }
         let s = unsafe { &*p }.pacer.report().to_json();
-        let b = s.as_bytes();
-        if b.len() + 1 > cap {
-            set_err(format!("buffer too small ({} needed)", b.len() + 1));
-            return -1;
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(b.as_ptr(), buf as *mut u8, b.len());
-            *buf.add(b.len()) = 0;
-        }
-        b.len() as i32
+        unsafe { write_json(&s, buf, cap) }
     })
 }

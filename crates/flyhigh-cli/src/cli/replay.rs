@@ -17,7 +17,7 @@ pub struct Args {
     /// Charge this much GPU time per source frame (the pair) before its requests count as generated
     #[arg(long)]
     pub pair_ms: Option<f64>,
-    /// Charge this much GPU time per generated frame
+    /// Charge this much GPU time per generated frame (a re-time of a source frame costs nothing)
     #[arg(long)]
     pub mid_ms: Option<f64>,
     /// Stand in for a host that calls `pair_ready` after every source frame (a trace recorded without it)

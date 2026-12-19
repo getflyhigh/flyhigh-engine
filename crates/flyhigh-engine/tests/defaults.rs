@@ -9,7 +9,11 @@ fn internal_size_is_the_480_line_rung_above_960_px() {
     assert_eq!(default_internal(1280, 720), (856, 480));
     assert_eq!(default_internal(1920, 1080), (856, 480));
     assert_eq!(default_internal(3840, 2160), (856, 480));
-    assert_eq!(default_internal(1080, 1920), (272, 480)); // portrait
+    // portrait: the picture of a landscape frame turned, 480 lines on the short side as there
+    assert_eq!(default_internal(1080, 1920), (480, 856));
+    assert_eq!(default_internal(608, 1080), (480, 856));
+    assert_eq!(default_internal(2160, 3840), (480, 856));
+    assert_eq!(default_internal(540, 960), (540, 960), "up to 960 px on the long side the frame itself");
 }
 
 #[test]
@@ -24,6 +28,12 @@ fn precise_motion_takes_the_800_line_rung_above_960_px() {
     assert_eq!(precise_internal(1024, 768), (1024, 768));
     assert_eq!(precise_internal(960, 540), (960, 540)); // not applied: the frame itself
     assert!(precise_applies(1024, 768) && !precise_applies(960, 720));
+    use flyhigh_engine::options::precise_full_internal;
+    assert_eq!(precise_internal(1080, 1920), (800, 1408), "portrait: 800 lines on the short side");
+    assert_eq!(precise_internal(608, 1080), (608, 1080), "a short side of 800 lines or fewer keeps the frame");
+    assert_eq!(precise_full_internal(1080, 1920), Some((1056, 1920)));
+    assert_eq!(precise_full_internal(608, 1080), None);
+    assert_eq!(precise_full_internal(1920, 1080), Some((1920, 1056)), "landscape as before");
 }
 
 #[test]

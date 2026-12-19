@@ -1,6 +1,6 @@
 enable f16;
-// Static protection: 1 where a tile within REACH changed (keep_static_change*.wgsl). The age pass looks for motion at
-// most 32 px around a pixel, within 4 tiles of its own, so a 0 here means it finds none
+// Static protection: above 0 where a tile within REACH changed (keep_static_change*.wgsl). The age pass looks for
+// motion at most 32 px around a pixel, within 4 tiles of its own, so a 0 here means it finds none
 struct P { tw: u32, th: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var<storage, read> changed: array<f16>;
 @group(0) @binding(1) var<storage, read_write> outp: array<f16>;

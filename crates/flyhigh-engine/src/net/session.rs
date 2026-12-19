@@ -57,7 +57,7 @@ impl Session {
             gpu.compute_step("rgba_in", &[&in_a], bytemuck::bytes_of(&rp), &a.buf, workgroups_2d(wp, hp, 1)),
             gpu.compute_step("rgba_in", &[&in_b], bytemuck::bytes_of(&rp), &b.buf, workgroups_2d(wp, hp, 1)),
         ];
-        let (r, env) = build_network(gpu, blob, ops, &a, &b, k, t, iw, ih, &mut plan, None, net);
+        let (r, env) = gpu.build_plans(|| build_network(gpu, blob, ops, &a, &b, k, t, iw, ih, &mut plan, None, net));
         plan.push(gpu.compute_step("rgba_out", &[&r.buf], bytemuck::bytes_of(&rp), &out_rgba, workgroups_2d(w, h, 1)));
         Session { w, h, wp, hp, k, t, in_a, in_b, out_rgba, plan, env }
     }

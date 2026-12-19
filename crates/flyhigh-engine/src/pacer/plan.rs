@@ -26,11 +26,14 @@ pub struct GridPlan {
     pub overflowed: bool,
 }
 
-/// Interpolations everywhere except a tick that lands on a source frame (within 5 % of a step), which shows that frame.
-/// Snapping the nearest tick to its source frame instead would put the picture up to half a step off its time.
+/// How near a source frame, in steps of the grid, a tick shows that frame.
+pub const ON_FRAME_STEPS: f64 = 0.05;
+
+/// Interpolations everywhere except a tick that lands on a source frame (within `ON_FRAME_STEPS`), which shows that
+/// frame. Snapping the nearest tick to its source frame instead would put the picture up to half a step off its time.
 /// Without interpolation (a cut, a hold) a tick shows the frame that is due, not the nearest one.
 pub fn assign_kinds(slots: &mut [Slot], interpolate: bool, source_interval_ms: f64, step_ms: f64) {
-    let on_frame = |t: f64| t.min(1.0 - t).abs() * source_interval_ms <= 0.05 * step_ms;
+    let on_frame = |t: f64| t.min(1.0 - t).abs() * source_interval_ms <= ON_FRAME_STEPS * step_ms;
     for s in slots.iter_mut() {
         s.kind = if interpolate && !on_frame(s.t) {
             Kind::Interpolate

@@ -11,6 +11,9 @@ set(FLYHIGH_INCLUDE_DIR "${FLYHIGH_ROOT}/crates/flyhigh-capi/include" CACHE PATH
 
 add_executable(flyhigh_c_example main.c)
 target_include_directories(flyhigh_c_example PRIVATE "${FLYHIGH_INCLUDE_DIR}")
+# the display loop with pair slices and GPU times in which no call waits for the GPU
+add_executable(flyhigh_c_sliced sliced.c)
+target_include_directories(flyhigh_c_sliced PRIVATE "${FLYHIGH_INCLUDE_DIR}")
 if(WIN32)
     # MSVC links the import library, MinGW the DLL itself
     find_library(FLYHIGH_LIBRARY NAMES flyhigh.dll.lib flyhigh HINTS "${FLYHIGH_LIB_DIR}" NO_DEFAULT_PATH)
@@ -21,7 +24,9 @@ if(NOT FLYHIGH_LIBRARY)
     message(FATAL_ERROR "flyhigh library not found in ${FLYHIGH_LIB_DIR}: build it with `cargo build --release -p flyhigh-capi`")
 endif()
 target_link_libraries(flyhigh_c_example PRIVATE "${FLYHIGH_LIBRARY}")
+target_link_libraries(flyhigh_c_sliced PRIVATE "${FLYHIGH_LIBRARY}")
 if(NOT WIN32)
     target_link_libraries(flyhigh_c_example PRIVATE m)
-    set_target_properties(flyhigh_c_example PROPERTIES BUILD_RPATH "${FLYHIGH_LIB_DIR}")
+    target_link_libraries(flyhigh_c_sliced PRIVATE m)
+    set_target_properties(flyhigh_c_example flyhigh_c_sliced PROPERTIES BUILD_RPATH "${FLYHIGH_LIB_DIR}")
 endif()

@@ -10,8 +10,8 @@ struct P { n: u32, m: u32, z: u32, res_on: u32 };
 fn fin(r: f32, idx: u32) -> f16 { let h = f16(r); if (p.res_on == 1u) { return f16(f32(h) + f32(res[idx])); } return h; }
 
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let q = gid.x; let total4 = (p.n * p.m) / 4u;
+fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+    let q = gid.x + gid.y * nwg.x * 256u; let total4 = (p.n * p.m) / 4u;
     if (q >= total4) { return; }
     var s = part[q];
     for (var z: u32 = 1u; z < p.z; z = z + 1u) { s = s + part[z * total4 + q]; }

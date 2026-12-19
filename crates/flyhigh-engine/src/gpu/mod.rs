@@ -4,11 +4,13 @@ pub mod alloc;
 pub mod device;
 pub mod dxc;
 pub mod exec;
+pub(crate) mod kept;
 pub mod memory;
 pub mod pipeline;
 pub(crate) mod pool;
 pub mod priority;
 pub mod readback;
+pub mod slices;
 pub mod timing;
 
 use crate::TuneTable;
@@ -47,7 +49,26 @@ pub struct Gpu {
     pub(crate) reused: std::cell::RefCell<std::collections::HashSet<usize>>,
     pub scratch: std::cell::RefCell<Vec<Rc<Buffer>>>,
     pub(crate) slab: std::cell::RefCell<Option<(std::rc::Weak<Buffer>, u64)>>,
+    /// while plans are built (`Gpu::build_plans`): their small buffers go in slabs of their own
+    pub(crate) in_build: std::cell::Cell<bool>,
     pub alloc_bytes: std::cell::Cell<u64>,
+    /// The stage a Stream's warm-up kept, by the options that decide it (`Stream::open_ladder`): the next open with them
+    /// starts there.
+    pub(crate) kept_stages: std::cell::RefCell<kept::KeptStages>,
+    pub identity: device::Identity,
+    /// Adapters tried before this one that made no device, and why.
+    pub skipped: Vec<device::SkippedAdapter>,
+    /// Why the device was lost, once it is (`Engine::lost`).
+    pub(crate) lost: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// The GPU times and memory streams on this device measured, by what they were opened with (`Engine::estimate`).
+    pub(crate) costs: std::cell::RefCell<HashMap<String, crate::engine::Costs>>,
+}
+
+impl Gpu {
+    /// Why the device was lost, once it reported the loss (`Engine::lost`).
+    pub fn lost_reason(&self) -> Option<String> {
+        self.lost.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
 }
 
 /// The last field of an object that owns GPU memory. Writes staged on the queue keep what they touch until a
@@ -55,17 +76,24 @@ pub struct Gpu {
 pub(crate) struct Release {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    lost: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Release {
     pub(crate) fn new(gpu: &Gpu) -> Release {
-        Release { device: gpu.device.clone(), queue: gpu.queue.clone() }
+        Release { device: gpu.device.clone(), queue: gpu.queue.clone(), lost: gpu.lost.clone() }
     }
 }
 
 impl Drop for Release {
     fn drop(&mut self) {
-        let submitted = self.queue.submit([]);
-        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: None });
+        // a lost device has no work left to finish, and wgpu raises its fatal error on a wait for it
+        if self.lost.lock().map_or(true, |l| l.is_some()) {
+            return;
+        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let submitted = self.queue.submit([]);
+            let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: None });
+        }));
     }
 }

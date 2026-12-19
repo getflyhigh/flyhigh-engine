@@ -224,7 +224,7 @@ pub async fn autotune(gpu: &Gpu, blob: &Blob, ops: &[Value], req: &TuneRequest) 
             (true, Some(i)) => &ops[..i],
             _ => ops,
         };
-        build(body, &mut env, &mut plan, &mut cx);
+        gpu.build_plans(|| build(body, &mut env, &mut plan, &mut cx));
         cx.discover.take().unwrap_or_default()
     };
     let mut cx = BuildCtx::new(gpu, blob, k, t, hp, wp);

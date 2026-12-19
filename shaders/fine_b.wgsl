@@ -83,11 +83,11 @@ fn fetch(ci: u32, y: u32, xs: i32) -> f32 {
     return value(ci, y, u32(xs));
 }
 
-// dispatch: ceil(ctot * h * w / 2 / 256)
+// dispatch: ceil(ctot * h * w / 2 / 256) workgroups in rows of at most 65535
 @compute @workgroup_size(256)
-fn plain(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn plain(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
     let hw2 = pp.h * pp.w / 2u;
-    let i = gid.x;
+    let i = gid.x + gid.y * nwg.x * 256u;
     if (i >= pp.ctot * hw2) { return; }
     let c = i / hw2;
     let e = 2u * (i - c * hw2);

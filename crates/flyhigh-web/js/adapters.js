@@ -3,10 +3,11 @@
 
 export const FIREFOX = typeof navigator !== 'undefined' && /firefox/i.test(navigator.userAgent);
 
-/** Pacer option defaults for this browser: Firefox's compositor stalls when two canvas presents come closer than
- * 7 ms. Spread them into your own options. */
-export function pacerDefaults() {
-  return FIREFOX ? { min_present_interval_ms: 7 } : {};
+/** Pacer option defaults for this browser. Firefox shows a `bgra8unorm` canvas straight from the GPU; any other `format`
+ * is read back through the CPU, and the page stalls 40 to 90 ms when two presents come closer than 7 ms. Spread them
+ * into your own options. */
+export function pacerDefaults(format = navigator.gpu?.getPreferredCanvasFormat()) {
+  return FIREFOX && format !== 'bgra8unorm' ? { min_present_interval_ms: 7 } : {};
 }
 
 /** Firefox resolves mapAsync only on its periodic GPU polls unless work is submitted, so this submits empty work
@@ -104,9 +105,10 @@ export class VideoSource {
     }
     this.path = 'external';
     const d = this.device;
-    if (!this.pipe) {
+    if (!this.pipe || this.pipe.format !== tex.format) {
       this.sampler = d.createSampler({ magFilter: 'linear', minFilter: 'linear' });
-      this.pipe = pipeline(d, BLIT_EXTERNAL, 'rgba8unorm');
+      this.pipe = pipeline(d, BLIT_EXTERNAL, tex.format);
+      this.pipe.format = tex.format;
     }
     const ext = d.importExternalTexture({ source: video });
     const bg = d.createBindGroup({ layout: this.pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: ext }, { binding: 1, resource: this.sampler }] });
@@ -116,13 +118,15 @@ export class VideoSource {
   }
 }
 
-/** Presents the frame a tick names, a source slot or an output slot of the stream, onto a canvas. */
+/** Presents the frame a tick names, a source slot or an output slot of the stream, onto a canvas. `config` adds to the
+ * canvas configuration: HDR frames in `rgba16float` take `{ format: 'rgba16float', toneMapping: { mode: 'extended' } }`
+ * (sRGB-coded frames; linear ones also `colorSpace: 'srgb-linear'` where the browser has it). */
 export class CanvasPresenter {
-  constructor(device, canvas, stream) {
+  constructor(device, canvas, stream, config = {}) {
     this.device = device; this.stream = stream;
     this.ctx = canvas.getContext('webgpu');
-    const format = navigator.gpu.getPreferredCanvasFormat();
-    this.ctx.configure({ device, format, alphaMode: 'opaque' });
+    const format = config.format ?? navigator.gpu.getPreferredCanvasFormat();
+    this.ctx.configure({ device, alphaMode: 'opaque', ...config, format });
     this.sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
     this.pipe = pipeline(device, BLIT, format);
     this.bindGroups = new Map();

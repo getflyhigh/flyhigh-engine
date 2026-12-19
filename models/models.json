@@ -38,7 +38,7 @@
       "task": "interpolation",
       "train_step": 200000,
       "params": 245314,
-      "k_range": [1, 2],
+      "k_range": [1, 1],
       "default_k": 1,
       "render_sampling": "bicubic",
       "dtype": "f16",

@@ -31,6 +31,16 @@ const TRANSITION_SAMPLES: u32 = 4;
 /// around the rate, and four to a side by chance looked like a change; over this span they cancel.
 const TRANSITION_SPAN_MS: f64 = 250.0;
 const FAST_SIGNAL_WINDOW: usize = 4;
+/// With `low_latency` a source slower than 10 fps on which next to nothing moves is at rest (a blinking cursor, a
+/// clock), not a rate to wait for.
+pub(crate) const REST_INTERVAL_MS: f64 = 100.0;
+/// How far the clock on the timestamps may stand from the arrivals before it starts again from one.
+const STAMPED_BEHIND_MS: f64 = 250.0;
+const STAMPED_AHEAD_MS: f64 = 50.0;
+/// How far a frame may come from its timestamp's place on the schedule clock for the clock to follow the timestamp.
+const CLOCK_FOLLOW_MS: f64 = 80.0;
+/// Pairs the waits of an uneven source are judged on: about three seconds of a game.
+const PAIR_WAIT_WINDOW: usize = 128;
 
 /// A step between two frames that can be a frame interval: not two frames handed over at once, not below 2 fps.
 pub(crate) fn plausible_frame_step(ms: f64) -> bool {
@@ -192,6 +202,8 @@ pub struct SourceEstimator {
     arrival_late_ms: f64,
     decoded_ms: f64,
     samples: Vec<f64>,
+    /// Eight samples came in since the start or the last reset (`measured_hz`).
+    measured: bool,
     transition: Transition,
     wall_ms: f64,
     unique_ms: f64,
@@ -200,11 +212,19 @@ pub struct SourceEstimator {
     sched_t: Option<f64>,
     /// How far the schedule clock moved on the last frame: the interval its in-betweens are spread over.
     sched_step_ms: Option<f64>,
+    /// The last frame's timestamp jumped further ahead of its arrival than the clock follows (a clip that loops): the
+    /// clock took the arrival's step, not the timestamp's.
+    stamp_jumped: bool,
     raw: std::collections::VecDeque<f64>,
     /// The latest intervals over `TRANSITION_SPAN_MS`.
     recent: std::collections::VecDeque<f64>,
     /// The last two seconds of (arrival, timestamp step): how fast frames really come against their timestamps.
     steps: std::collections::VecDeque<(f64, f64)>,
+    /// On the timestamp clock (`advance_clock_stamped`): per pair, how long after its first frame's time the second
+    /// one came.
+    pair_waits: std::collections::VecDeque<f64>,
+    /// On the timestamp clock: how late frames come against it, on average.
+    stamped_late_ms: f64,
     playback_rate: f64,
 }
 
@@ -220,6 +240,7 @@ impl SourceEstimator {
             arrival_late_ms: 0.0,
             decoded_ms: 42.0,
             samples: Vec::new(),
+            measured: false,
             transition: Transition::default(),
             wall_ms: 42.0,
             unique_ms: 42.0,
@@ -227,9 +248,12 @@ impl SourceEstimator {
             last_arrival: None,
             sched_t: None,
             sched_step_ms: None,
+            stamp_jumped: false,
             raw: std::collections::VecDeque::new(),
             recent: std::collections::VecDeque::new(),
             steps: std::collections::VecDeque::new(),
+            pair_waits: std::collections::VecDeque::new(),
+            stamped_late_ms: 0.0,
             playback_rate: 1.0,
         }
     }
@@ -294,6 +318,7 @@ impl SourceEstimator {
         if self.samples.len() > WINDOW {
             self.samples.remove(0);
         }
+        self.measured |= self.samples.len() >= 8;
         self.decoded_ms = estimate_source_cadence(&self.samples, self.decoded_ms).interval_ms;
         if transitioned {
             self.wall_ms = self.decoded_ms / self.playback_rate;
@@ -323,6 +348,7 @@ impl SourceEstimator {
     /// hard on seeks and stalls. Timestamps lead because arrivals land on the display's ticks, and an average of them
     /// drifts across the ticks.
     pub fn advance_clock(&mut self, now: f64, step_ms: Option<f64>, tick_ms: f64) -> f64 {
+        self.pair_waits.clear();
         let step = step_ms.filter(|d| plausible_frame_step(*d));
         match step {
             Some(d) => {
@@ -340,18 +366,20 @@ impl SourceEstimator {
             }
             _ => 1.0,
         };
+        self.stamp_jumped = false;
         let t = match self.sched_t {
             Some(s) => {
                 let stamped = step.map(|d| s + d * pace);
+                self.stamp_jumped = stamped.is_some_and(|e| e - now > CLOCK_FOLLOW_MS);
                 match stamped {
-                    Some(expected) if (now - expected).abs() <= 80.0 && now - expected <= 1.5 * tick_ms => {
+                    Some(expected) if (now - expected).abs() <= CLOCK_FOLLOW_MS && now - expected <= 1.5 * tick_ms => {
                         // timestamps space the frames; arrivals only correct a slow drift, so their bursts stay out
                         let gain = if now - expected < -1.5 * tick_ms { 0.05 } else { 0.02 };
                         expected + gain * (now - expected)
                     }
                     _ => {
                         let expected = s + self.wall_ms;
-                        if (now - expected).abs() > 80.0 {
+                        if (now - expected).abs() > CLOCK_FOLLOW_MS {
                             self.steps.clear();
                             now
                         } else {
@@ -366,6 +394,57 @@ impl SourceEstimator {
         self.sched_t = Some(t);
         self.arrival_late_ms = (self.arrival_late_ms * 0.99).max((now - t).clamp(0.0, 80.0));
         t
+    }
+
+    /// The schedule clock on the timestamps alone: each frame keeps its own step, so in-betweens placed on it move at
+    /// the source's own pace however unevenly the frames come, and how late each comes against it is the delay's to
+    /// cover (`pair_wait_ms`). It runs through the frame that came soonest against its timestamp: one that comes
+    /// sooner moves it back, by the returned milliseconds, which the caller adds to the delay so nothing due moves.
+    pub fn advance_clock_stamped(&mut self, now: f64, step_ms: Option<f64>) -> f64 {
+        let stepped = self
+            .sched_t
+            .zip(step_ms.filter(|d| plausible_frame_step(*d)))
+            .map(|(s, d)| s + d)
+            .filter(|t| (-STAMPED_AHEAD_MS..STAMPED_BEHIND_MS).contains(&(now - t)));
+        let back = stepped.map_or(0.0, |t| (t - now).max(0.0));
+        match (self.sched_t, stepped) {
+            (Some(s), Some(_)) => {
+                for wait in self.pair_waits.iter_mut() {
+                    *wait += back;
+                }
+                self.pair_waits.push_back(now - s + back);
+                if self.pair_waits.len() > PAIR_WAIT_WINDOW {
+                    self.pair_waits.pop_front();
+                }
+            }
+            _ => {
+                self.pair_waits.clear();
+                self.stamped_late_ms = 0.0;
+            }
+        }
+        let t = stepped.map_or(now, |t| t - back);
+        self.stamped_late_ms = (self.stamped_late_ms + back) * 0.95 + (now - t) * 0.05;
+        self.sched_step_ms = step_ms.filter(|_| stepped.is_some());
+        self.sched_t = Some(t);
+        self.steps.clear();
+        self.arrival_late_ms = (self.arrival_late_ms * 0.99).max((now - t).clamp(0.0, 80.0));
+        back
+    }
+
+    /// The wait the `share` of recent pairs stays within, on the timestamp clock: from the first frame's time to the
+    /// arrival of the second, when the pair's in-betweens can first be made. None until eight pairs are in.
+    pub fn pair_wait_ms(&self, share: f64) -> Option<f64> {
+        if self.pair_waits.len() < 8 {
+            return None;
+        }
+        let mut waits: Vec<f64> = self.pair_waits.iter().copied().collect();
+        waits.sort_by(f64::total_cmp);
+        Some(waits[((waits.len() - 1) as f64 * share).round() as usize])
+    }
+
+    /// On the timestamp clock: how late frames come against it, on average.
+    pub fn stamped_late_ms(&self) -> f64 {
+        self.stamped_late_ms
     }
 
     /// A frame is never due later than it came for smoothing's sake.
@@ -384,6 +463,10 @@ impl SourceEstimator {
         self.sched_step_ms
     }
 
+    pub fn stamp_jumped(&self) -> bool {
+        self.stamp_jumped
+    }
+
     pub fn sched_t(&self) -> f64 {
         self.sched_t.unwrap_or(0.0)
     }
@@ -391,6 +474,7 @@ impl SourceEstimator {
     pub fn reset_clock(&mut self) {
         self.sched_t = None;
         self.sched_step_ms = None;
+        self.stamp_jumped = false;
         self.steps.clear();
         self.last_unique_at = None;
     }
@@ -404,6 +488,12 @@ impl SourceEstimator {
         self.ready().then(|| self.playback_rate * 1000.0 / self.decoded_ms)
     }
 
+    /// `source_hz` through rate changes, for the exact grid: the newer half of the window measured the new rate, and a
+    /// grid that waited for eight more frames would show their pairs without in-betweens.
+    pub fn measured_hz(&self) -> Option<f64> {
+        self.measured.then(|| self.playback_rate * 1000.0 / self.decoded_ms)
+    }
+
     pub fn auto_source_hz(&self) -> f64 {
         estimate_auto_source_hz(self.decoded_ms, &self.samples, self.wall_ms, self.playback_rate)
     }
@@ -414,6 +504,17 @@ impl SourceEstimator {
     pub fn regular(&self) -> bool {
         let off = self.raw.iter().filter(|d| (**d - self.decoded_ms).abs() > 0.15 * self.decoded_ms).count();
         self.raw.len() < 8 || off * 4 < self.raw.len()
+    }
+
+    /// Whether the frames come further from an even pace than the display's ticks explain: a quarter of the recent
+    /// intervals off the decoded interval by over a tick (`tick_ms`; a captured frame lands up to a tick after it was
+    /// ready) and 5 % (a frame limiter's own timing). Frames of a regular source that land on the ticks (60 fps on
+    /// 144 Hz: two ticks and three) are even; the long intervals of a rest do not count.
+    pub fn uneven(&self, tick_ms: f64) -> bool {
+        let moving: Vec<f64> = self.raw.iter().copied().filter(|d| *d > 0.5 && *d < REST_INTERVAL_MS).collect();
+        let tolerance = tick_ms * self.playback_rate + 0.05 * self.decoded_ms;
+        let off = moving.iter().filter(|d| (**d - self.decoded_ms).abs() > tolerance).count();
+        moving.len() >= 8 && off * 4 >= moving.len()
     }
 
     pub fn decoded_ms(&self) -> f64 {
@@ -457,10 +558,11 @@ impl SourceEstimator {
     /// source with another rate is picked up as any rate change is.
     pub fn reset(&mut self) {
         let (rate, decoded, samples) = (self.playback_rate, self.decoded_ms, std::mem::take(&mut self.samples));
-        let known = samples.len() >= 8;
+        let known = self.measured;
         *self = SourceEstimator::new();
         self.playback_rate = rate;
         if known {
+            self.measured = true;
             self.decoded_ms = decoded;
             self.samples = samples;
             self.wall_ms = decoded / rate;

@@ -70,9 +70,9 @@ jobs:
       - run: sh tools/fetch_dxc.sh "$RUNNER_TEMP/dxc"
         if: needs.changes.outputs.code == 'true' && runner.os == 'Windows'
         shell: bash
-      # D3D11 textures into the DX12 engine on WARP, the runner's software adapter: the import alone, as the network
-      # takes WARP a quarter of an hour
-      - run: cargo test --release -p flyhigh-engine --test interop_d3d11 -- --ignored --nocapture dx12_d3d11_textures_round_trip
+      # D3D11 textures into the DX12 engine on WARP, the runner's software adapter: the imports alone (a round trip,
+      # an adapter by its LUID, another GPU's texture refused), as the network takes WARP a quarter of an hour
+      - run: cargo test --release -p flyhigh-engine --test interop_d3d11 -- --ignored --nocapture dx12_d3d11_textures_round_trip the_engine_runs_on_the_gpu_a_luid_names a_texture_of_another_gpu_is_refused_with_both_named
         if: needs.changes.outputs.code == 'true' && runner.os == 'Windows'
 
   # dependency licences, advisories and sources (deny.toml)
@@ -134,7 +134,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
       - run: sh tools/build_web.sh
-      # the size budget: 0.88 MB today (size-first profile, no function names); a change that crosses this is a decision
+      # the size budget: 1.20 MB today (size-first profile, no function names); a change that crosses this is a decision
       - run: test "$(stat -c%s examples/web/pkg/flyhigh_web_bg.wasm)" -lt 1300000
       - uses: actions/upload-artifact@v4
         with:

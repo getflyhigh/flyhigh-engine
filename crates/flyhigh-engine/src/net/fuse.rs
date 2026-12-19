@@ -89,7 +89,7 @@ impl Run {
                 &ins,
                 bytemuck::bytes_of(&self.b),
                 &self.out,
-                ((self.b.ctot * h * w / 2).div_ceil(256), 1, 1),
+                crate::ops::step::workgroups_1d((self.b.ctot * h * w / 2).div_ceil(256)),
             ),
         };
         vec![fa, fb]

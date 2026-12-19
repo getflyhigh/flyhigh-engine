@@ -2,13 +2,17 @@
 //! presentation capacity the planner may use.
 use serde::{Deserialize, Serialize};
 
-/// Refresh rates a measured interval snaps to when it is within 3 % (of the nearest). The gaming panels between the
-/// round rates are listed too: a 175 Hz panel labelled 180 took 60 fps for an even 3x.
+/// Refresh rates a measured interval snaps to when it is within 1 % of the nearest once the tick period is measured
+/// over a whole window (3 % before: the service floor reads long on a coarse clock), else it is kept as measured. The
+/// gaming panels between the round rates are listed too: a 175 Hz panel labelled 180 took 60 fps for an even 3x.
 pub const DISPLAY_RATES: [f64; 26] = [
     1000.0, 750.0, 600.0, 540.0, 500.0, 480.0, 390.0, 360.0, 300.0, 280.0, 240.0, 200.0, 185.0, 180.0, 175.0, 170.0,
     165.0, 160.0, 144.0, 120.0, 100.0, 90.0, 75.0, 72.0, 60.0, 50.0,
 ];
 pub(crate) const NOMINAL_RATE_TOLERANCE: f64 = 0.03;
+/// The reading's own error once the period is measured: a panel between two listed rates (288 Hz next to 280) keeps its
+/// own.
+const MEASURED_RATE_TOLERANCE: f64 = 0.01;
 const SAMPLE_RELATIVE_TOLERANCE: f64 = 0.08;
 const SAMPLE_QUANTIZATION_MS: f64 = 1.05;
 const STABILITY_CV: f64 = 0.12;
@@ -24,7 +28,7 @@ pub struct DisplayMeasure {
     pub measured: bool,
     /// 1000 / service interval.
     pub raw_hz: f64,
-    /// The nominal rate for people (snapped to [`DISPLAY_RATES`] within 3 %).
+    /// The nominal rate for people (snapped to [`DISPLAY_RATES`], else as measured).
     pub display_hz: f64,
     /// What the planner may schedule: min(raw, nominal, the host's present limit).
     pub capacity_hz: f64,
@@ -46,15 +50,19 @@ pub(crate) fn nearest_rate(rates: &[f64], v: f64) -> f64 {
     nearest
 }
 
-/// `host_min_present_ms` is the host's own limit on present spacing, 0 for none.
+/// `host_min_present_ms` is the host's own limit on present spacing, 0 for none; `floor_ms` a measured period.
 pub fn measure_display_hz(floor_ms: f64, host_min_present_ms: f64) -> DisplayMeasure {
+    measure_within(floor_ms, host_min_present_ms, MEASURED_RATE_TOLERANCE)
+}
+
+fn measure_within(floor_ms: f64, host_min_present_ms: f64, tolerance: f64) -> DisplayMeasure {
     let host_cap = if host_min_present_ms > 0.0 { 1000.0 / host_min_present_ms } else { f64::INFINITY };
     if !(floor_ms > 0.9 && floor_ms < 90.0) {
         return DisplayMeasure { measured: false, raw_hz: 0.0, display_hz: 60.0, capacity_hz: 60f64.min(host_cap) };
     }
     let raw_hz = 1000.0 / floor_ms;
     let nearest = nearest_rate(&DISPLAY_RATES, raw_hz);
-    let display_hz = if ((raw_hz - nearest) / nearest).abs() <= NOMINAL_RATE_TOLERANCE {
+    let display_hz = if ((raw_hz - nearest) / nearest).abs() <= tolerance {
         nearest
     } else {
         ((raw_hz * 100.0).round() / 100.0).max(1.0)
@@ -184,6 +192,11 @@ impl DisplayEstimator {
         }
     }
 
+    /// Over a whole window: a mean of a few dozen ticks of a timer-driven host is off by more than a percent.
+    fn period_measured(&self) -> bool {
+        self.spans.iter().map(|s| s.1).sum::<f64>() >= PERIOD_WINDOW as f64
+    }
+
     fn age_faster(&mut self) {
         if self.faster.is_empty() {
             return;
@@ -278,7 +291,15 @@ impl DisplayEstimator {
     /// By the tick period once it is known: the floor reads long on a coarse clock and would rate a display under
     /// whole multiples of a source it can serve.
     pub fn measure(&self) -> DisplayMeasure {
-        measure_display_hz(self.period_ms(), self.host_min_present_ms)
+        let tolerance = if self.period_measured() { MEASURED_RATE_TOLERANCE } else { NOMINAL_RATE_TOLERANCE };
+        measure_within(self.period_ms(), self.host_min_present_ms, tolerance)
+    }
+
+    /// `measure` on `policy_sample_ms`.
+    pub fn policy_measure(&self) -> DisplayMeasure {
+        let period = self.ready() && self.period_measured();
+        let tolerance = if period { MEASURED_RATE_TOLERANCE } else { NOMINAL_RATE_TOLERANCE };
+        measure_within(self.policy_sample_ms(), self.host_min_present_ms, tolerance)
     }
 
     /// The interval the Auto policy sizes against: the service floor once confirmed, else the tick EMA.

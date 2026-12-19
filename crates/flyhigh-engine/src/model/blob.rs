@@ -10,7 +10,7 @@ pub struct Blob {
     /// meta `vis_classes` 4: a fourth visibility class, the pixel in place in both sources (FlyHighFG2)
     pub vis4: bool,
     /// meta `lifted_iterations`: the most fine iterations to run on a lifted level, past which the model drifts
-    /// instead of refining; None = no limit
+    /// instead of refining; 0 = the model has no lifted level (`lifts`); None = no limit
     pub lifted_iterations: Option<u32>,
     /// meta `default_K`: the refinement passes the model is made for; `k` auto runs no more
     pub default_k: Option<u32>,
@@ -47,7 +47,7 @@ impl Blob {
             Some(4) => true,
             Some(n) => anyhow::bail!("manifest: meta.vis_classes is {n}, not 3 or 4"),
         };
-        let lifted_iterations = uint("lifted_iterations")?.map(|n| n.max(1));
+        let lifted_iterations = uint("lifted_iterations")?;
         let default_k = uint("default_K")?.map(|n| n.clamp(1, 3));
         let k_range = match &meta["K_range"] {
             Value::Null => None,
@@ -60,6 +60,10 @@ impl Blob {
             }
         };
         Ok(Blob { bytes, man, render_cubic, vis4, lifted_iterations, default_k, k_range })
+    }
+    /// Whether the model has a lifted level: precise motion runs its fine block a second time there.
+    pub fn lifts(&self) -> bool {
+        self.lifted_iterations != Some(0)
     }
     // `shape` and `weight` index without checks: `Model::from_shared` validated every tensor
     pub fn shape(&self, name: &str) -> Vec<usize> {
@@ -88,7 +92,8 @@ mod tests {
     #[test]
     fn lifted_iterations_come_from_the_meta() {
         assert_eq!(blob(r#"{"lifted_iterations": 2}"#).lifted_iterations, Some(2));
-        assert_eq!(blob(r#"{"lifted_iterations": 0}"#).lifted_iterations, Some(1));
+        assert_eq!(blob(r#"{"lifted_iterations": 0}"#).lifted_iterations, Some(0));
+        assert!(!blob(r#"{"lifted_iterations": 0}"#).lifts() && blob("{}").lifts());
         assert_eq!(blob("{}").lifted_iterations, None);
     }
 

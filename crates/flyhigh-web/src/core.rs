@@ -4,14 +4,15 @@
 //! rejected. Each `FhEngine.create` makes a device.
 use crate::pacer::{from_js, from_js_snake, to_js};
 use flyhigh_engine::gpu::readback::Readback;
+use flyhigh_engine::stream::classify::HeldTest;
 use flyhigh_engine::stream::{
-    Classification, Generated, Push, Shown, Stream, StreamOptions, PRECISE_PROBE_RAMP_MS, PRECISE_PROBE_RUNS,
+    Classification, Generated, Progress, Push, Shown, Stream, StreamOptions, PRECISE_PROBE_RAMP_MS, PRECISE_PROBE_RUNS,
 };
 use flyhigh_engine::warp::WarpOptions;
-use flyhigh_engine::{autotune, format_tune, TimedRun, TuneRequest};
+use flyhigh_engine::{autotune, format_tune, queue_done, TimedRun, TuneRequest};
 use flyhigh_engine::{
-    Blend, Contrail, Engine, EngineOptions, Gpu, Internal, Model, PreciseMotion, Precision, RenderSampling, Session,
-    SessionOptions, StaticProtection,
+    Anchor, Blend, Contrail, Encoding, Engine, EngineOptions, FrameFormat, Frames, Gpu, Internal, Model, PreciseMotion,
+    Precision, RenderSampling, Session, SessionOptions, StaticProtection,
 };
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -183,6 +184,10 @@ struct SessionOptionsJs {
     #[serde(default)]
     precise_budget_ms: Option<f64>,
     #[serde(default)]
+    source_fps: Option<f64>,
+    #[serde(default)]
+    factor: Option<u32>,
+    #[serde(default)]
     precise_iterations: Option<u32>,
     #[serde(default)]
     refine: Option<bool>,
@@ -193,7 +198,54 @@ struct SessionOptionsJs {
     #[serde(default)]
     contrail: Option<String>,
     #[serde(default)]
+    crosswind: Option<bool>,
+    #[serde(default)]
+    vernier: Option<bool>,
+    #[serde(default)]
     tune: Option<String>,
+    #[serde(default)]
+    frames: Option<FramesJs>,
+}
+
+/// `SessionOptions::frames`: `{ format: 'rgba8unorm' | 'rgba16float' | 'rgb10a2unorm', encoding: 'srgb' | 'linear' |
+/// 'pq', sdrWhite, headroom }`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct FramesJs {
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    encoding: Option<String>,
+    #[serde(default)]
+    sdr_white: Option<f32>,
+    #[serde(default)]
+    headroom: Option<f32>,
+}
+
+impl FramesJs {
+    fn into_rust(self) -> Result<Frames, JsValue> {
+        let d = Frames::default();
+        Ok(Frames {
+            format: match self.format.as_deref() {
+                None | Some("rgba8unorm") => FrameFormat::Rgba8,
+                Some("rgba16float") => FrameFormat::Rgba16Float,
+                Some("rgb10a2unorm") => FrameFormat::Rgb10a2,
+                Some(f) => {
+                    return Err(JsValue::from_str(&format!(
+                        "frames.format '{f}' is not rgba8unorm, rgba16float or rgb10a2unorm"
+                    )))
+                }
+            },
+            encoding: match self.encoding.as_deref() {
+                None | Some("srgb") => Encoding::Srgb,
+                Some("linear") => Encoding::Linear,
+                Some("pq") => Encoding::Pq,
+                Some(e) => return Err(JsValue::from_str(&format!("frames.encoding '{e}' is not srgb, linear or pq"))),
+            },
+            sdr_white: self.sdr_white.unwrap_or(d.sdr_white),
+            headroom: self.headroom.unwrap_or(d.headroom),
+        })
+    }
 }
 
 impl SessionOptionsJs {
@@ -233,11 +285,18 @@ impl SessionOptionsJs {
                         .get("tolerance")
                         .map_or(Ok(d.tolerance), |v| u32_value(v, "staticProtection.tolerance"))?,
                     cell: m.get("cell").map_or(Ok(d.cell), |v| u32_value(v, "staticProtection.cell"))?,
+                    anchor: match m.get("anchor").map(|v| v.as_str()) {
+                        None | Some(Some("auto")) => Anchor::Auto,
+                        Some(Some("hold")) => Anchor::Hold,
+                        Some(Some("contours")) => Anchor::Contours,
+                        Some(Some("off")) => Anchor::Off,
+                        _ => return Err(JsValue::from_str("staticProtection.anchor: auto, hold, contours or off")),
+                    },
                 })
             }
             Some(v) => {
                 return Err(JsValue::from_str(&format!(
-                    "staticProtection must be a boolean or {{ frames, tolerance, cell }}, got {v}"
+                    "staticProtection must be a boolean or {{ frames, tolerance, cell, anchor }}, got {v}"
                 )))
             }
         };
@@ -254,6 +313,12 @@ impl SessionOptionsJs {
         };
         if let Some(b) = self.precise_budget_ms {
             o.precise_budget_ms = b;
+        }
+        if let Some(f) = self.source_fps {
+            o.source_fps = f;
+        }
+        if let Some(f) = self.factor {
+            o.factor = f;
         }
         if let Some(n) = self.precise_iterations {
             o.precise_iterations = n;
@@ -278,7 +343,16 @@ impl SessionOptionsJs {
             Some("off") => Contrail::Off,
             Some(c) => return Err(JsValue::from_str(&format!("contrail '{c}' is not mouse, on or off"))),
         };
+        if let Some(p) = self.crosswind {
+            o.crosswind = p;
+        }
+        if let Some(s) = self.vernier {
+            o.vernier = s;
+        }
         o.tune = self.tune.as_deref().filter(|t| !t.is_empty()).and_then(flyhigh_engine::tune_table_from);
+        if let Some(f) = self.frames {
+            o.frames = f.into_rust()?;
+        }
         o.validate().map_err(err)?;
         Ok(o)
     }
@@ -365,7 +439,7 @@ impl FhEngine {
     /// text for the `tune` session option; an empty string on a device without timestamp queries.
     pub fn autotune(&self, model: &FhModel, options: JsValue) -> Result<js_sys::Promise, JsValue> {
         let o: SessionOptionsJs = from_js(&options, "session options")?;
-        let o = o.into_rust()?;
+        let o = o.into_rust()?.for_model(model.inner.blob());
         let (iw, ih) = o.internal_size();
         let req = TuneRequest { w: o.width, h: o.height, k: o.resolved_k(), t: 0.5, iw, ih, reps: 8 };
         let (engine, model) = (self.inner.clone(), model.inner.clone());
@@ -383,6 +457,68 @@ impl FhEngine {
         let s = Stream::open(&self.inner, &model.inner, &so.into_rust()?, &sto).map_err(err)?;
         Ok(FhStream { gpu: self.inner.shared(), inner: Rc::new(RefCell::new(s)) })
     }
+
+    /// What `stream(model, session, stream)` would cost on this device: `{ pair_ms, mid_ms, bytes }`, the GPU times
+    /// as a stream of the same options measured them here (`measureCosts`, `pushTimed` / `generateTimed` do not
+    /// count), null when none has; the bytes by building the stream's plans and freeing them.
+    pub fn estimate(&self, model: &FhModel, session: JsValue, stream: JsValue) -> Result<JsValue, JsValue> {
+        let so: SessionOptionsJs = from_js(&session, "session options")?;
+        let sto: StreamOptions = from_js_snake(&stream, "stream options")?;
+        to_js(&self.inner.estimate(&model.inner, &so.into_rust()?, &sto).map_err(err)?)
+    }
+
+    /// Why the device is lost (then drop everything made on it and create a new engine), or null while it works.
+    pub fn lost(&self) -> Option<String> {
+        self.inner.lost()
+    }
+
+    /// `stream` with the models of `ladder` in order of preference: under the auto settings the warm-up goes on to a
+    /// later model where it keeps a larger network within the budget, and builds a model's network only when it gets
+    /// there. `report().model` names the model that runs.
+    #[wasm_bindgen(js_name = streamLadder)]
+    pub fn stream_ladder(&self, ladder: &FhLadder, session: JsValue, stream: JsValue) -> Result<FhStream, JsValue> {
+        let so: SessionOptionsJs = from_js(&session, "session options")?;
+        let sto: StreamOptions = from_js_snake(&stream, "stream options")?;
+        let models: Vec<Model> = ladder.models.iter().map(|m| (**m).clone()).collect();
+        let s = Stream::open_ladder(&self.inner, &models, &so.into_rust()?, &sto).map_err(err)?;
+        Ok(FhStream { gpu: self.inner.shared(), inner: Rc::new(RefCell::new(s)) })
+    }
+
+    /// `estimate` for `streamLadder(ladder, session, stream)`: the costs of the model it starts on, the one whose stage
+    /// a warm-up with these options kept on this engine, else the first.
+    #[wasm_bindgen(js_name = estimateLadder)]
+    pub fn estimate_ladder(&self, ladder: &FhLadder, session: JsValue, stream: JsValue) -> Result<JsValue, JsValue> {
+        let so: SessionOptionsJs = from_js(&session, "session options")?;
+        let sto: StreamOptions = from_js_snake(&stream, "stream options")?;
+        let models: Vec<Model> = ladder.models.iter().map(|m| (**m).clone()).collect();
+        to_js(&self.inner.estimate_ladder(&models, &so.into_rust()?, &sto).map_err(err)?)
+    }
+}
+
+/// Models in order of preference for `FhEngine.streamLadder`: `new FhLadder()`, then `push(model)` for each. The models
+/// stay the host's.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct FhLadder {
+    models: Vec<Rc<Model>>,
+}
+
+#[wasm_bindgen]
+impl FhLadder {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> FhLadder {
+        FhLadder::default()
+    }
+
+    pub fn push(&mut self, model: &FhModel) {
+        self.models.push(model.inner.clone());
+    }
+}
+
+/// The engine's release version.
+#[wasm_bindgen]
+pub fn version() -> String {
+    flyhigh_engine::VERSION.to_string()
 }
 
 #[wasm_bindgen]
@@ -417,7 +553,7 @@ impl FhSession {
         self.inner.add_output() as u32
     }
 
-    /// The slot's `GPUTexture` (rgba8unorm).
+    /// The slot's `GPUTexture` (rgba8unorm, or the format of `frames`).
     #[wasm_bindgen(js_name = inputTexture)]
     pub fn input_texture(&self, slot: u32) -> Result<JsValue, JsValue> {
         if slot as usize >= self.inner.inputs() {
@@ -459,7 +595,7 @@ impl FhSession {
         self.push(slot, wgpu::ExternalImageSource::ImageBitmap(b))
     }
 
-    /// RGBA8 bytes into an input slot.
+    /// RGBA8 bytes into an input slot (HDR frames: their texels).
     #[wasm_bindgen(js_name = writeRgba)]
     pub fn write_rgba(&self, slot: u32, rgba: &[u8]) -> Result<(), JsValue> {
         self.inner.write_rgba(slot as usize, rgba).map_err(err)
@@ -486,7 +622,7 @@ impl FhSession {
         self.inner.generate(a as usize, b as usize, t, out as usize).map_err(err)
     }
 
-    /// Resolves with the output slot's RGBA8 bytes (a `Uint8Array`).
+    /// Resolves with the output slot's RGBA8 bytes (a `Uint8Array`; HDR frames: their texels).
     #[wasm_bindgen(js_name = readRgba)]
     pub fn read_rgba(&self, out: u32) -> Result<js_sys::Promise, JsValue> {
         Ok(rgba_promise(self.inner.read_rgba(out as usize).map_err(err)?))
@@ -680,6 +816,40 @@ impl FhStream {
         Ok(obj.into())
     }
 
+    /// What makes a frame new rather than a repeat of the last one the host accepted (pass that one's slot as
+    /// `previous` to `classify`; drop a repeat): `region` `[x, y, w, h]` in frame pixels or `null` for the whole frame,
+    /// `exact` a noise level 0 to 255 to compare every pixel of the region (0 for a capture) or `null` for the sampled,
+    /// noise-tolerant test of `held_frames`. With `exact` a repeat is a `'hold'` whether or not `held_frames` is on.
+    #[wasm_bindgen(js_name = setHeldTest)]
+    pub fn set_held_test(&self, region: Option<Vec<u32>>, exact: Option<u8>) -> Result<(), JsValue> {
+        let region = match region.as_deref() {
+            None => None,
+            Some(&[x, y, w, h]) => Some([x, y, w, h]),
+            Some(_) => return Err(JsValue::from_str("region: [x, y, width, height]")),
+        };
+        self.inner.borrow_mut().set_held_test(HeldTest { region, exact }).map_err(err)
+    }
+
+    /// The pair stage of the pushes from now on in `n` slices (`pacer.pairSlices()`; 1 = whole): `push` submits the
+    /// first, `slice()` one more per `requestAnimationFrame` after the present. Anything else run on the stream first
+    /// submits the slices left, so frames are those of a whole pair. Realtime mode; video mode pushes whole.
+    #[wasm_bindgen(js_name = setPairSlices)]
+    pub fn set_pair_slices(&self, n: u32) {
+        self.inner.borrow_mut().set_pair_slices(n);
+    }
+
+    /// Submits the next slice of the last pushed pair; the slices left, 0 once the pair is all submitted
+    /// (`pacer.pairReady(now)` then).
+    pub fn slice(&self) -> u32 {
+        self.inner.borrow_mut().slice()
+    }
+
+    /// Slices of the last pushed pair not submitted yet.
+    #[wasm_bindgen(js_name = slicesLeft)]
+    pub fn slices_left(&self) -> u32 {
+        self.inner.borrow().slices_left()
+    }
+
     /// Video + cadence: resolves when the pending pair statistics are in (await it after a push with `statsPending`,
     /// before the interval's first `generate`). Completions after reset or history eviction are discarded.
     pub fn stats(&self) -> js_sys::Promise {
@@ -766,19 +936,32 @@ impl FhStream {
     /// With `preciseMotion: 'auto'`: await after `warmUp`, before anything else on this stream. Measures the precise
     /// pair and keeps precise motion when it fits `preciseBudgetMs`, else rebuilds the stream's network with the plain
     /// pair stage (slots kept); `report().precise_motion` tells which. Await the queue after it, as after `warmUp`.
+    /// It goes in steps (`Stream::warm_up_step`) and gives the page its turn after each: a batch of timed runs, a stage
+    /// built, each in a task of its own. Other streams of the engine can be used meanwhile.
     #[wasm_bindgen(js_name = settlePrecise)]
     pub fn settle_precise(&self) -> js_sys::Promise {
         let (gpu, inner) = (self.gpu.clone(), self.inner.clone());
         future_to_promise(async move {
-            let mut ramp = PRECISE_PROBE_RAMP_MS;
-            loop {
-                let steps = inner.borrow_mut().precise_probe(&gpu).map_err(err)?;
-                let Some(steps) = steps else { return Ok(JsValue::UNDEFINED) };
-                let budget = inner.borrow().probe_budget_ms();
-                let ms = gpu.gpu_time_for_budget_ms_async(&steps, PRECISE_PROBE_RUNS, budget, ramp).await;
-                ramp = 0.0;
-                inner.borrow_mut().precise_settle(&gpu, ms).map_err(err)?;
+            inner.borrow_mut().settle_precise_begin().map_err(err)?;
+            while inner.borrow_mut().warm_up_step(&gpu).map_err(err)? != Progress::Done {
+                queue_done(&gpu.queue).await;
             }
+            Ok(JsValue::UNDEFINED)
+        })
+    }
+
+    /// Resolves with `{ pair_ms, mid_ms, bytes }`: the GPU time of the stream's pair stage (with the work once a pair
+    /// before its first in-between) and of one in-between (about half a second of GPU work; null on a device without
+    /// timestamp queries) and its memory, remembered for `engine.estimate`. Await it after `warmUp` (and
+    /// `settlePrecise`), before the first real frame: it ends with `reset`.
+    #[wasm_bindgen(js_name = measureCosts)]
+    pub fn measure_costs(&self) -> js_sys::Promise {
+        let (gpu, inner) = (self.gpu.clone(), self.inner.clone());
+        future_to_promise(async move {
+            let (pair, mid) = inner.borrow_mut().measure_steps(&gpu).map_err(err)?;
+            let pair_ms = gpu.gpu_time_for_budget_ms_async(&pair, PRECISE_PROBE_RUNS, 0.0, PRECISE_PROBE_RAMP_MS).await;
+            let mid_ms = gpu.gpu_time_for_budget_ms_async(&mid, PRECISE_PROBE_RUNS, 0.0, 0.0).await;
+            to_js(&inner.borrow_mut().measured(&gpu, pair_ms, mid_ms))
         })
     }
 
@@ -787,9 +970,9 @@ impl FhStream {
         self.inner.borrow_mut().reset();
     }
 
-    /// Mouse counts at time `t` for the camera warp (`movementX` / `movementY` of a pointer-locked page): `t` on the
-    /// clock of `push`'s `pts`, which must then be the frames' arrival times (`performance.now()`), not media time.
-    /// The first call starts the warp.
+    /// Mouse counts at time `t` for the camera warp, experimental (`movementX` / `movementY` of a pointer-locked
+    /// page): `t` on the clock of `push`'s `pts`, which must then be the frames' arrival times
+    /// (`performance.now()`), not media time. The first call starts the warp.
     pub fn mouse(&self, t: f64, dx: f64, dy: f64) {
         self.inner.borrow_mut().mouse(&self.gpu, t, dx, dy);
     }

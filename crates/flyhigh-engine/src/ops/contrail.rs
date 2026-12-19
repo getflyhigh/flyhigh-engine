@@ -60,9 +60,10 @@ impl ContrailParams {
 }
 
 impl Gpu {
-    /// The buffer that keeps a pair's motion for the next pair: four planes and the flag of a following pair.
+    /// The buffer that keeps a pair's motion for the next pair: four planes, the flag of a following pair, and the
+    /// steps of this pair and of the three before it (contrail.wgsl).
     pub fn contrail_state(&self, flow: &Tensor) -> Rc<Buffer> {
-        self.frame_state((4 * flow.h * flow.w + 1) as usize)
+        self.frame_state((4 * flow.h * flow.w + 5) as usize)
     }
     /// Run first in a pair: `valid` keeps the motion the last pair left in `flow` as this pair's previous one; not
     /// valid marks that no pair leads into this one.
@@ -75,6 +76,13 @@ impl Gpu {
             state,
             workgroups_2d(flow.w, flow.h, 1),
         )
+    }
+    /// Run after the pair writes its motion: notes the pair's step, and the previous pair stops leading into this one
+    /// when its step stands out of the steps around it (contrail.wgsl `cadence`). `thr`: |d|^2 in the network's
+    /// pixels under which a point counts as still.
+    pub fn contrail_cadence(&self, flow: &Tensor, state: &Buffer, thr: f32) -> Step {
+        let p = ContrailParams::new(flow, thr, 0.5);
+        self.compute_step("contrail_cadence", &[&*flow.buf], bytemuck::bytes_of(&p), state, (1, 1, 1))
     }
     /// The plane of path positions at phase `t` (a 1-plane tensor on the motion's grid) and the parameters of its
     /// last step, which carry the phase. `thr`: |d|^2 in the network's pixels under which a point counts as still.

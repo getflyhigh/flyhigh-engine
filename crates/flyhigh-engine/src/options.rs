@@ -119,11 +119,13 @@ pub struct EngineOptions {
     #[option(values = "on, off", c = "autotune (0, 1)")]
     pub autotune: bool,
     /// Which GPU. `low-power` for the integrated one, `#N` for an index in `list_adapters()`, `vvvv:dddd` for a PCI
-    /// vendor and device in hex, any other text for a case-insensitive part of the adapter name (`4060`, `radeon`). An
-    /// unknown selector fails with the list of adapters. Native only.
+    /// vendor and device in hex, `luid:` and 16 hex digits for a LUID (Windows: the GPU of a host's D3D11 device,
+    /// `HighPart` then `LowPart`), `uuid:` and 32 for a Vulkan `deviceUUID`, any other text for a case-insensitive part
+    /// of the adapter name (`4060`, `radeon`). A selector that names one GPU through several backends tries them in
+    /// `adapter_order()`'s order. An unknown selector fails with the list of adapters. Native only.
     #[option(
         default = "the high-performance GPU",
-        values = "low-power, #N, vvvv:dddd, part of the name",
+        values = "low-power, #N, vvvv:dddd, luid:..., uuid:..., part of the name",
         c = "adapter (NULL = default)"
     )]
     pub adapter: Option<String>,
@@ -256,8 +258,24 @@ pub struct NetOpts {
     /// FH_Anchor, static protection's part for what the world shows through (anchor_edges.wgsl): with `keep_static` and
     /// the fast render
     pub anchor: bool,
+    /// with `anchor`, its hold cell by cell (anchor_hold.wgsl), off by default: only a stage search that times it runs
+    /// it unasked
+    pub anchor_hold: bool,
     /// the model's fourth visibility class (in place): render flag bit 4
     pub vis4: bool,
+    /// the frames' format and encoding (`SessionOptions::frames`)
+    pub frames: crate::Frames,
+    /// The stage between the network's maps and the fast render with `linear_t` (net/motion_fix.rs): bit 0
+    /// FH_Crosswind (`SessionOptions::crosswind`), bit 1 FH_Vernier (`vernier`); 0 = none.
+    pub motion_fix: u32,
+}
+/// The default of `SessionOptions::crosswind`: off; FH_CROSSWIND=1 turns it on.
+pub fn crosswind_default() -> bool {
+    std::env::var("FH_CROSSWIND").is_ok_and(|v| v.trim() == "1")
+}
+/// The default of `SessionOptions::vernier`: off; FH_VERNIER=1 turns it on.
+pub fn vernier_default() -> bool {
+    std::env::var("FH_VERNIER").is_ok_and(|v| v.trim() == "1")
 }
 /// The default of `SessionOptions::precise_motion`: off; FH_PRECISE=1 turns it on, FH_PRECISE=auto to auto.
 pub fn precise_default() -> crate::PreciseMotion {
@@ -272,14 +290,15 @@ pub fn precise_default() -> crate::PreciseMotion {
 pub fn precise_applies(w: u32, h: u32) -> bool {
     w.max(h) > 960
 }
-/// The internal size of precise motion when the host gives none: the 800-line rung (aspect kept, multiples of 32),
-/// never above the frame, so a frame of 800 lines or fewer keeps its own size. Half of it is the level the motion is
-/// found on, so the search range stays that of the 400-line picture while the result is refined on the 800-line one.
+/// The internal size of precise motion when the host gives none: the 800-line rung, 800 lines on the short side (aspect
+/// kept, multiples of 32), never above the frame, so a frame of 800 lines or fewer keeps its own size. Half of it is
+/// the level the motion is found on, so the search range stays that of the 400-line picture while the result is
+/// refined on the 800-line one.
 pub fn precise_internal(w: u32, h: u32) -> (u32, u32) {
     if !precise_applies(w, h) {
         return (w, h);
     }
-    let s = (800.0 / h as f64).min(1.0);
+    let s = (800.0 / w.min(h) as f64).min(1.0);
     let rw = ((w as f64 * s / 32.0).round() as u32 * 32).max(64);
     let rh = ((h as f64 * s / 32.0).round() as u32 * 32).max(64);
     (rw.min(w), rh.min(h))
@@ -293,6 +312,11 @@ pub fn precise_full_internal(w: u32, h: u32) -> Option<(u32, u32)> {
 /// The share of `precise_budget_ms` a source frame on the full precise stage must fit for a Stream to keep it: it
 /// costs more than the 800-line stage and gains only on some sources, so only a GPU with room to spare runs it.
 pub const PRECISE_FULL_BUDGET_SHARE: f64 = 0.5;
+/// The full precise stage costs at least the 800-line stage's time and this share of it again for each further 800-line
+/// network's area it covers: the network's part of a stage grows with its area, the fixed rest does not, and this is
+/// below the network's part on the fastest GPUs, where the rest weighs most. Over its share of the budget by that, it
+/// is not built.
+pub const PRECISE_FULL_GROWTH: f64 = 0.2;
 /// Fine iterations on the lifted level of precise motion. Three follow small moving objects closer than two, at a sixth
 /// more GPU time for the pair; `PreciseMotion::Auto` steps down to two before it gives precise motion up.
 pub const PRECISE_ITERATIONS: u32 = 3;
@@ -340,15 +364,42 @@ pub fn contrail_default() -> crate::Contrail {
 pub fn near_default() -> bool {
     std::env::var("FH_NEAR").is_ok_and(|v| v.trim() == "1")
 }
-/// The still test for hosts on the exact render (Session, Stream realtime); FH_STILL=0 turns it off for comparisons.
-/// The fast render and the model's reference render (`NetOpts::new`, the parity fixtures) have none.
+/// The still test for hosts on the exact render with static protection (Session, Stream realtime); FH_STILL=0 turns
+/// it off for comparisons. The fast render, a render without static protection and the model's reference render
+/// (`NetOpts::new`, the parity fixtures) have none.
 pub fn still_default() -> bool {
     std::env::var("FH_STILL").map_or(true, |v| v.trim() != "0")
 }
-/// Whether static protection holds see-through overlays too (`NetOpts::anchor`): on; FH_ANCHOR=0 turns it off for
-/// comparisons.
+/// Whether static protection holds see-through overlays too (`NetOpts::anchor`): `StaticProtection::anchor`, which
+/// FH_ANCHOR=0 turns off for comparisons.
 pub fn anchor_default() -> bool {
     std::env::var("FH_ANCHOR").map_or(true, |v| v.trim() != "0")
+}
+/// FH_ANCHOR_HOLD, for comparisons: 0 leaves FH_Anchor's hold (anchor_hold.wgsl) out, 1 runs it whatever the options
+/// say; unset, `StaticProtection::anchor` decides.
+pub fn anchor_hold_override() -> Option<bool> {
+    match std::env::var("FH_ANCHOR_HOLD").as_deref().map(str::trim) {
+        Ok("0") => Some(false),
+        Ok("1") => Some(true),
+        _ => None,
+    }
+}
+/// Static plane positions a side of a cell of FH_Anchor's hold (anchor_hold.wgsl), for a frame of `hp` lines padded to
+/// 32 and a plane of `scale` pixels a position: cells of about a pixel of a 1080-line frame, so that what the hold sees
+/// follows the frame's size.
+pub(crate) fn hold_cell(hp: u32, scale: u32) -> u32 {
+    ((hp as f32 / 1080.0 / scale as f32).round() as u32).max(1)
+}
+/// Frame pixels a side of a cell of FH_Anchor's contours (anchor_edges.wgsl) in a frame of `h` lines: 2 of a 1080-line
+/// frame, so their grid is about the same at any size.
+pub(crate) fn anchor_cell(h: u32) -> f32 {
+    (2.0 * h as f32 / 1080.0).max(1.0)
+}
+/// FH_Anchor's lengths are given for 1080 lines; in a frame of `h` lines they are this many times as long: its share of
+/// 1080 lines, but no less than at 540, where the contours' cells reach a pixel and the picture's detail stops shrinking
+/// with them (a window shown in a corner, a small preview).
+pub(crate) fn anchor_scale(h: u32) -> f32 {
+    (h as f32 / 1080.0).max(0.5)
 }
 /// The default of `SessionOptions::pin`: on; FH_PIN=0 turns it off for comparisons.
 pub fn pin_default() -> bool {
@@ -391,13 +442,17 @@ impl NetOpts {
             refine: true,
             static_half: false,
             anchor: anchor_default(),
+            anchor_hold: anchor_hold_override().unwrap_or(false),
             vis4: blob.vis4,
+            frames: crate::Frames::default(),
+            motion_fix: 0,
         }
     }
     /// The render's mode word (render.wgsl / render_tex.wgsl): bit 0 decisive blend, bit 1 still test, bit 2
     /// nearest-source regions (`ops::render`, the exact render only), bit 4 the fourth visibility class, bit 6 the
     /// decisive blend's coherent pick and bit 7 FH_Pin (render_tex.wgsl only). Bit 3 is the render's own: the age plane's
-    /// tile map is bound; bit 8 the fast render's: the light-change statistics (photo_stats.wgsl) are bound.
+    /// tile map is bound; bit 5 the build's: the maps are the middle's (a head held there, the exact render); bit 8 the
+    /// fast render's: the light-change statistics (photo_stats.wgsl) are bound.
     pub fn render_flags(&self) -> u32 {
         self.decisive as u32
             | (self.still as u32) << 1
@@ -426,12 +481,13 @@ impl NetOpts {
 }
 
 /// The internal network size the runtime picks when the host gives none: the frame itself up to 960 px on the long
-/// side, above that the 480-line rung (aspect kept, multiples of 8). The model is scale-specific.
+/// side, above that the 480-line rung, 480 lines on the short side (aspect kept, multiples of 8): a portrait frame is
+/// the picture of a landscape one turned. The model is scale-specific.
 pub fn default_internal(w: u32, h: u32) -> (u32, u32) {
     if w.max(h) <= 960 {
         return (w, h);
     }
-    let s = (480.0 / h as f64).min(1.0);
+    let s = (480.0 / w.min(h) as f64).min(1.0);
     let rw = ((w as f64 * s / 8.0).round() as u32 * 8).max(64);
     let rh = ((h as f64 * s / 8.0).round() as u32 * 8).max(64);
     (rw.min(w), rh.min(h))
@@ -459,7 +515,7 @@ mod tests {
         assert_eq!(session.iter().find(|o| o.name == "k").map(|o| o.default.as_str()), Some("0 (auto)"));
         assert_eq!(
             session.iter().find(|o| o.name == "static_protection").map(|o| o.default.as_str()),
-            Some("frames 8, tolerance 4, cell 1")
+            Some("frames 8, tolerance 4, cell 1, anchor Auto")
         );
     }
 

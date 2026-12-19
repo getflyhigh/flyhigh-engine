@@ -650,6 +650,50 @@ fn contrail_puts_an_accelerating_point_behind_the_middle() {
     assert!((after_cut - 0.5).abs() < 1e-3);
 }
 
+// a held frame or a doubled step that stands out of steps alike is a video's cadence, no change of speed: the pair
+// after it leads into nothing and its plane stays the phase; a start from still, a steady speed-up and an alternating
+// cadence keep the bend
+#[test]
+#[ignore]
+fn contrail_drops_the_bend_after_a_step_that_stands_out() {
+    use flyhigh_engine::Tensor;
+    let Some(e) = engine() else { return };
+    let gpu = &e.gpu;
+    let (h, w) = (12u32, 20u32);
+    let n = (h * w) as usize;
+    let motion = |d: f32| -> Tensor {
+        let mut v = vec![0f32; 4 * n];
+        v[..n].fill(-d / 2.0);
+        v[2 * n..3 * n].fill(d / 2.0);
+        Tensor { buf: gpu.buf(&v), c: 4, h, w, c0: 0, scale: 1.0 }
+    };
+    // the plane at the middle of the last of four pairs that step these lengths
+    let plane = |steps: [f32; 4]| -> f32 {
+        let m = steps.map(motion);
+        let state = gpu.contrail_state(&m[3]);
+        let mut s = vec![gpu.contrail_save(&m[0], &state, false), gpu.contrail_cadence(&m[0], &state, 1.0)];
+        for i in 1..4 {
+            s.push(gpu.contrail_save(&m[i - 1], &state, true));
+            s.push(gpu.contrail_cadence(&m[i], &state, 1.0));
+        }
+        let (tau, tau_steps, _) = gpu.contrail_tau(&m[3], &state, 1.0, 0.5);
+        gpu.replay(&s);
+        gpu.replay(&tau_steps);
+        gpu.wait();
+        gpu.readback(&tau.buf, n)[(h / 2 * w + w / 2) as usize]
+    };
+    let (held, doubled) = (plane([8.0, 8.0, 0.0, 8.0]), plane([8.0, 8.0, 16.0, 8.0]));
+    let (from_still, speed_up) = (plane([0.0, 0.0, 0.0, 8.0]), plane([6.0, 6.0, 6.0, 8.0]));
+    let alternating = plane([16.0, 8.0, 16.0, 8.0]);
+    eprintln!("tau: held {held:.4}, doubled {doubled:.4}, from still {from_still:.4}, 6 then 8 {speed_up:.4}");
+    eprintln!("tau: alternating {alternating:.4}");
+    assert!((held - 0.5).abs() < 1e-3);
+    assert!((doubled - 0.5).abs() < 1e-3);
+    assert!((from_still - 0.375).abs() < 0.01);
+    assert!((speed_up - (0.5 - 0.125 * 0.25)).abs() < 0.003);
+    assert!((alternating - 0.625).abs() < 0.01);
+}
+
 #[test]
 #[ignore]
 fn contrail_feats_carry_the_network_layout_and_the_plane_reads_a_view() {
@@ -851,7 +895,7 @@ fn the_mouse_gate_stays_off_without_a_camera_warp() {
 #[test]
 #[ignore]
 fn k_auto_runs_the_passes_the_model_asks_for() {
-    let Some(e) = engine_in("flyhighfg2s") else { return };
+    let Some(e) = engine_in("flyhighfg2") else { return };
     let mut o = Options::new(W, H);
     o.internal = Some((W / 2, H / 2));
     o.fast_render = true;
@@ -859,7 +903,9 @@ fn k_auto_runs_the_passes_the_model_asks_for() {
     let auto = middle_of_a_start(&e, &o);
     assert!(auto == middle_of_a_start(&e, &Options { k: 1, ..o.clone() }), "default_K 1");
     assert!(auto != middle_of_a_start(&e, &Options { k: 2, ..o.clone() }));
-    assert!(Generator::new(&e, Options { k: 3, ..o }).is_err(), "k 3 is outside K_range 1..=2");
+    assert!(Generator::new(&e, Options { k: 3, ..o.clone() }).is_err(), "k 3 is outside K_range 1..=2");
+    let Some(small) = engine_in("flyhighfg2s") else { return };
+    assert!(Generator::new(&small, Options { k: 2, ..o }).is_err(), "FlyHighFG2s takes one pass: K_range 1..=1");
 }
 
 // the fast render with linear_t and the realtime defaults, FH_V1, FH_Pin and FH_Contrail (learned in FlyHighFG2)
@@ -882,5 +928,63 @@ fn flyhighfg2_in_betweens_land_at_their_phases() {
             eprintln!("{model}, t {:.2}: MAE to the truth {to_truth:.2}, to f0 {to_f0:.2}, to f1 {to_f1:.2}", f.phase);
             assert!(to_truth < to_f0 && to_truth < to_f1 && to_truth < 6.0, "{model}");
         }
+    }
+}
+
+// `frame(0.0)` standing still behind a 48 x 48 shaded square whose left edge is at `x0`
+fn square_at(x0: u32) -> Vec<u8> {
+    let mut v = frame(0.0);
+    for y in 72..120u32 {
+        for x in x0..x0 + 48 {
+            let o = ((y * W + x) * 4) as usize;
+            v[o] = 160 + 2 * (x - x0) as u8;
+            v[o + 1] = 20 + 3 * (y - 72) as u8;
+            v[o + 2] = 40;
+        }
+    }
+    v
+}
+
+// FlyHighFG2's head works at the middle: off it, the exact render reads the middle's maps where the pixel's content
+// stood then and weighs the sources by the phase, as the fast render with linear_t does
+#[test]
+#[ignore]
+fn flyhighfg2_exact_render_off_the_middle_follows_the_fast_one() {
+    use flyhigh_engine::Contrail;
+    let Some(e) = engine_in("flyhighfg2") else { return };
+    let run = |fast: bool| {
+        let mut o = Options::new(W, H);
+        o.internal = Some((W / 2, H / 2));
+        o.keep_static = false;
+        (o.blend, o.pin, o.contrail) = (Blend::Soft, false, Contrail::Off);
+        (o.fast_render, o.linear_t) = (fast, fast);
+        let mut g = Generator::new(&e, o).unwrap();
+        g.push(&e, &square_at(64), 4).unwrap();
+        g.push(&e, &square_at(96), 4).unwrap().into_iter().filter(|f| !f.real).map(|f| f.rgba).collect::<Vec<_>>()
+    };
+    let (exact, fast) = (run(false), run(true));
+    let path = (56, 152, 64, 128);
+    for i in [0, 2] {
+        let truth = square_at(64 + 8 * (i as u32 + 1));
+        let (apart, to_truth) = (rect_mae(&exact[i], &fast[i], path), rect_mae(&exact[i], &truth, path));
+        eprintln!("t {}: exact vs fast {apart:.3}, exact vs the truth {to_truth:.3}", (i + 1) as f32 / 4.0);
+        assert!(apart < 1.0, "t {}: exact vs fast {apart:.3}", (i + 1) as f32 / 4.0);
+    }
+}
+
+// the t-dependent network runs once a pair, at the middle: a frame a quarter into the pair is the same whether it
+// comes first or after the middle one
+#[test]
+#[ignore]
+fn flyhighfg2_exact_render_runs_its_network_at_the_middle() {
+    use flyhigh_engine::Contrail;
+    let Some(e) = engine_in("flyhighfg2") else { return };
+    for contrail in [Contrail::Mouse, Contrail::Off] {
+        let quarter = |phases: &[f32]| {
+            let mut g = Generator::new(&e, Options { contrail, ..Options::new(W, H) }).unwrap();
+            g.push(&e, &square_at(64), 2).unwrap();
+            g.push_at(&e, &square_at(96), phases).unwrap().into_iter().find(|f| f.phase == 0.25).unwrap().rgba
+        };
+        assert!(quarter(&[0.25]) == quarter(&[0.5, 0.25]), "contrail {contrail:?}");
     }
 }
