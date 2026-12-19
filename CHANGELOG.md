@@ -88,18 +88,18 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   60 fps, and the timed cost of a source frame counts its `factor - 1` in-betweens, each with the t-dependent network
   where the render runs it for every frame. The defaults, 60 fps and x2, choose as before.
 - Pair slices: a pair stage that costs several display ticks can go out in slices between the host's presents, so a
-  present waits for a slice of it at most instead of the whole pair. On a fast display (144 Hz and up) a pair that
-  takes more than a tick or two made the presents after it come late in a burst on every source frame. The slices are
-  of about equal GPU time (the first sliced pair measures what each step costs; FlyHighFG2's global match, a large
-  share of a pair at a large internal size, runs in parts) and the frames are the same, bit for bit, as from a whole
-  pair. A host opts in with the Pacer option `slice_pair`: a pair over 1.5 ticks is then cut into `pair_slices()`
-  slices of about half a tick, its in-betweens wait for `pair_ready` after the last slice, and the delay covers the
-  ticks the pair spans. Rust: `Stream::set_pair_slices`, `slice`, `slices_left`, `Pacer::pair_slices`; C ABI 1.12:
-  `fh_stream_set_pair_slices`, `fh_stream_slice`, `fh_stream_slices_left`, `fh_pacer_pair_slices`,
-  `FhPacerOptions.slice_pair`; browser: `setPairSlices`, `slice`, `slicesLeft`, `pairSlices`, the `slicePair` option.
-  Reports: `pair_slices` in the Pacer's and the Stream's, the Stream's `slice_costs` and `pairs_sliced`. `flyhigh-dev
-  slices` runs a display loop on the real clock with and without slices and says when each present's GPU work
-  completes.
+  present waits for a slice of it at most instead of the whole pair. On a fast display (144 Hz and up) a pair that takes
+  more than a tick or two made the presents after it come late in a burst on every source frame. The slices are of about
+  equal GPU time (the first sliced pair measures what each step costs; FlyHighFG2's global match, a large share of a
+  pair at a large internal size, runs in parts) and the frames are the same, bit for bit, as from a whole pair. On Metal
+  a pair under timestamp queries (`push_timed`, `set_gpu_timing`) still goes out whole. A host opts in with the Pacer
+  option `slice_pair`: a pair over 1.5 ticks is then cut into `pair_slices()` slices of about half a tick, its
+  in-betweens wait for `pair_ready` after the last slice, and the delay covers the ticks the pair spans. Rust:
+  `Stream::set_pair_slices`, `slice`, `slices_left`, `Pacer::pair_slices`; C ABI 1.12: `fh_stream_set_pair_slices`,
+  `fh_stream_slice`, `fh_stream_slices_left`, `fh_pacer_pair_slices`, `FhPacerOptions.slice_pair`; browser:
+  `setPairSlices`, `slice`, `slicesLeft`, `pairSlices`, the `slicePair` option. Reports: `pair_slices` in the Pacer's
+  and the Stream's, the Stream's `slice_costs` and `pairs_sliced`. `flyhigh-dev slices` runs a display loop on the real
+  clock with and without slices and says when each present's GPU work completes.
 - `uneven_source`, a Pacer option for games (with `low_latency`): what to do with a source whose frames come unevenly,
   further apart and closer than the display's ticks explain, as a game without a frame limiter does. `Fast`, the
   default and what the Pacer did so far, keeps the least delay: in-betweens at k / n of each pair, so a short pair's
@@ -122,9 +122,10 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   any backend that reaches it. The engine's info names its adapter with that selector and its LUID / UUID
   (`adapter`) and the adapters it tried before and why they made no device (`skipped`); `adapter_order` lists the
   adapters it would try for a host's options, in that order (a settings screen's GPU list). A D3D11 texture of another
-  GPU is refused at the import with both GPUs named, where it failed as out of memory or later. A selector that names
-  one GPU through several backends goes on to the next backend when one makes no device. C ABI 1.15
-  (`fh_adapters_json`, `FhEngineOptions.adapter`); Python `flyhigh.adapters()`.
+  GPU is refused at the import with both GPUs named, where it failed as out of memory or later; software adapters,
+  which share their textures, are let through. A selector that names one GPU through several backends goes on to the
+  next backend when one makes no device. C ABI 1.15 (`fh_adapters_json`, `FhEngineOptions.adapter`); Python
+  `flyhigh.adapters()`.
 - GPU times without waiting, for hosts that cannot await a timed run: `Stream::set_gpu_timing` puts the pushes and
   in-betweens under timestamp queries and `gpu_times` returns the latest that came back and how many, for the Pacer's
   `cost_sample`. The pair's time carries the work once a pair that runs with its first in-between (with `linear_t`, or

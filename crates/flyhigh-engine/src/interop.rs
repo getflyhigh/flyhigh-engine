@@ -15,7 +15,7 @@ use crate::Engine;
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{HANDLE, LUID};
 use windows::Win32::Graphics::Direct3D12::{ID3D12Fence, ID3D12Resource};
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4, DXGI_ADAPTER_FLAG_SOFTWARE};
 
 /// What the shared texture is: its size and one of `Rgba8Unorm` / `Bgra8Unorm`, or for HDR frames (`Frames`)
 /// `Rgba16Float` (DXGI `R16G16B16A16_FLOAT`) / `Rgb10a2Unorm` (DXGI `R10G10B10A2_UNORM`).
@@ -99,24 +99,29 @@ pub(crate) fn dx12_luid(adapter: &wgpu::Adapter) -> Option<u64> {
     Some(luid_u64(desc.AdapterLuid))
 }
 
-/// The LUID of the GPU a shared resource's NT handle belongs to, and that GPU's name.
-fn shared_resource_adapter(handle: isize) -> Option<(u64, String)> {
+/// The LUID of the GPU a shared resource's NT handle belongs to, that GPU's name and whether it is a software one.
+fn shared_resource_adapter(handle: isize) -> Option<(u64, String, bool)> {
     let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }.ok()?;
     let luid = unsafe { factory.GetSharedResourceAdapterLuid(HANDLE(handle as *mut _)) }.ok()?;
-    let name = unsafe { factory.EnumAdapterByLuid::<IDXGIAdapter1>(luid) }
-        .and_then(|a| unsafe { a.GetDesc1() })
+    let desc = unsafe { factory.EnumAdapterByLuid::<IDXGIAdapter1>(luid) }.and_then(|a| unsafe { a.GetDesc1() }).ok();
+    let name = desc
+        .as_ref()
         .map(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string())
         .unwrap_or_default();
-    Some((luid_u64(luid), name))
+    let software = desc.as_ref().is_some_and(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0);
+    Some((luid_u64(luid), name, software))
 }
 
-/// A texture of another GPU than the engine's cannot be imported: the error names both.
+/// A texture of another GPU than the engine's cannot be imported: the error names both. Software adapters share
+/// their textures whatever their LUIDs, and a machine without a GPU may list more than one.
 fn same_gpu(engine: &Engine, handle: isize) -> Result<()> {
-    let (Some(ours), Some((theirs, name))) = (engine.gpu().identity.luid, shared_resource_adapter(handle)) else {
+    let (Some(ours), Some((theirs, name, software))) = (engine.gpu().identity.luid, shared_resource_adapter(handle))
+    else {
         return Ok(());
     };
+    let both_software = software && engine.gpu().adapter.get_info().device_type == wgpu::DeviceType::Cpu;
     anyhow::ensure!(
-        ours == theirs,
+        ours == theirs || both_software,
         "the texture is on another GPU: {name} (luid:{theirs:016x}), the engine on {} (luid:{ours:016x}); create \
          the engine with adapter \"luid:{theirs:016x}\" to share textures with it",
         engine.gpu().name

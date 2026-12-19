@@ -11,8 +11,8 @@ use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, IDXGIResource1, DXGI_SHARED_RESOURCE_READ,
-    DXGI_SHARED_RESOURCE_WRITE,
+    CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, IDXGIResource1, DXGI_ADAPTER_FLAG_SOFTWARE,
+    DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE,
 };
 
 const W: u32 = 256;
@@ -415,9 +415,14 @@ fn the_engine_runs_on_the_gpu_a_luid_names() {
 #[ignore]
 fn a_texture_of_another_gpu_is_refused_with_both_named() {
     let all = adapters();
-    let Some((theirs, ours)) = all.iter().find_map(|a| Some((a, all.iter().find(|b| luid_of(b) != luid_of(a))?)))
+    // two software adapters share their textures: one of the two has to be a GPU
+    let software =
+        |a: &IDXGIAdapter1| unsafe { a.GetDesc1() }.is_ok_and(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0);
+    let Some((theirs, ours)) = all
+        .iter()
+        .find_map(|a| Some((a, all.iter().find(|b| luid_of(b) != luid_of(a) && !(software(a) && software(b)))?)))
     else {
-        eprintln!("skipped: one adapter");
+        eprintln!("skipped: no GPU beside another adapter");
         return;
     };
     for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12] {

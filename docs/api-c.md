@@ -363,7 +363,8 @@ if (call_failed && fh_engine_lost(engine) == 1) { /* destroy streams, sessions, 
   lists them for those options in that order; each entry's `selector` picks it. `fh_engine_info` has the one in use
   as `adapter` and the ones tried before it that made no device, with the reason, as `skipped`.
 - A D3D11 texture of another GPU than the engine's is refused by the import calls with both GPUs and their LUIDs
-  named, instead of failing later or as an out-of-memory error: create the engine with the texture's LUID.
+  named, instead of failing later or as an out-of-memory error: create the engine with the texture's LUID. Software
+  adapters (a machine without a GPU may list several) share their textures and are let through.
 - Costs. `fh_engine_estimate` answers without opening a stream: the GPU times of the pair stage (with the work once a
   pair before its first in-between: under `linear_t` the t-dependent network at the middle) and of one in-between as a
   stream with the same session and stream options measured them on this device (`fh_stream_measure_costs`, or

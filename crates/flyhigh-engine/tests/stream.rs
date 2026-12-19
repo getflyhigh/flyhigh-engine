@@ -1730,7 +1730,9 @@ fn a_pair_pushed_in_slices_gives_the_frames_of_a_whole_pair() {
         for (i, (a, b)) in whole.iter().zip(&sliced).enumerate() {
             assert!(a == b, "frame {i} of a sliced pair differs ({dir:?}, fast render {fast})");
         }
-        assert!(report.counters.pairs_sliced >= 10, "{:?}", report.counters);
+        // on Metal a timed pair goes out whole (its timestamps resolve in a later submit): the five timed ones here
+        let sliced = if cfg!(target_os = "macos") { 7 } else { 10 };
+        assert!(report.counters.pairs_sliced >= sliced, "{:?}", report.counters);
         assert_eq!(report.pair_slices, 5);
         if e.gpu.timestamps {
             assert!(report.slice_costs, "the first sliced pair measured what each step costs");

@@ -294,7 +294,8 @@ the engine rather than measured or guessed on its side.
   selector, `"luid:"` and the 16 hex digits of `HighPart` then `LowPart`. On a laptop with two GPUs, or when the user
   picks one, the engine then runs where the capture is. A host on its own Vulkan device passes `"uuid:"` and its
   `deviceUUID`. A texture of another GPU is refused at the import with both GPUs named, so the host can create the
-  engine again on the right one; copying frames through the CPU is the last resort, not the silent default.
+  engine again on the right one; copying frames through the CPU is the last resort, not the silent default. Software
+  adapters share their textures whatever their LUIDs and are let through.
 - **The GPU list.** `adapter_order` (C `fh_adapters_json`, Python `flyhigh.adapters()`) lists the adapters the
   engine would try with the host's options, in that order, each with the selector that picks it: what a settings
   screen shows. Leave the backend automatic: with no adapter set the engine tries the platform's pick and then every
@@ -312,7 +313,9 @@ the engine rather than measured or guessed on its side.
   pair and its in-betweens add up to what a source frame costs. Timing by the CPU's clock and fence waits counts the
   time the work waits behind other programs' work, which the Pacer takes for a slow GPU; and a wait on every pair is
   what pair slices exist to avoid. With `classify_begin` / `classified` (the classification read back on a later tick)
-  no call of the loop waits for the GPU: `examples/c/sliced.c`.
+  no call of the loop waits for the GPU: `examples/c/sliced.c`. On Metal a pair under timestamp queries goes out
+  whole, since its timestamps resolve in a later submit: a host that slices its pairs there times one now and then
+  (`push_timed`) and leaves `set_gpu_timing` off.
 - **Several streams on one engine.** The streams of one engine are one group, used from one thread at a time, so a
   host with several sources on one GPU (monitors, windows) takes turns. The long call is the warm-up: from 0.1 s at a
   remembered stage to seconds on a first open at 4K or a ladder that walks down on a weak GPU, most of it the GPU
