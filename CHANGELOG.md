@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-21
+
 ### Added
 
 - `patch`, an autotune candidate for the portable convs at stride 1, unsplit: `tiled`'s tile over a 16x4 output patch
