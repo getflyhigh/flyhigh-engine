@@ -59,5 +59,19 @@ jobs:
           else
             gh pr create --base main --head release/next --title "v$V" --body-file "$RUNNER_TEMP/body.md"
           fi
-          # a pull request opened by a workflow starts no checks of its own
+          sha=$(git rev-parse HEAD)
+          held=""
+          for _ in $(seq 15); do
+            held=$(gh run list --workflow CI --event pull_request --commit "$sha" --json databaseId,conclusion \
+              --jq '[.[] | select(.conclusion == "action_required")][0].databaseId // empty')
+            [ -n "$held" ] && break
+            sleep 6
+          done
+          # GitHub holds the checks of a pull request that a workflow opened until they are approved
+          if [ -n "$held" ] && ! gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$held/approve" > /dev/null; then
+            echo "::warning::the checks of the pull request wait for Approve and run on its page"
+            echo "Its checks start with **Approve and run** on this page." >> "$RUNNER_TEMP/body.md"
+            gh pr edit release/next --body-file "$RUNNER_TEMP/body.md"
+          fi
+          # the pull request's own checks skip Metal: this run has it
           gh workflow run CI --ref release/next
