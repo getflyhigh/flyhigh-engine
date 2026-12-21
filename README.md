@@ -37,6 +37,8 @@ application and in a web page.
 
 - Real time from 720p to 4K: a generated 1080p frame takes about 2.4 ms of GPU time on an RTX 4060 Ti
   ([numbers](#performance)).
+- Measured in the open: quality and cost come from [FlyHigh Bench](https://github.com/getflyhigh/flyhigh-bench),
+  with every method on the same clips ([numbers](#quality)).
 - Small: 245 k to 776 k parameters and 0.5 to 1.5 MB of weights per model, a 1 MB wasm module. Everything a browser
   downloads for one model is under 3 MB.
 - One Rust crate and one set of WGSL kernels: Vulkan, DX12 and Metal natively, WebGPU in Chrome, Edge and Firefox.
@@ -192,6 +194,22 @@ repair 1), measured with GPU timestamps:
 The network runs at about 480 lines whatever the output size, so the motion part grows little with resolution, and
 it runs once per source frame: 3x and 4x cost less per generated frame than 2x. Every setting, other GPUs and how to
 measure: [performance](docs/performance.md). The numbers are guarded by a baseline check ([bench](bench/README.md)).
+
+## Quality
+
+Measured with [FlyHigh Bench](https://github.com/getflyhigh/flyhigh-bench), an open benchmark for frame generation:
+22 clips with a real ground truth at 2x, 3x and 4x, one scorer for every method, reference anchors on every board.
+The FHB Score runs from a cross-fade of the two frames (0) to the ground truth (100). Engine 0.24.0, GPU time on an
+RTX 4090 at 1920x1080:
+
+| Model | FHB Score | PSNR at 2x, captured video | One source frame with its generated frames, 2x / 3x / 4x |
+|---|---|---|---|
+| FlyHighFG2 with precise motion | 55.4 | 33.61 dB | 1.57 / 1.64 / 1.70 ms |
+| FlyHighFG2 | 50.2 | 33.04 dB | 1.18 / 1.25 / 1.30 ms |
+| FlyHighFG2s | 48.9 | 32.71 dB | 0.64 / 0.70 / 0.76 ms |
+
+Every method measured on the same clips, the tables by metric and region, the charts and the limits of these runs
+are in the [results](https://github.com/getflyhigh/flyhigh-bench/blob/main/docs/RESULTS.md).
 
 ## Build from source
 
