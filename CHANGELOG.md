@@ -5,6 +5,13 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- A nightly build has a version of its own: the next release's with `-nightly.<date>` after it, such as
+  `0.27.0-nightly.20270131`. The pre-release is titled with it and its binaries report it with `+<commit>` after it;
+  they reported the last release's version with `+nightly.<date>.<commit>`. The tag `nightly` and the names of the
+  archives stay.
+
 ## [0.26.0] - 2026-12-21
 
 ### Added

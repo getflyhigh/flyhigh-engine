@@ -1,7 +1,7 @@
-# The pre-release `nightly`: main's archives, rebuilt each night main has moved and its CI is green. The tag `nightly`
-# moves with it, the archives keep their names, and their binaries report the last release's version with
-# +nightly.<date>.<commit> after it. Run from another branch it builds that branch into a draft release
-# `nightly-test` instead, which nobody is notified of.
+# The pre-release `nightly`: main's archives, rebuilt each night main has moved and its CI is green. Its version is
+# the next release's with -nightly.<date> after it: the pre-release is titled with it and the binaries report it with
+# +<commit> after it. The tag `nightly` moves with the build and the archives keep their names. Run from another
+# branch it builds that branch into a draft release `nightly-test` instead, which nobody is notified of.
 name: nightly
 on:
   schedule:
@@ -21,10 +21,17 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
-      suffix: ${{ steps.plan.outputs.suffix }}
+      version: ${{ steps.plan.outputs.version }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/next_version.sh
+            /CHANGELOG.md
+            /Cargo.toml
       - id: plan
         run: |
           if [ "$GITHUB_REF_NAME" = main ]; then
@@ -40,7 +47,7 @@ jobs:
             fi
           fi
           echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          echo "suffix=nightly.$(date -u +%Y%m%d).$(echo "$GITHUB_SHA" | cut -c1-7)" >> "$GITHUB_OUTPUT"
+          echo "version=$(sh tools/next_version.sh)-nightly.$(date -u +%Y%m%d)+$(echo "$GITHUB_SHA" | cut -c1-7)" >> "$GITHUB_OUTPUT"
 
   assets:
     needs: plan
@@ -49,7 +56,7 @@ jobs:
     with:
       ref: ${{ needs.plan.outputs.sha }}
       label: nightly
-      version_suffix: ${{ needs.plan.outputs.suffix }}
+      version: ${{ needs.plan.outputs.version }}
 
   publish:
     name: GitHub pre-release
@@ -58,7 +65,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       SHA: ${{ needs.plan.outputs.sha }}
-      SUFFIX: ${{ needs.plan.outputs.suffix }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,12 +73,17 @@ jobs:
       - name: Text from the changelog
         run: |
           v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          notes=$(awk '/^## \[Unreleased\]/ { p = 1; next } /^## \[/ { p = 0 } p' CHANGELOG.md)
           {
-            echo "\`main\` at $(echo "$SHA" | cut -c1-7), built $(date -u +%Y-%m-%d). The binaries report version \`$v+$SUFFIX\`."
+            echo "\`main\` at $(echo "$SHA" | cut -c1-7). The binaries report version \`$VERSION\`."
             echo "Rebuilt each night \`main\` has changed. The archives keep their names, so a link to one gives the newest."
             echo
-            echo "Since $v:"
-            awk '/^## \[Unreleased\]/ { p = 1; next } /^## \[/ { p = 0 } p' CHANGELOG.md
+            if echo "$notes" | grep -q '^- '; then
+              echo "Since $v:"
+              echo "$notes"
+            else
+              echo "Nothing in the changelog since $v."
+            fi
           } > body.md
       - uses: actions/download-artifact@v4
         with:
@@ -98,11 +110,12 @@ jobs:
               gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" > /dev/null
             fi
           }
+          title="v${VERSION%%+*}"
           if gh release view "$tag" > /dev/null 2>&1; then
             gh release upload "$tag" release-assets/* --clobber
             move_tag
-            gh release edit "$tag" --title Nightly --notes-file body.md "$kind"
+            gh release edit "$tag" --title "$title" --notes-file body.md "$kind"
           else
             move_tag
-            gh release create "$tag" release-assets/* --title Nightly --notes-file body.md --target "$SHA" "$kind"
+            gh release create "$tag" release-assets/* --title "$title" --notes-file body.md --target "$SHA" "$kind"
           fi

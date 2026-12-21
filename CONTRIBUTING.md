@@ -114,8 +114,9 @@ replacement. From 1.0 the three surfaces are stable within a major version; ARCH
 surface mapping and the parity test between them.
 
 Each night that `main` has moved and its CI is green, `.github/workflows/nightly.yml` rebuilds the pre-release
-`nightly` from it: the archives of a release under names that do not change. Their binaries report the last
-release's version with `+nightly.<date>.<commit>` after it.
+`nightly` from it: the archives of a release under names that do not change. Its version is the next release's
+(`tools/next_version.sh`) with `-nightly.<date>` after it, such as `0.27.0-nightly.20270131`: the pre-release is
+titled with it and the binaries report it with `+<commit>` after it.
 
 A release is a pull request:
 

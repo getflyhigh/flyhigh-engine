@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Turn the changelog's Unreleased section into a release: the dated heading, the version in Cargo.toml and Cargo.lock,
 # and the places that quote it. Prints the new version, or nothing when Unreleased has no entries. The version is the
-# one given, else the next minor when Unreleased adds, changes, deprecates or removes something, else the next patch.
+# one given, else the one tools/next_version.sh names.
 # .github/workflows/release-pr.yml runs this on Mondays and opens the pull request; by hand:
 #   sh tools/release_prepare.sh [X.Y.Z]
 set -e
@@ -11,18 +11,7 @@ old=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 notes=$(awk '/^## \[Unreleased\]/ { p = 1; next } /^## \[/ { p = 0 } p' CHANGELOG.md)
 echo "$notes" | grep -q '^- ' || exit 0
 
-new=$1
-if [ -z "$new" ]; then
-  major=${old%%.*}
-  rest=${old#*.}
-  minor=${rest%%.*}
-  patch=${rest#*.}
-  if echo "$notes" | grep -qE '^### (Added|Changed|Deprecated|Removed)'; then
-    new="$major.$((minor + 1)).0"
-  else
-    new="$major.$minor.$((patch + 1))"
-  fi
-fi
+new=${1:-$(sh tools/next_version.sh)}
 echo "$new" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a version: $new" >&2; exit 1; }
 if grep -qF "## [$new]" CHANGELOG.md; then
   echo "the changelog already has $new" >&2
