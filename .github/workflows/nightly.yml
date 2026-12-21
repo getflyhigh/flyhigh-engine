@@ -1,7 +1,9 @@
-# The pre-release `nightly`: main's archives, rebuilt each night main has moved and its CI is green. Its version is
-# the next release's with -nightly.<date> after it: the pre-release is titled with it and the binaries report it with
-# +<commit> after it. The tag `nightly` moves with the build and the archives keep their names. Run from another
-# branch it builds that branch into a draft release `nightly-test` instead, which nobody is notified of.
+# The pre-release `nightly`: main's archives, rebuilt each night main holds something new in what the archives carry
+# and its CI is green. A change to the docs or to the workflows alone makes no nightly, and release.yml removes the
+# pre-release when a release catches up with it. Its version is the next release's with -nightly.<date> after it: the
+# pre-release is titled with it and the binaries report it with +<commit> after it. The tag `nightly` moves with the
+# build and the archives keep their names. Run from another branch it builds that branch into a draft release
+# `nightly-test` instead, which nobody is notified of.
 name: nightly
 on:
   schedule:
@@ -27,19 +29,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /tools/next_version.sh
-            /CHANGELOG.md
-            /Cargo.toml
+          fetch-depth: 0
+          fetch-tags: true
       - id: plan
         run: |
           if [ "$GITHUB_REF_NAME" = main ]; then
-            built=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
-            if [ "$built" = "$GITHUB_SHA" ]; then
-              echo "main has not moved since the last nightly"
-              exit 0
-            fi
+            for since in "$(git describe --tags --abbrev=0 --match 'v[0-9]*')" nightly; do
+              if git rev-parse -q --verify "refs/tags/$since" > /dev/null &&
+                  git diff --quiet "$since" HEAD -- crates shaders models bindings examples/web Cargo.toml Cargo.lock; then
+                echo "nothing in the archives has changed since $since"
+                exit 0
+              fi
+            done
             green=$(gh run list -R "$GITHUB_REPOSITORY" --workflow CI --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
             if [ "$green" = 0 ]; then
               echo "::warning::CI is not green on $GITHUB_SHA: no nightly from it"

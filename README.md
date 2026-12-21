@@ -196,8 +196,8 @@ measure: [performance](docs/performance.md). The numbers are guarded by a baseli
 ## Build from source
 
 Built archives are on the [releases page](https://github.com/getflyhigh/flyhigh-engine/releases): the C library with
-its header, the bindings, the browser module and the models. The pre-release
-[`nightly`](https://github.com/getflyhigh/flyhigh-engine/releases/tag/nightly) there is `main` as of last night.
+its header, the bindings, the browser module and the models. While `main` is ahead of the last release, the
+pre-release `nightly` there is `main` as of last night.
 
 ```
 cargo build --release                                        # engine, C library, CLI, example player

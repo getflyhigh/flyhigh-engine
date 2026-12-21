@@ -113,10 +113,13 @@ JavaScript classes change additively within a minor, and a replaced call stays o
 replacement. From 1.0 the three surfaces are stable within a major version; ARCHITECTURE.md holds the
 surface mapping and the parity test between them.
 
-Each night that `main` has moved and its CI is green, `.github/workflows/nightly.yml` rebuilds the pre-release
-`nightly` from it: the archives of a release under names that do not change. Its version is the next release's
-(`tools/next_version.sh`) with `-nightly.<date>` after it, such as `0.27.0-nightly.20270131`: the pre-release is
-titled with it and the binaries report it with `+<commit>` after it.
+Each night that `main` holds something new in what the archives carry (the crates, the shaders, the models, the
+bindings, the browser example) and its CI is green, `.github/workflows/nightly.yml` rebuilds the pre-release
+`nightly` from it: the archives of a release under names that do not change. A change to the docs or to the
+workflows alone makes no nightly, and a release removes the pre-release it caught up with, so there is one only
+while `main` is ahead of the last release. Its version is the next release's (`tools/next_version.sh`) with
+`-nightly.<date>` after it, such as `0.27.0-nightly.20270131`: the pre-release is titled with it and the binaries
+report it with `+<commit>` after it.
 
 A release is a pull request:
 

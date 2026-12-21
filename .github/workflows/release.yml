@@ -83,3 +83,7 @@ jobs:
           tag_name: ${{ needs.plan.outputs.tag }}
           files: release-assets/*
           body_path: body.md
+      - name: The nightly this release caught up with
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete nightly --yes --cleanup-tag || true
