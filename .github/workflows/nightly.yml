@@ -1,0 +1,108 @@
+# The pre-release `nightly`: main's archives, rebuilt each night main has moved and its CI is green. The tag `nightly`
+# moves with it, the archives keep their names, and their binaries report the last release's version with
+# +nightly.<date>.<commit> after it. Run from another branch it builds that branch into a draft release
+# `nightly-test` instead, which nobody is notified of.
+name: nightly
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-${{ github.ref_name }}
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  plan:
+    name: what to build
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      suffix: ${{ steps.plan.outputs.suffix }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - id: plan
+        run: |
+          if [ "$GITHUB_REF_NAME" = main ]; then
+            built=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" --jq .object.sha 2>/dev/null || true)
+            if [ "$built" = "$GITHUB_SHA" ]; then
+              echo "main has not moved since the last nightly"
+              exit 0
+            fi
+            green=$(gh run list -R "$GITHUB_REPOSITORY" --workflow CI --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+            if [ "$green" = 0 ]; then
+              echo "::warning::CI is not green on $GITHUB_SHA: no nightly from it"
+              exit 0
+            fi
+          fi
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "suffix=nightly.$(date -u +%Y%m%d).$(echo "$GITHUB_SHA" | cut -c1-7)" >> "$GITHUB_OUTPUT"
+
+  assets:
+    needs: plan
+    if: needs.plan.outputs.sha != ''
+    uses: ./.github/workflows/assets.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      label: nightly
+      version_suffix: ${{ needs.plan.outputs.suffix }}
+
+  publish:
+    name: GitHub pre-release
+    needs: [plan, assets]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      SUFFIX: ${{ needs.plan.outputs.suffix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+      - name: Text from the changelog
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          {
+            echo "\`main\` at $(echo "$SHA" | cut -c1-7), built $(date -u +%Y-%m-%d). The binaries report version \`$v+$SUFFIX\`."
+            echo "Rebuilt each night \`main\` has changed. The archives keep their names, so a link to one gives the newest."
+            echo
+            echo "Since $v:"
+            awk '/^## \[Unreleased\]/ { p = 1; next } /^## \[/ { p = 0 } p' CHANGELOG.md
+          } > body.md
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - run: ls -la release-assets
+      - name: Publish
+        run: |
+          if [ "$GITHUB_REF_NAME" = main ]; then
+            tag=nightly
+            kind=--prerelease
+          else
+            tag=nightly-test
+            kind=--draft
+          fi
+          # a lightweight tag: the plan job compares its commit with main's. A draft has no tag
+          move_tag() {
+            if [ "$tag" != nightly ]; then
+              return
+            fi
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > /dev/null 2>&1; then
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" -f sha="$SHA" -F force=true > /dev/null
+            else
+              gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" > /dev/null
+            fi
+          }
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --clobber
+            move_tag
+            gh release edit "$tag" --title Nightly --notes-file body.md "$kind"
+          else
+            move_tag
+            gh release create "$tag" release-assets/* --title Nightly --notes-file body.md --target "$SHA" "$kind"
+          fi

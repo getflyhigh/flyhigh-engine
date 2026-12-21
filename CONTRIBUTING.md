@@ -113,15 +113,24 @@ JavaScript classes change additively within a minor, and a replaced call stays o
 replacement. From 1.0 the three surfaces are stable within a major version; ARCHITECTURE.md holds the
 surface mapping and the parity test between them.
 
-Checklist for a release:
+Each night that `main` has moved and its CI is green, `.github/workflows/nightly.yml` rebuilds the pre-release
+`nightly` from it: the archives of a release under names that do not change. Their binaries report the last
+release's version with `+nightly.<date>.<commit>` after it.
 
-1. `cargo test --release` and `-- --ignored` green locally and in CI; `python tools/baseline.py --check` on the rig
-   with no regression, or the regression explained in the changelog.
-2. `CHANGELOG.md`: move Unreleased to the version with the date; `docs/platforms.md` dated for anything re-measured.
-3. The version in the workspace `Cargo.toml` (every crate inherits it); `cargo build --release` once more.
-4. Tag `vX.Y.Z` and push the tag: `.github/workflows/release.yml` builds the C library with the header, the bindings
-   and the models for Windows (with the DXC compiler), Linux and macOS, the browser module, and publishes the GitHub
-   release. crates.io and npm are published by hand until the accounts exist.
+A release is a pull request:
+
+1. On Mondays `.github/workflows/release-pr.yml` runs `tools/release_prepare.sh`: the changelog's Unreleased section
+   becomes the next version with the date (the next minor when it adds, changes, deprecates or removes something,
+   the next patch when it only fixes), and the number goes into the workspace `Cargo.toml` (every crate inherits
+   it), `Cargo.lock` and the places that quote it. The result is the branch `release/next` and a pull request with
+   that section as its text. Run the workflow by hand for a release on another day, or to choose the version.
+2. Before merging it: `cargo test --release` and `-- --ignored` green in CI and on a real GPU;
+   `python tools/baseline.py --check` on the rig with no regression, or the regression explained in the changelog;
+   `docs/platforms.md` dated for anything re-measured.
+3. Merging it is the release: `.github/workflows/release.yml` tags `vX.Y.Z`, builds the C library with the header,
+   the bindings and the models for Windows (with the DXC compiler), Linux and macOS, the browser module, and
+   publishes the GitHub release with the changelog's section as its text. A version tag pushed by hand does the
+   same. crates.io and npm are published by hand until the accounts exist.
 
 ## Conduct and security
 

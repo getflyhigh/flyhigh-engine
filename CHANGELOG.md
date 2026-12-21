@@ -18,6 +18,10 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   convs and the frame times stay within 1%.
   `FH_PATCH=1 flyhigh-dev microbench` times it against `tiled`. The fixed routing (`FH_NO_AUTOTUNE=1`) is unchanged.
 
+- Nightly builds: the pre-release `nightly` is rebuilt from `main` each night it has changed, with the archives of a
+  release under names that do not change. Its binaries report the last release's version with
+  `+nightly.<date>.<commit>` after it.
+
 ### Changed
 
 - The Winograd 3x3 convolutions keep their transformed input tiles in f16 on the f16 path (they were f32), halving

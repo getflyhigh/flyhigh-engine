@@ -1,0 +1,63 @@
+# The weekly release, prepared. On Mondays tools/release_prepare.sh turns the changelog's Unreleased section into the
+# next version on the branch release/next, and the pull request for it is opened, or refreshed, with that section as
+# its text. Merging the pull request is the release (release.yml). While Unreleased is empty nothing happens.
+name: release pull request
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: the version, instead of the next minor or patch the changelog asks for (X.Y.Z)
+        type: string
+        default: ""
+
+concurrency:
+  group: release-pr
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  prepare:
+    name: prepare
+    if: github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The version and its changes
+        id: bump
+        run: |
+          v=$(sh tools/release_prepare.sh "$VERSION")
+          if [ -z "$v" ]; then
+            echo "Unreleased is empty: nothing to release"
+            exit 0
+          fi
+          awk -v v="$v" 'index($0, "## [" v "]") == 1 { p = 1; next } /^## \[/ { p = 0 } p' CHANGELOG.md > "$RUNNER_TEMP/body.md"
+          {
+            echo
+            echo "Merging this pull request publishes v$v: the tag, the archives and the release text are made from it."
+          } >> "$RUNNER_TEMP/body.md"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: The branch and the pull request
+        if: steps.bump.outputs.version != ''
+        env:
+          V: ${{ steps.bump.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -B release/next
+          git commit -q -am "v$V"
+          git push -q --force origin release/next
+          if [ -n "$(gh pr list --head release/next --base main --state open --json number --jq '.[].number')" ]; then
+            gh pr edit release/next --title "v$V" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head release/next --title "v$V" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          # a pull request opened by a workflow starts no checks of its own
+          gh workflow run CI --ref release/next

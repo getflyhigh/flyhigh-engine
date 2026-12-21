@@ -1,0 +1,116 @@
+# The archives a release carries, built from one commit: the C library with its header and the tier-2 bindings for
+# Windows, Linux and macOS, the browser module, and the model files. release.yml and nightly.yml call this and
+# publish what it uploads.
+name: assets
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: the commit, tag or branch to build
+        type: string
+        required: true
+      label:
+        description: the name in the archives, flyhigh-<label>-<platform> (a version tag, or nightly)
+        type: string
+        required: true
+      version_suffix:
+        description: build metadata for the version the binaries report (X.Y.Z+<suffix>); empty for a release
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  LABEL: ${{ inputs.label }}
+  VERSION_SUFFIX: ${{ inputs.version_suffix }}
+
+jobs:
+  native:
+    name: C library (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: windows-x86_64, lib: flyhigh.dll, implib: flyhigh.dll.lib }
+          # an older release than the newest: the library asks for the glibc it was built with
+          - { os: ubuntu-22.04, name: linux-x86_64, lib: libflyhigh.so }
+          - { os: macos-latest, name: macos-arm64, lib: libflyhigh.dylib }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: version of a build between releases
+        if: inputs.version_suffix != ''
+        shell: bash
+        run: sh tools/version_suffix.sh "$VERSION_SUFFIX"
+      - run: cargo build --release -p flyhigh-capi -p flyhigh-cli
+      - name: stage
+        shell: bash
+        run: |
+          set -e
+          d=flyhigh-${LABEL}-${{ matrix.name }}
+          mkdir -p "$d/lib" "$d/include" "$d/bindings/python" "$d/bindings/cpp" "$d/models"
+          cp target/release/${{ matrix.lib }} "$d/lib/"
+          if [ -n "${{ matrix.implib }}" ]; then cp target/release/${{ matrix.implib }} "$d/lib/"; fi
+          cp target/release/flyhigh-dev* "$d/" 2>/dev/null || true
+          cp crates/flyhigh-capi/include/flyhigh.h "$d/include/"
+          cp bindings/python/flyhigh.py "$d/bindings/python/"
+          cp bindings/cpp/flyhigh.hpp "$d/bindings/cpp/"
+          cp models/graph.json models/flyhighfg.json models/flyhighfg.bin models/models.json models/WEIGHTS_LICENSE.md "$d/models/"
+          mkdir -p "$d/models/flyhighfg2" && cp models/flyhighfg2/graph.json models/flyhighfg2/flyhighfg.json models/flyhighfg2/flyhighfg.bin "$d/models/flyhighfg2/"
+          mkdir -p "$d/models/flyhighfg2s" && cp models/flyhighfg2s/graph.json models/flyhighfg2s/flyhighfg.json models/flyhighfg2s/flyhighfg.bin "$d/models/flyhighfg2s/"
+          cp LICENSE NOTICE README.md "$d/"
+          cp docs/api-c.md "$d/API.md"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            # the DX12 backend compiles its kernels through these (docs/platforms.md); beside the library for hosts
+            # and beside flyhigh-dev for the tools, their licences at the root with ours (NOTICE names them)
+            sh tools/fetch_dxc.sh "$d/lib"
+            mv "$d/lib/LICENSE-dxcompiler.txt" "$d/lib/LICENSE-dxil.txt" "$d/"
+            cp "$d/lib/dxcompiler.dll" "$d/lib/dxil.dll" "$d/"
+          fi
+          if [ "${{ runner.os }}" = "Windows" ]; then 7z a "$d.zip" "$d" > /dev/null; else tar czf "$d.tar.gz" "$d"; fi
+          ls -la flyhigh-*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            flyhigh-*.zip
+            flyhigh-*.tar.gz
+
+  web:
+    name: browser module
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: version of a build between releases
+        if: inputs.version_suffix != ''
+        run: sh tools/version_suffix.sh "$VERSION_SUFFIX"
+      - run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
+      - run: sh tools/build_web.sh
+      - name: stage
+        run: |
+          set -e
+          d=flyhigh-${LABEL}-web
+          mkdir -p "$d/pkg" "$d/models" "$d/example"
+          cp examples/web/pkg/flyhigh_web.js examples/web/pkg/flyhigh_web_bg.wasm examples/web/pkg/flyhigh_web.d.ts examples/web/pkg/adapters.js "$d/pkg/"
+          cp models/graph.json models/flyhighfg.json models/flyhighfg.bin models/models.json models/WEIGHTS_LICENSE.md "$d/models/"
+          mkdir -p "$d/models/flyhighfg2" && cp models/flyhighfg2/graph.json models/flyhighfg2/flyhighfg.json models/flyhighfg2/flyhighfg.bin "$d/models/flyhighfg2/"
+          mkdir -p "$d/models/flyhighfg2s" && cp models/flyhighfg2s/graph.json models/flyhighfg2s/flyhighfg.json models/flyhighfg2s/flyhighfg.bin "$d/models/flyhighfg2s/"
+          cp examples/web/parity.html examples/web/main.js examples/web/README.md "$d/example/"
+          cp docs/api-js.md "$d/API.md"
+          cp LICENSE NOTICE README.md "$d/"
+          tar czf "$d.tar.gz" "$d"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: flyhigh-*.tar.gz
