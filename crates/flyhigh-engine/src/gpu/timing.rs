@@ -189,10 +189,10 @@ impl Gpu {
 
     /// The GPU time of `plan` for a test against `budget_ms`: batches of `batch` runs submitted back to back until the
     /// best run fits the budget or, after `ramp_ms` of GPU time, a batch improves it by less than 2 %; the best run,
-    /// NaN when the device cannot time. A GPU that idled runs at lower clocks for a few hundred milliseconds of load,
-    /// several times slower, and a time within the budget there only shrinks once they are up. Without timestamp
-    /// queries a batch is timed by the host's clock `now` (milliseconds) instead (`wall_batch`); NaN when it gives
-    /// none. `budget_timing` takes the same steps one at a time.
+    /// NaN when the device cannot time or is lost. A GPU that idled runs at lower clocks for a few hundred
+    /// milliseconds of load, several times slower, and a time within the budget there only shrinks once they are up.
+    /// Without timestamp queries a batch is timed by the host's clock `now` (milliseconds) instead (`wall_batch`); NaN
+    /// when it gives none. `budget_timing` takes the same steps one at a time.
     pub async fn time_for_budget_ms_async(
         &self,
         plan: &[Step],
@@ -581,6 +581,11 @@ impl BudgetTiming {
     /// run of it ahead of the host's other work. On a device without timestamp queries a step times a whole batch by
     /// the clock `now` and waits for it: the clock has to see the runs back to back.
     pub fn step(&mut self, gpu: &Gpu, plan: &[Step], ahead: usize, now: &dyn Fn() -> f64) -> Timing {
+        // a lost device is no longer polled, so the runs it holds never come back: the timing ends without a time
+        if gpu.lost_reason().is_some() {
+            self.runs = None;
+            return Timing::Done(f64::NAN);
+        }
         if !gpu.timestamps {
             #[cfg(not(target_arch = "wasm32"))]
             let runs = pollster::block_on(gpu.wall_batch(plan, self.batch, now));
@@ -593,9 +598,7 @@ impl BudgetTiming {
             return self.apply(runs);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if gpu.lost_reason().is_none() {
-            let _ = gpu.device.poll(wgpu::PollType::Poll);
-        }
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
         let runs = self.runs.get_or_insert_with(|| BatchRuns::new(gpu, self.batch));
         match runs.step(gpu, plan, self.batch, ahead) {
             BatchStep::Pending => Timing::Waiting,

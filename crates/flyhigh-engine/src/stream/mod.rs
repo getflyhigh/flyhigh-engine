@@ -1125,6 +1125,7 @@ impl Stream {
         let (pair, mid) = self.measure_steps(gpu)?;
         let pair_ms = gpu.time_for_budget_ms_async(&pair, PRECISE_PROBE_RUNS, 0.0, PRECISE_PROBE_RAMP_MS, now).await;
         let mid_ms = gpu.time_for_budget_ms_async(&mid, PRECISE_PROBE_RUNS, 0.0, 0.0, now).await;
+        gpu.not_lost()?;
         Ok(self.measured(gpu, pair_ms, mid_ms))
     }
 
@@ -1177,6 +1178,7 @@ impl Stream {
             Timing::Waiting => Progress::Waiting,
             Timing::Working => Progress::Working,
             Timing::Done(ms) => {
+                gpu.not_lost()?;
                 if let Some(mid) = m.mid.take() {
                     m.steps = mid;
                     m.pair_ms = ms;
@@ -1318,6 +1320,7 @@ impl Stream {
             Timing::Waiting => Progress::Waiting,
             Timing::Working => Progress::Working,
             Timing::Done(ms) => {
+                gpu.not_lost()?;
                 w.timing = None;
                 w.settle = Some(ms);
                 Progress::Working

@@ -20,11 +20,16 @@ impl Gpu {
     }
     /// A lost device is reported here, not as a later map error (and not as wgpu's fatal error on the wait).
     pub fn wait_idle(&self) -> Result<()> {
-        if let Some(why) = self.lost_reason() {
-            anyhow::bail!("the GPU device is lost: {why}");
-        }
+        self.not_lost()?;
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).context("device poll")?;
         Ok(())
+    }
+    /// For a call that would go on with what a lost device did not give: a timing on it ends without a time.
+    pub(crate) fn not_lost(&self) -> Result<()> {
+        match self.lost_reason() {
+            Some(why) => anyhow::bail!("the GPU device is lost: {why}"),
+            None => Ok(()),
+        }
     }
     pub fn readback(&self, buf: &super::memory::Buffer, n: usize) -> Vec<f32> {
         let stage = self.device.create_buffer(&wgpu::BufferDescriptor {

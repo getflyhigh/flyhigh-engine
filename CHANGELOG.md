@@ -145,6 +145,10 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   buffer is returned when the read-back is dropped or fails.
 - A Stream in realtime mode given `cadence: true`, which only video mode uses, lost the rule of `held_frames` that
   shows the first change after a held frame as drawn.
+- A timing on a device that was lost while it ran never ended, one core busy: a lost device is no longer polled, so the
+  runs it held were waited for without end. `time_for_budget_ms_async` and `BudgetTiming::step` now end without a time
+  (NaN), and a stream's `warm_up`, `warm_up_step`, `settle_precise`, `measure_costs` and `measure_costs_step` fail with
+  the loss (#136).
 
 ## [0.26.0] - 2026-12-21
 
