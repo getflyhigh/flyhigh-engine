@@ -125,7 +125,6 @@ const LOOPS_NEED_THE_GUARD: &[&str] = &[
     "gm_box_v",
     "gm_stats",
     "keep_static_age",
-    "keep_static_age_tex",
 ];
 
 /// Kernels with counted loops that keep the guard all the same: without it a compiler rounds their sums differently
@@ -157,6 +156,7 @@ const BITS_NEED_THE_GUARD: &[&str] = &[
 const FILLS_ITS_WORKGROUP_MEMORY: &[&str] = &[
     "tex_down_sep",
     "keep_static_change_pin",
+    "keep_static_age_tex",
     "gmatch",
     "photo_stats",
     "tconv",
@@ -344,6 +344,32 @@ fn kernel_name(name: &str) -> Option<&'static str> {
         .find(|k| *k == name)
 }
 
+/// Static protection's age pass on the fast path. With `ring` its 3 x 3 test reads the workgroup's pixels from workgroup
+/// memory (keep_static_age_ring.wgsl), which a native session takes: the output is the same, with fewer texture reads.
+/// A browser zeroes workgroup memory before every workgroup, and where its WGSL goes through wgpu's HLSL one invocation
+/// writes those zeros while the rest wait, so a browser keeps the test that reads the textures.
+fn age_tex_source(ring: bool) -> String {
+    let src = shader!("keep_static_age_tex.wgsl");
+    if !ring {
+        return src.to_string();
+    }
+    let from_textures = concat!(
+        "fn stage(wid: vec3<u32>, li: u32) {}\n",
+        "fn textured(gid: vec3<u32>, lid: vec3<u32>, t: vec2<i32>, hi: vec2<i32>) -> bool { return textured_at(t, hi); }\n"
+    );
+    assert!(src.contains(from_textures), "keep_static_age_tex.wgsl's test");
+    src.replace(from_textures, shader!("keep_static_age_ring.wgsl"))
+}
+
+/// `kernel_source` for a device on the f32 path (`f32`) or with shader-f16, before `shader_f32` rewrites it. The bindings
+/// are the same in both.
+fn kernel_source_for(name: &str, f32: bool) -> Option<(String, &'static str)> {
+    match name {
+        "gmatch" if f32 => Some((shader!("gmatch.wgsl").to_string(), "main")),
+        _ => kernel_source(name),
+    }
+}
+
 pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
     fn plain(src: &str, ep: &'static str) -> Option<(String, &'static str)> {
         Some((src.to_string(), ep))
@@ -386,7 +412,7 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         "tex_down_sep" => plain(shader!("tex_down_sep.wgsl"), "main"),
         "tex_down_h" => plain(shader!("tex_down_h.wgsl"), "main"),
         "tex_down_v" => plain(shader!("tex_down_v.wgsl"), "main"),
-        "keep_static_age_tex" => plain(shader!("keep_static_age_tex.wgsl"), "main"),
+        "keep_static_age_tex" => Some((age_tex_source(cfg!(not(target_arch = "wasm32"))), "main")),
         "age_tiles" => plain(shader!("age_tiles.wgsl"), "main"),
         "keep_static_age" => plain(shader!("keep_static_age.wgsl"), "age"),
         "keep_static_lock" => plain(shader!("keep_static_lock.wgsl"), "main"),
@@ -435,7 +461,7 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         "skreduce" => plain(shader!("splitk_reduce.wgsl"), "main"),
         "wino4_in" => plain(shader!("wino4_in.wgsl"), "main"),
         "static_mask_bits" => plain(shader!("static_mask_bits.wgsl"), "main"),
-        "gmatch" => plain(shader!("gmatch.wgsl"), "main"),
+        "gmatch" => plain(shader!("gmatch_f16.wgsl"), "main"),
         "wino4_out" => plain(shader!("wino4_out.wgsl"), "main"),
         "wino_gemm" => plain(WINO_GEMM, "main"),
         "wino_gemm64" => {
@@ -516,7 +542,7 @@ impl Gpu {
         if let Some(p) = self.p.borrow().get(name) {
             return p.clone();
         }
-        let (src, ep) = kernel_source(name).unwrap_or_else(|| panic!("unknown kernel {name}"));
+        let (src, ep) = kernel_source_for(name, self.f32_mode).unwrap_or_else(|| panic!("unknown kernel {name}"));
         #[cfg(not(target_arch = "wasm32"))]
         let t0 = std::time::Instant::now();
         // a name outside the lists the loop test walks keeps the guard
@@ -536,7 +562,7 @@ impl Gpu {
     /// `createComputePipelineAsync` all at once: the browser compiles them in parallel off the thread that composites
     /// the page, and the engine's own creation of the same pipelines then finds them in its cache.
     pub fn kernel_wgsl(&self, name: &str) -> Option<(String, &'static str)> {
-        let (src, ep) = kernel_source(kernel_name(name)?)?;
+        let (src, ep) = kernel_source_for(kernel_name(name)?, self.f32_mode)?;
         Some((if self.f32_mode { shader_f32(&src) } else { src }, ep))
     }
 
@@ -704,8 +730,10 @@ mod tests {
         let kernels = super::KERNELS.iter().chain(crate::gmhs::PIPES.iter().map(|(k, _, _)| k));
         let mut wrong = Vec::new();
         for name in kernels.chain(crate::hdr::KERNELS) {
-            let (src, _) = super::kernel_source(name).unwrap();
-            match (counted_loops_only(&src), super::LOOPS_NEED_THE_GUARD.contains(name)) {
+            let counted = [false, true]
+                .iter()
+                .try_for_each(|f32| counted_loops_only(&super::kernel_source_for(name, *f32).unwrap().0));
+            match (counted, super::LOOPS_NEED_THE_GUARD.contains(name)) {
                 (Err(e), false) => wrong.push(format!("{name} needs the loop guard: {e}")),
                 (Ok(()), true) => wrong.push(format!("{name} has counted loops only and is on the list")),
                 _ => {}
@@ -727,55 +755,89 @@ mod tests {
         }
     }
 
+    /// What is wrong with a kernel's source on the f32 path or with shader-f16.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn invalid(name: &str, (src, ep): (String, &str), f32: bool) -> Option<String> {
+        use wgpu::naga::front::wgsl::{Frontend, Options};
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        // tensor cores need the f16 path (`caps_of`)
+        let coop = src.contains("enable wgpu_cooperative_matrix;");
+        if f32 && coop {
+            return None;
+        }
+        let src = if f32 { super::shader_f32(&src) } else { src };
+        let mut caps = Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+        caps.set(Capabilities::SHADER_FLOAT16, !f32);
+        caps.set(Capabilities::COOPERATIVE_MATRIX, coop);
+        let mut options = Options::new();
+        options.capabilities = caps;
+        let module = Frontend::new_with_options(options).parse(&src).map_err(|e| e.emit_to_string(&src));
+        let checked = module.and_then(|m| {
+            Validator::new(ValidationFlags::all(), caps).validate(&m).map_err(|e| e.emit_to_string(&src))?;
+            Ok(m.entry_points.iter().any(|e| e.name == ep))
+        });
+        match checked {
+            Ok(true) => None,
+            Ok(false) => Some(format!("{name} (f32 {f32}): no entry point {ep}")),
+            Err(e) => Some(format!("{name} (f32 {f32}): {e}")),
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn every_kernel_validates_in_the_precisions_it_runs_in() {
-        use wgpu::naga::front::wgsl::{Frontend, Options};
-        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
         let kernels = super::KERNELS.iter().chain(crate::gmhs::PIPES.iter().map(|(k, _, _)| k));
         let mut failed = Vec::new();
         for name in kernels.chain(crate::hdr::KERNELS) {
-            let (src, ep) = super::kernel_source(name).unwrap();
-            // tensor cores need the f16 path (`caps_of`)
-            let coop = src.contains("enable wgpu_cooperative_matrix;");
-            for f32 in [false, true].into_iter().filter(|&f32| !(f32 && coop)) {
-                let src = if f32 { super::shader_f32(&src) } else { src.clone() };
-                let mut caps = Capabilities::SHADER_FLOAT16_IN_FLOAT32;
-                caps.set(Capabilities::SHADER_FLOAT16, !f32);
-                caps.set(Capabilities::COOPERATIVE_MATRIX, coop);
-                let mut options = Options::new();
-                options.capabilities = caps;
-                let module = Frontend::new_with_options(options).parse(&src).map_err(|e| e.emit_to_string(&src));
-                let checked = module.and_then(|m| {
-                    Validator::new(ValidationFlags::all(), caps).validate(&m).map_err(|e| e.emit_to_string(&src))?;
-                    Ok(m.entry_points.iter().any(|e| e.name == ep))
-                });
-                match checked {
-                    Ok(true) => {}
-                    Ok(false) => failed.push(format!("{name} (f32 {f32}): no entry point {ep}")),
-                    Err(e) => failed.push(format!("{name} (f32 {f32}): {e}")),
-                }
+            for f32 in [false, true] {
+                failed.extend(invalid(name, super::kernel_source_for(name, f32).unwrap(), f32));
             }
         }
+        // the browser's shape of the age pass, which no native session compiles
+        for f32 in [false, true] {
+            failed.extend(invalid("keep_static_age_tex in a browser", (super::age_tex_source(false), "main"), f32));
+        }
         assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+
+    /// The bytes of workgroup memory a source declares.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn workgroup_memory(name: &str, src: &str) -> u32 {
+        use wgpu::naga;
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
+        let shared = m.global_variables.iter().filter(|(_, g)| g.space == naga::AddressSpace::WorkGroup);
+        shared.map(|(_, g)| m.types[g.ty].inner.size(m.to_ctx())).sum()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_age_pass_takes_its_ring_only_outside_a_browser() {
+        let (browser, native) = (super::age_tex_source(false), super::age_tex_source(true));
+        assert_eq!(super::kernel_source("keep_static_age_tex").unwrap().0, native);
+        let bytes = |src: &str| workgroup_memory("keep_static_age_tex", src);
+        assert!(bytes(&browser) < 256 && bytes(&native) > 2 * 340 * 4);
+    }
+
+    // f16 keys only where the device has the type, and either match within WebGPU's default 16 KiB of workgroup memory
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_global_match_fits_in_workgroup_memory_in_both_precisions() {
+        let source = |f32| super::kernel_source_for("gmatch", f32).unwrap().0;
+        assert!(source(false).contains("array<vec4<f16>, 544>") && source(true).contains("array<vec4<f32>, 544>"));
+        for src in [source(false), super::shader_f32(&source(true))] {
+            let shared = workgroup_memory("gmatch", &src);
+            assert!(shared <= 16384, "{shared} bytes of workgroup memory");
+        }
     }
 
     // the patch kernels stay within WebGPU's default 16 KiB of workgroup memory, in both precisions
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn patch_kernels_fit_in_workgroup_memory() {
-        use wgpu::naga;
         for k in ["tconvp", "tconvps2", "tconvp8", "tconvp8s2", "tconvp32", "tconvp32s2"] {
             let (src, _) = super::kernel_source(k).unwrap();
             for src in [src.clone(), super::shader_f32(&src)] {
-                let m =
-                    naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{k}: {}", e.emit_to_string(&src)));
-                let shared: u32 = m
-                    .global_variables
-                    .iter()
-                    .filter(|(_, g)| g.space == naga::AddressSpace::WorkGroup)
-                    .map(|(_, g)| m.types[g.ty].inner.size(m.to_ctx()))
-                    .sum();
+                let shared = workgroup_memory(k, &src);
                 assert!(shared <= 16384, "{k}: {shared} bytes of workgroup memory");
             }
         }

@@ -16,7 +16,33 @@ pub fn list_adapters(backends: Option<wgpu::Backends>) -> Vec<wgpu::AdapterInfo>
         desc.backends = b;
     }
     let b = desc.backends;
-    pollster::block_on(wgpu::Instance::new(desc).enumerate_adapters(b)).iter().map(|a| a.get_info()).collect()
+    pollster::block_on(instance(desc).enumerate_adapters(b)).iter().map(|a| a.get_info()).collect()
+}
+
+fn instance(desc: wgpu::InstanceDescriptor) -> wgpu::Instance {
+    #[cfg(windows)]
+    stay_loaded();
+    wgpu::Instance::new(desc)
+}
+
+/// Keeps the module the engine is linked into (a host's `flyhigh.dll`) in the process for good. A backend leaves
+/// behind what outlives its instance: wgpu's GL one a thread that destroys its hidden window after the instance is
+/// dropped and a window class whose procedure is in this module, the drivers threads of their own. `FreeLibrary` under
+/// any of them takes the process down.
+#[cfg(windows)]
+fn stay_loaded() {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::System::LibraryLoader::{
+        GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
+    };
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let here = PCWSTR(stay_loaded as *const () as *const u16);
+        let mut module = HMODULE::default();
+        let flags = GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
+        let _ = unsafe { GetModuleHandleExW(flags, here, &mut module) };
+    });
 }
 
 /// What names a GPU across APIs and processes: the LUID (Windows: DXGI's, and Vulkan's `deviceLUID`) and Vulkan's
@@ -172,7 +198,7 @@ pub fn adapter_order(opts: &EngineOptions) -> Result<Vec<AdapterEntry>> {
         desc.backends = b;
     }
     let backends = desc.backends;
-    let instance = wgpu::Instance::new(desc);
+    let instance = instance(desc);
     let all = pollster::block_on(instance.enumerate_adapters(backends));
     let order = if is_default(opts.adapter.as_deref()) {
         let first = pollster::block_on(instance.request_adapter(&request_options(opts))).ok();
@@ -287,7 +313,7 @@ impl Gpu {
             desc.backend_options.dx12.shader_compiler = super::dxc::choose(opts.dxc_path.as_deref());
         }
         let backends = desc.backends;
-        let instance = wgpu::Instance::new(desc);
+        let instance = instance(desc);
         let default = is_default(opts.adapter.as_deref());
         let mut next: VecDeque<wgpu::Adapter> = match opts.adapter.as_deref() {
             Some(sel) if !default => pick_adapters(instance.enumerate_adapters(backends).await, sel)?.into(),

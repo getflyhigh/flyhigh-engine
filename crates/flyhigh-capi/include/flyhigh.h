@@ -293,7 +293,7 @@ typedef struct FhPacerOptions {
     uint32_t motion_adaptive;                     /* 1 (default) = fewer mids on fast scenes */
     double   min_present_interval_ms;             /* the host's present spacing limit (0; Firefox 7) */
     double   playback_rate;                       /* media seconds per wall second (1) */
-    double   mid_cost_seed_ms, pair_cost_seed_ms; /* assumed GPU costs until measured (10, 4) */
+    double   mid_cost_seed_ms, pair_cost_seed_ms; /* GPU costs the delay assumes until measured (10, 4) */
     uint32_t gpu_timestamps;                      /* 1 (default) = the host measures GPU time, probes make sense */
     uint32_t low_latency;                         /* 1 = games: the least presentation delay that still fits the work */
     double   spread;                              /* ABI 1.4, low_latency: share of an interval the in-betweens take
@@ -304,8 +304,9 @@ typedef struct FhPacerOptions {
                                                      (default) fast: the least delay, the pictures as uneven as the
                                                      frames; 1 even: an even grid, about a source interval more delay */
     uint32_t half_rate;                           /* ABI 1.15, low_latency: auto for a source near half the display's
-                                                     rate, 0 (default) smooth: x2 kept, with the in-betweens the ticks
-                                                     have room for; 1 fast: x1 kept, the least delay */
+                                                     rate or in bursts over it, 0 (default) smooth: x2 kept, with the
+                                                     in-betweens the ticks have room for; 1 fast: x1 kept, the least
+                                                     delay */
     uint32_t timestamps;                          /* ABI 1.15: what pts is, 0 (default) content: the moment the picture
                                                      shows; 1 arrival: the moment the frame came, the pacer works out
                                                      the moment it shows (a capture host that cannot tell whether the

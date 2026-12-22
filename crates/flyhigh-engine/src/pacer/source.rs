@@ -286,8 +286,13 @@ impl SourceEstimator {
         }
         let recent_ms = trimmed_mean(self.recent.iter().copied());
         // outliers stay in the window while undecided: dropping them biases short / long pairs to the long half
-        let outside =
-            self.samples.len() >= 8 && ((recent_ms - self.decoded_ms) / self.decoded_ms).abs() > TRANSITION_TOLERANCE;
+        let off = |ms: f64| (ms - self.decoded_ms) / self.decoded_ms;
+        // a pause fills the window of a quick source and is no slower rate: the others have to say so too
+        let longest = self.recent.iter().copied().fold(0.0, f64::max);
+        let others = self.recent.len() - 1;
+        let paused =
+            recent_ms > self.decoded_ms && others > 0 && off((span - longest) / others as f64) <= TRANSITION_TOLERANCE;
+        let outside = self.samples.len() >= 8 && off(recent_ms).abs() > TRANSITION_TOLERANCE && !paused;
         if outside {
             let direction = if recent_ms > self.decoded_ms { 1 } else { -1 };
             let t = &mut self.transition;

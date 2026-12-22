@@ -144,10 +144,15 @@ impl PanRepair {
         gpu.queue.write_buffer(
             self.phase.raw(),
             self.phase.offset(),
-            bytemuck::cast_slice(&[t, age.map_or(0.0, |a| a.scale), 0.0, 0.0]),
+            bytemuck::cast_slice(&[t, age.map_or(0.0, |a| a.scale), age.map_or(0.0, |a| cell_shift(w, a.w)), 0.0]),
         );
         clone_step(step)
     }
+}
+
+/// The shift from a frame coordinate to the age plane's: 1 where the protection's 2 x 2 cells halve the plane.
+fn cell_shift(frame_w: u32, plane_w: u32) -> f32 {
+    (frame_w.div_ceil(32) * 32 / plane_w.max(1)).trailing_zeros() as f32
 }
 
 fn step(

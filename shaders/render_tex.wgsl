@@ -16,11 +16,13 @@ struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, f0: u32, v0: u3
 @group(0) @binding(11) var<storage, read> pin: array<u32>;   // pin_stats.wgsl
 @group(0) @binding(12) var<storage, read> photo: array<f32>;   // photo_stats.wgsl
 
-// what the render compares and writes: SDR frames as they are; HDR frames get hdr_render.wgsl's (hdr.rs)
+// what the render compares and writes: SDR frames as they are; HDR frames get hdr_render.wgsl's (hdr.rs). A fade's
+// gain and offset are measured on what `ana` gives: `relit` takes a sample and that, relit, which here is the sample's
 fn ana(c: vec3<f32>) -> vec3<f32> { return c; }
 fn lim(c: vec3<f32>) -> vec3<f32> { return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)); }
 fn add_res(c: vec3<f32>, r: vec3<f32>) -> vec3<f32> { return c + r; }
 fn pix(c: vec3<f32>) -> vec4<f32> { return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0); }
+fn relit(c: vec3<f32>, a: vec3<f32>) -> vec3<f32> { return a; }
 
 // motion and visibility are read this many quarter cells in from the border, where the network's own are unreliable
 const EDGE_Q: f32 = 4.0;
@@ -136,6 +138,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let n = wa * ka + wb * kb; wa = wa * ka / n; wb = wb * kb / n; r_k = r_k * min(ka, kb);
     }
     var ca = sample(tex_a, gxa, gya); var cb = sample(tex_b, gxb, gyb);
+    var aa = ana(ca); var ab = ana(cb);
     // bit 8: under a change of light over the whole picture (photo_stats.wgsl) both warped sources are relit to the
     // phase's light, so the pick and the mix follow the fade and the sources differ only by what moved
     var flat = 0.0;
@@ -144,11 +147,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let e = photo[6];
         if (e > 0.0) {
             let g = vec3<f32>(photo[0], photo[1], photo[2]); let o = vec3<f32>(photo[3], photo[4], photo[5]);
-            ca = lim(mix(ca, g * ca + o, pp.t * e));
-            cb = lim(mix(cb, (cb - o) / g, (1.0 - pp.t) * e));
+            aa = lim(mix(aa, g * aa + o, pp.t * e));
+            ab = lim(mix(ab, (ab - o) / g, (1.0 - pp.t) * e));
+            ca = relit(ca, aa); cb = relit(cb, ab);
         }
     }
-    let aa = ana(ca); let ab = ana(cb);
     var stillw = 0.0;
     if ((pp.decisive & 2u) != 0u) {
         var es = 0.0;

@@ -5,7 +5,7 @@ enable f16;
 @group(0) @binding(2) var linear_sampler: sampler;
 @group(0) @binding(3) var<storage, read> fit: vec4<f32>;
 @group(0) @binding(4) var dst: texture_storage_2d<rgba8unorm, write>;
-struct Phase { t: f32, min_age: f32, _b: f32, _c: f32 }
+struct Phase { t: f32, min_age: f32, age_shift: f32, _c: f32 }
 @group(0) @binding(5) var<uniform> phase: Phase;
 @group(0) @binding(6) var<storage, read> ages: array<f16>;
 
@@ -87,10 +87,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     if (phase.min_age > 0.0) {
-        let stride = ((size.x + 31u) / 32u) * 32u;
-        let ia = vec2<u32>(clamp(pa, lo, hi));
-        let ib = vec2<u32>(clamp(pb, lo, hi));
-        if (age_at(id.xy, stride) > phase.min_age - 2.0
+        // 2 x 2 protection cells keep a plane of half the size
+        let cell = vec2<u32>(u32(phase.age_shift));
+        let stride = (((size.x + 31u) / 32u) * 32u) >> cell.x;
+        let ia = vec2<u32>(clamp(pa, lo, hi)) >> cell;
+        let ib = vec2<u32>(clamp(pb, lo, hi)) >> cell;
+        if (age_at(id.xy >> cell, stride) > phase.min_age - 2.0
             || (has_a && age_at(ia, stride) >= phase.min_age)
             || (has_b && age_at(ib, stride) >= phase.min_age)) { return; }
     }

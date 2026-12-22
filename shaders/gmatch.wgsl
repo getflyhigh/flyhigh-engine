@@ -2,6 +2,7 @@ enable f16;
 // FlyHighFG2's global matching: every cell of one frame against every cell of the other, a softmax over the cosine
 // similarity times `s`, the expected displacement in cells and the peak probability. Workgroup y = 0: A against B
 // (channels 0, 1 and 4); 1: B against A (2, 3 and 5). Features of at most 64 channels, a multiple of 4.
+// The f32 path's; a device with shader-f16 runs gmatch_f16.wgsl.
 struct Par { c: u32, h: u32, w: u32, x0: u32, s: f32, _b: u32, _c: u32, _d: u32 };
 @group(0) @binding(0) var<storage, read> fa: array<f16>;
 @group(0) @binding(1) var<storage, read> fb: array<f16>;

@@ -7,19 +7,129 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
 
+- The pair stage is cheaper with the same output, bit for bit. On a GTX 1650 at 1080p it takes 4.3 to 4.7 ms with
+  static protection on seven recorded clips, where it took 4.5 to 5.3 ms, and 3.1 ms without it, where it took 3.3 ms.
+  What changed, with what each takes off the pair alone on that card:
+  - Static protection's age pass on the fast render, 0.1 to 0.5 ms: the change pass marks a changed pixel with a bit
+    instead of a tensor element, the search for change around a pixel takes 32 pixels at once from those words, and the
+    3 x 3 test reads the pixels from workgroup memory, packed into a word each (`keep_static_age_ring.wgsl`). Frames of
+    every format take it, as HDR ones are read through an 8-bit view. The half-resolution protection and a browser
+    session, where workgroup memory is always zeroed first, take the search and keep the test that reads the textures.
+    The marks take 0.26 MB at 1080p instead of 4.1 MB (8.3 MB on the f32 path).
+  - FH_Anchor's raise pass, 0.1 ms: 64 threads a workgroup, four pixels each, instead of 256.
+  - FlyHighFG2's global match on a device with shader-f16, 0.1 ms: the keys stay f16 in workgroup memory and a
+    thread keeps its query in registers (`gmatch_f16.wgsl`). The f32 path keeps `gmatch.wgsl`.
 - DX12: the kernels that fill their workgroup memory themselves no longer get wgpu's zero fill of it first
   (`zero_initialize_workgroup_memory`). wgpu's HLSL writes those zeros from one invocation of each workgroup while the
   others wait, which was about three quarters of `tex_down_sep`'s time at 1080p on a Radeon 890M. The 20 kernels are
   listed in `gpu/pipeline.rs` (`tex_down_sep`, `gmatch`, `keep_static_change_pin`, `photo_stats`, the tiled, patch and
   Winograd GEMM convs); the output is bit-identical. Vulkan zeroes natively and does not change; the browser always
-  zeroes.
+  zeroes. The age pass above fills its workgroup memory too and is on the list.
 - The kernels whose loops are all counted `for` loops are compiled without naga's loop guard (`force_loop_bounding`),
-  the counter that ends a loop that would never end. 29 kernels keep it: the 18 with a loop of any other form, and 11
+  the counter that ends a loop that would never end. 28 kernels keep it: the 17 with a loop of any other form, and 11
   whose sums a compiler rounds differently without it (both lists are in `gpu/pipeline.rs`, with a test that holds
   the first to the kernels' sources). The GPU time for 30 -> 120 fps drops by 5% on an RTX 5070 Ti under Vulkan, and
   by 4 to 5% on a Radeon 890M under Vulkan at 1920x1056 and 1408x800 (856x480 and D3D12 there stay within the noise).
   The output is bit-identical on both, under Vulkan and D3D12, and on an RTX 4090 under Vulkan. `make_pipe` keeps the
-  guard for a source of the caller's, and the browser compiles the WGSL itself.
+  guard for a source of the caller's, and the browser compiles the WGSL itself. The age pass above has counted loops
+  only and goes without the guard too, checked on the RTX 4090.
+- The Pacer's `half_rate` with `low_latency` now also decides what Auto does with a slow source that comes in bursts of
+  quick frames (a captured desktop). `Smooth`, the default, keeps generating through them, at x2's delay: on a desktop
+  captured at 180 Hz a frame of a burst comes 8 to 12 ms later than before, when a burst turned generation off, and on
+  a slower display more, up to about a tick of it (17 ms on 60 Hz). `Fast` is at x1 from the first quick frames, x2
+  again after two seconds without any (1 second before), and the delay is x1's until a second before that.
+
+### Fixed
+
+- Windows: a host that freed `flyhigh.dll` after a call that reaches the GPU crashed, most easily with
+  `LoadLibrary`, `fh_adapters_json`, `FreeLibrary` at start-up. wgpu's GL backend destroys its hidden window on a
+  thread of its own after the instance is dropped, so the window procedure ran in a library already unloaded
+  (`0xc0000005` in `flyhigh.dll_unloaded`); the window class it registers and the drivers' own threads point into the
+  library for longer still. The library now pins itself in the process the first time it makes a graphics instance:
+  `FreeLibrary` succeeds and unloads nothing ([docs/api-c.md](docs/api-c.md)).
+- The Pacer's Auto with `low_latency` turned generation off and on with every burst of quick frames: two of the last four
+  were enough for twice their rate not to fit the display, whatever the steady rate. On four minutes of a desktop
+  captured at 180 Hz it switched 62 times with `max_factor` 2 and 98 times with 8, more than half of the generated
+  stretches under a second; now it switches 0 times and 2 times, and the source frames are shown as before (within
+  1 %).
+- The Pacer's Auto without `low_latency` and a source that comes in bursts (a captured desktop): each burst moved it on
+  to its exact grid or off it, with a restart of the output every time, and the grid shows few of the frames of a rate
+  it is no multiple of. A source whose rate goes up and back within three seconds, or that stands still again and again,
+  is now left on the factors until ten seconds have passed without it: the source frames go first, the in-betweens on
+  the free ticks. Two desktops captured at 180 and 240 Hz show 94 and 89 % of their source frames, 47 and 12 before, and
+  one in twenty comes over 75 and 73 ms late, 97 and 520 before; the steps between pictures are less even where the grid
+  had made most of the pictures itself. A source of one rate, and one whose rate changes for longer, stays on the grid,
+  and so do a video that is paused or buffers, a host whose loop stands still, and a game that hitches for less than
+  half a second.
+- The Pacer's Auto with a host that gives no GPU timestamps stayed at x2 on a GPU too slow for it, where the display has
+  about one free tick a source frame (130 fps on 240 Hz): an in-between that comes too late there leaves its tick to
+  the next source frame, and nothing counted as dropped. Nine of ten were generated for nothing. Once more than half of
+  the last 32 are late, each counts as a drop.
+- The Pacer took a pause of a quick source for a slower rate: one stop of 0.7 seconds and three frames after it averaged
+  as 5 fps, and without `low_latency` the delay went to 200 ms and took a second or two to come back.
+- The Pacer's factor (`FhTick::factor`, the report) on the exact grid read 1 for each interval that holds one of the
+  grid's slots, so a host that shows it saw generation go off and on many times a second while it ran. It now reads 2 or
+  more while the grid generates.
+- The Pacer at a factor over the display's rate, with `limit_to_display`: the newest frame due took each tick, so
+  in-betweens pushed source frames off the screen. A captured desktop at a fixed x2 showed 62 to 74 % of its source
+  frames where they came at 45 a second or more; now 96 to 100 %, with the in-betweens on the ticks that are left, for
+  1 to 4 ms more delay. Where the display's rate is no multiple of the source's (45 fps on 60 Hz, 90 on 60) every
+  source frame then has its place and the steps are no longer all alike, as at x1. With `limit_to_display` off nothing
+  changes. The same in video mode (`lookahead`).
+- The Pacer at a factor over the display's rate: an in-between that came late was replaced by the source frame after it,
+  and the pair's other in-betweens were still shown, so the picture went back and forward again. It now waits for one
+  of them.
+- The Pacer at a fixed factor with a source at the display's rate or over it generates nothing, and no longer adds the
+  time of an in-between to the delay: 120 fps on 120 Hz at x2 with `low_latency` comes 5 ms after the frame, as at x1.
+- The Pacer lowered Auto's factor for drops the GPU had no part in: source frames closer together than the display's
+  ticks, and in-betweens whose time was over when their pair came. They are counted in the report as
+  `drops_source_exempt`.
+- The Pacer in the exact modes (`display_hz`, a target rate, Auto on its grid): one cost sample far above the others,
+  as a shader compiled in the middle of play or another program holding the GPU for a frame gives, ended generation
+  until the next reset. The plan then refuses x2 by its estimate, and the probe that should measure the costs again was
+  planned by the same estimate, so its pairs were never generated and no new sample came in. A probe now generates
+  three pairs whatever the estimate says, and while they leave the plan refused the next probe waits twice as long,
+  from 2.5 up to 20 seconds. 60 fps on 120 Hz with a 3 ms pair, a 1 ms in-between and one sample of 60 ms: generation
+  is back within the same second instead of never; on a GPU that stays slow, 12 probe pairs in 40 seconds. Auto under
+  an `fps_limit` had no probe at all and stayed at the source's rate; it now has the same one.
+- The Pacer at a fixed factor: the same sample left it at x1 for good, since without generation no cost sample comes
+  in either. A fixed factor is now probed as Auto is: three pairs at x2 after 2.5 seconds, the wait doubling up to 20.
+- The Pacer at a fixed factor on a source over some 82 fps generated nothing for the first 2.5 seconds, and nothing but
+  a few probes for good with a host that gives no cost samples. It judged the GPU by the assumed costs
+  (`pair_cost_seed_ms` and `mid_cost_seed_ms`, 14 ms together), which only a generated frame could replace. Auto under
+  an `fps_limit` never started there for the same reason. A cost that was not measured no longer refuses work: x2 on a
+  100 fps source starts with the first pair, 999 in-betweens in ten seconds instead of 750. A GPU whose costs are not
+  given and whose in-betweens mostly come late is left alone for 2.5 seconds and tried again, the wait doubling up to
+  20. The assumed costs still size the delay until the first measurement; lowering them to get a start is not needed.
+- The Pacer after `set_options` with another mode started again at the delay of a fresh start (30 ms with
+  `low_latency`, 60 without) and came down by a quarter of a millisecond a frame, and dropped the frames it had queued.
+  It now starts at the delay the new mode settles at and shows what was queued: Auto to x2 at 60 fps with `low_latency`
+  goes on at 9.8 ms, where it took 1.3 seconds to get back from 30.
+- A probe of the Pacer at a fixed factor is no longer used up by frames nothing is generated for.
+- The Pacer's `set_options` with another mode left what Auto had settled: a fixed factor after Auto near half the
+  display's rate kept Auto's half-rate branch, and after Auto on its exact grid nothing was generated for the frames
+  the grid's votes took to run out (50 fps on 120 Hz: 47 requests in the first second instead of 50). Options the
+  Pacer refuses are no longer written to a recorded trace, which then failed to replay.
+- A time that is not a number given to the Pacer left its clock at NaN, and nothing was presented until a reset.
+  `fh_pacer_tick`, `fh_pacer_poll` and `fh_pacer_source_frame`, and `tick`, `poll` and `sourceFrame` in the browser,
+  refuse it with an error; the Rust `Pacer` reads it as the last time it saw.
+- A Stream in video mode with settings left to the engine (`k` auto, precise motion auto): the frames of the warm-up
+  stayed in the stream after it, so the first pair was a warm-up frame and the host's first frame, and the stage
+  ladder stayed open without being used. The warm-up now ends with a reset, as in realtime mode.
+- `repair` 2 with static protection on 2x2 cells (`cell` 2): the repair of a panned picture read the cells' ages as if
+  there were one for every pixel, so it looked at other cells than the pixel's own: protected pixels took the pan's
+  picture and moving ones were kept. It reads each pixel's own cell.
+- HDR frames in a fade of the whole picture: the gain and offset of the fade, measured on the frames' 8-bit view, were
+  applied to the frames' own values in PQ or scRGB. They now go to what the pick between the two sources compares, and
+  the frames' values pass as they are.
+- HDR frames: a frame classified and then not pushed (a seek, a repeat the host leaves out) was still taken as
+  converted after a `reset`, so the next frame written to its slot and pushed without a classification was read as the
+  one left out, and its pairs got that frame's motion.
+- A classification the host gave up (`classify_begin` without `classified`, or a read-back that failed) kept its
+  read-back buffer; after three, `classify` and `classify_begin` gave nothing until the stream was made again. The
+  buffer is returned when the read-back is dropped or fails.
+- A Stream in realtime mode given `cadence: true`, which only video mode uses, lost the rule of `held_frames` that
+  shows the first change after a held frame as drawn.
 
 ## [0.26.0] - 2026-12-21
 

@@ -543,7 +543,7 @@ impl Stream {
                     hold_mean: opts.held_frames.map(|h| h.mean),
                     hold_max: opts.held_frames.map_or(0.0, |h| h.max),
                     // cadence re-timing spreads such a change over the frames it was held for, and needs it as motion
-                    step_after_hold: opts.held_frames.is_some() && !opts.cadence,
+                    step_after_hold: opts.held_frames.is_some() && !(opts.cadence && opts.mode == Mode::Video),
                     // the real cuts a burst lets through are ghosts as a blend and clean steps with nearest source
                     burst: opts.mode == Mode::Video && near,
                 },
@@ -1301,7 +1301,13 @@ impl Stream {
             return Ok(if self.auto_tiers.is_some() { Progress::Working } else { Progress::Done });
         }
         if w.timing.is_none() {
-            let Some(steps) = self.precise_probe(gpu)? else { return Ok(Progress::Done) };
+            let Some(steps) = self.precise_probe(gpu)? else {
+                // video mode has no pair to time again: the stage it opened on stays
+                if self.auto_tiers.take().is_some() {
+                    self.reset();
+                }
+                return Ok(Progress::Done);
+            };
             let timing = gpu.budget_timing(PRECISE_PROBE_RUNS, self.probe_budget_ms(), w.ramp);
             w.timing = Some((steps, timing));
             w.ramp = 0.0;

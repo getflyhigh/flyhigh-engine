@@ -335,7 +335,7 @@ pub fn auto_factor(i: &AutoInputs) -> AutoPolicy {
 
 /// `auto_factor` with the work kept within `share` of the interval.
 pub fn auto_factor_within(i: &AutoInputs, share: f64) -> AutoPolicy {
-    let mid = if i.mid_cost_ms > 0.0 { i.mid_cost_ms } else { 10.0 };
+    let mid = i.mid_cost_ms.max(0.0);
     let pair = i.pair_cost_ms.max(0.0);
     let active_interval = if i.source_hz > 0.0 { 1000.0 / i.source_hz } else { i.wall_interval_ms };
     let unique = i.unique_interval_ms;

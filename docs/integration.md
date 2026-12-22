@@ -115,7 +115,7 @@ host's choice, `uneven_source`:
 A source that is even, or one whose frames merely land on the display's ticks (60 fps on 144 Hz comes two ticks and
 three apart), is shown the same either way. The synthetic game above on 240 Hz, every frame shown and generated at
 once (`uneven_source_even_shows_an_uneven_game_at_an_even_pace` in `crates/flyhigh-engine/tests/pacer.rs`): with
-`Fast` 37 % of the pictures come a regular step apart, the screen stands 20 ms or more 5.5 times a second, and a frame
+`Fast` 47 % of the pictures come a regular step apart, the screen stands 20 ms or more every other second, and a frame
 is due 26 ms after its arrival; with `Even` 100 %, never, and 42 ms.
 
 A game near half the display's rate (100 to 130 fps on 240 Hz, 65 to 85 on 144) wanders over and under the line
@@ -125,6 +125,17 @@ the in-betweens its ticks have room for, at x2's delay; `Fast` keeps x1 until th
 for a second, the least delay without giving up Auto's in-betweens under the band. A game wandering around 120 fps on
 240 Hz: Smooth shows about 95 in-betweens a second and a picture 14 ms old on average, Fast 3 and 8 ms; Auto before
 either went off and on 40 times a minute. A source steady over half the rate is at x1 either way.
+
+A source far under half the rate that comes in bursts (a captured desktop: 30 fps, and 60 to 140 for a moment when
+something moves) crosses the same line with every burst, and `half_rate` chooses there too. `Smooth` keeps generating:
+the in-betweens go on the ticks the source frames leave free, and every source frame the display has a tick for is
+shown. The burst then comes at x2's delay, 8 to 12 ms more than x1's on 180 Hz and up to 17 on 60 Hz. `Fast` drops to x1
+with the first quick frames and goes back once two seconds pass without any: the delay is x1's until a second before
+that, and generation goes off and on with the source. A fixed factor over the display's rate places its in-betweens the
+same way, and so does Auto without `low_latency`, which leaves its exact grid while a source comes in bursts: its rate
+goes up and back within three seconds, or it rests for half a second or more twice within ten. A video that is paused
+or buffers does neither, which the Pacer tells by its media time: give it that as `pts`, not the time of arrival, or
+two pauses close together read as rests, ten seconds of less even steps.
 
 What to pass as `pts`: the moment the picture shows. The Pacer places the in-betweens by the timestamps; a video's media
 time is that moment, and for most captures the capture time is. A game without a frame limiter starts each frame as soon

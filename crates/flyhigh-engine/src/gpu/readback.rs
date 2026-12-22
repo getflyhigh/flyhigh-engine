@@ -123,7 +123,7 @@ impl std::future::Future for MapWait {
 pub struct Readback<T> {
     stage: wgpu::Buffer,
     fut: MapWait,
-    decode: Decode<T>,
+    decode: Option<Decode<T>>,
     done: Option<Done>,
     _allocation: Option<std::rc::Rc<super::memory::Charge>>,
 }
@@ -135,56 +135,65 @@ impl<T> Readback<T> {
     /// `stage` must be `MAP_READ` and already the destination of a submitted copy; `done` runs after the decode.
     pub fn new(stage: wgpu::Buffer, decode: Decode<T>, done: Option<Done>) -> Self {
         let fut = map_read(&stage);
-        Readback { stage, fut, decode, done, _allocation: None }
+        Readback { stage, fut, decode: Some(decode), done, _allocation: None }
     }
     /// `new` for a copy not submitted yet: the mapping starts with the `MapLater`.
     pub(crate) fn later(stage: wgpu::Buffer, decode: Decode<T>) -> (Self, MapLater) {
         let (later, fut) = MapLater::new(stage.clone());
-        (Readback { stage, fut, decode, done: None, _allocation: None }, later)
+        (Readback { stage, fut, decode: Some(decode), done: None, _allocation: None }, later)
     }
     pub(crate) fn tracked(stage: &super::memory::Buffer, decode: Decode<T>, done: Option<Done>) -> Self {
         let mut readback = Self::new(stage.raw().clone(), decode, done);
         readback._allocation = Some(stage.charge.clone());
         readback
     }
-    pub async fn finish(self) -> Result<T> {
-        self.fut.await.map_err(|e| anyhow::anyhow!("map_async: {e:?}"))?;
-        let v = {
-            let d = self.stage.slice(..).get_mapped_range().map_err(|e| anyhow::anyhow!("mapped range: {e:?}"))?;
-            (self.decode)(&d)
-        };
-        self.stage.unmap();
-        if let Some(done) = self.done {
-            done();
-        }
-        Ok(v)
+    pub async fn finish(mut self) -> Result<T> {
+        let mapped = (&mut self.fut).await;
+        self.finished(mapped)
     }
-    /// The result if the mapping has completed, else the readback itself to try again later: a host that cannot await
-    /// (a render loop) checks once per frame. Native needs a device poll first for the mapping to complete.
-    pub fn try_finish(self) -> std::result::Result<Result<T>, Self> {
-        let r = self.fut.st.lock().unwrap().0.take();
-        let Some(r) = r else { return Err(self) };
-        let v = match r {
+    fn finished(&mut self, mapped: Result<(), wgpu::BufferAsyncError>) -> Result<T> {
+        let v = match mapped {
             Err(e) => Err(anyhow::anyhow!("map_async: {e:?}")),
             Ok(()) => {
-                let v = match self.stage.slice(..).get_mapped_range() {
-                    Ok(d) => Ok((self.decode)(&d)),
-                    Err(e) => Err(anyhow::anyhow!("mapped range: {e:?}")),
+                let v = match (self.stage.slice(..).get_mapped_range(), self.decode.take()) {
+                    (Ok(d), Some(decode)) => Ok(decode(&d)),
+                    (Err(e), _) => Err(anyhow::anyhow!("mapped range: {e:?}")),
+                    (Ok(_), None) => Err(anyhow::anyhow!("the readback was finished before")),
                 };
                 self.stage.unmap();
                 v
             }
         };
-        if let Some(done) = self.done {
+        if let Some(done) = self.done.take() {
             done();
         }
-        Ok(v)
+        v
+    }
+    /// The result if the mapping has completed, else the readback itself to try again later: a host that cannot await
+    /// (a render loop) checks once per frame. Native needs a device poll first for the mapping to complete.
+    pub fn try_finish(mut self) -> std::result::Result<Result<T>, Self> {
+        let r = self.fut.st.lock().unwrap().0.take();
+        let Some(r) = r else { return Err(self) };
+        Ok(self.finished(r))
     }
     /// Native: poll the device and wait for the result.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn block(self, gpu: &Gpu) -> Result<T> {
         gpu.wait_idle()?;
         pollster::block_on(self.finish())
+    }
+}
+
+/// Dropped with its result not taken (a host gives a classification up at a seek): the staging buffer goes back to
+/// whoever lent it all the same, or that many drops later nothing can be read back any more.
+impl<T> Drop for Readback<T> {
+    fn drop(&mut self) {
+        let Some(done) = self.done.take() else { return };
+        let failed = matches!(self.fut.st.lock().unwrap().0.take(), Some(Err(_)));
+        if !failed {
+            self.stage.unmap();
+        }
+        done();
     }
 }
 

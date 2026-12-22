@@ -15,7 +15,6 @@ pub struct ControlOptions {
     pub strain_release_ms: f64,
     pub probe_initial_ms: f64,
     pub probe_max_ms: f64,
-    pub probe_attempts: u32,
 }
 
 const HOST_BOUND_CHECK_MS: f64 = 2000.0;
@@ -42,7 +41,7 @@ pub struct AutoController {
     stall_t: f64,
     stall_load: f64,
     settle_until: f64,
-    probe_attempts: u32,
+    probes: u32,
     probe_next_at: f64,
     /// The stall load when the penalty last rose, and until when stalls count as the host's own (see `step`).
     stall_load_at_penalty: f64,
@@ -62,7 +61,7 @@ impl AutoController {
             stall_t: f64::NEG_INFINITY,
             stall_load: 0.0,
             settle_until: f64::NEG_INFINITY,
-            probe_attempts: 0,
+            probes: 0,
             probe_next_at: now + o.probe_initial_ms,
             stall_load_at_penalty: 0.0,
             host_bound_until: f64::NEG_INFINITY,
@@ -185,22 +184,18 @@ impl AutoController {
     }
 
     pub fn probe_reset(&mut self, now: f64, o: &ControlOptions) {
-        self.probe_attempts = 0;
+        self.probes = 0;
         self.probe_next_at = now + o.probe_initial_ms;
     }
 
-    /// Auto that cannot run by the budget tries one 2x pair at exponentially growing intervals, at most
-    /// `probe_attempts` times, to learn the real cost instead of trusting a stale estimate.
-    pub fn probe_due(&self, now: f64, o: &ControlOptions) -> bool {
-        self.probe_attempts < o.probe_attempts && now >= self.probe_next_at
+    /// A factor that cannot run by the budget tries a few 2x pairs at growing intervals, to learn the real cost instead
+    /// of trusting a stale estimate.
+    pub fn probe_due(&self, now: f64) -> bool {
+        now >= self.probe_next_at
     }
 
     pub fn probe_fire(&mut self, now: f64, o: &ControlOptions) {
-        self.probe_attempts += 1;
-        self.probe_next_at = if self.probe_attempts >= o.probe_attempts {
-            f64::INFINITY
-        } else {
-            now + (o.probe_initial_ms * 2f64.powi(self.probe_attempts as i32)).min(o.probe_max_ms)
-        };
+        self.probes = (self.probes + 1).min(16);
+        self.probe_next_at = now + (o.probe_initial_ms * 2f64.powi(self.probes as i32)).min(o.probe_max_ms);
     }
 }

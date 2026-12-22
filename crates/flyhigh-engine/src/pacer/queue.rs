@@ -19,6 +19,8 @@ pub struct Entry {
     pub fallback: Frame,
     pub request: Option<u64>,
     pub mid: bool,
+    /// A generated frame whose time had passed when it was asked for.
+    pub overdue: bool,
     /// A repeat of the frame before, or the last before a cut.
     pub quiet_skip: bool,
 }

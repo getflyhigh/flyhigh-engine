@@ -595,6 +595,9 @@ impl GenTex {
         self.hist.clear();
         self.encoded = None;
         self.idle = false;
+        if let Some(h) = &self.hdr {
+            h.reset();
+        }
     }
     pub fn stats(&self) -> [PairStats; 3] {
         self.stats
