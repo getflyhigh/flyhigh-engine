@@ -1,5 +1,5 @@
 // The mean of two quarter-grid textures (x, y) over 2 a + 1 cells along y.
-struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, vs: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
+struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
 @group(0) @binding(0) var s0: texture_2d<f32>;
 @group(0) @binding(1) var s1: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read> cands: array<vec4<f32>, 2>;

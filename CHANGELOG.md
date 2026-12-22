@@ -7,6 +7,21 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
 
+- A generated frame of the fast render is cheaper, and its picture is not bit-identical to before. The render alone,
+  FlyHighFG2 with `linear_t` at 1080p and x4, on seven recorded clips on a GTX 1650: 0.53 to 0.62 ms with static
+  protection, where it took 0.64 to 0.74 ms, and 0.45 to 0.49 ms without it, where it took 0.57 to 0.62 ms. On an
+  RTX 4090 0.047 to 0.037 and 0.042 to 0.032 ms. Against the true frames of two 240 fps game recordings and a
+  synthetic pan at 1080p the default settings move by at most 0.003 dB at x2, where no pixel changes by more than 3
+  levels of 255, and by at most 0.008 dB at x4 (0.013 dB at 720p). There 0.06 % of the pixels change by more than 8
+  levels on the clips that move, most of them beside the edges of moving objects. What changed:
+  - A frame off the middle looks its motion up with one step back along it instead of two. This is the only part of the
+    change that can be seen. Precise motion keeps two steps: its finer maps lost 0.03 dB with one.
+  - The visibility classes are turned into shares once a cell and pair instead of once a pixel and frame. Under the
+    `decisive` blend a few pixels where the two sources tie (0.02 %) take the other source.
+  - FH_Pin's statistics are read only where a bit from the pair stage says a pin can be, the sources' own pixels only
+    where they are weighed, the residual only with a model that has one, and the bicubic filter's weights are factored:
+    rounding at most.
+  The exact render is unchanged.
 - The pair stage is cheaper with the same output, bit for bit. On a GTX 1650 at 1080p it takes 4.3 to 4.7 ms with
   static protection on seven recorded clips, where it took 4.5 to 5.3 ms, and 3.1 ms without it, where it took 3.3 ms.
   What changed, with what each takes off the pair alone on that card:
@@ -26,13 +41,13 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   Winograd GEMM convs); the output is bit-identical. Vulkan zeroes natively and does not change; the browser always
   zeroes. The age pass above fills its workgroup memory too and is on the list.
 - The kernels whose loops are all counted `for` loops are compiled without naga's loop guard (`force_loop_bounding`),
-  the counter that ends a loop that would never end. 28 kernels keep it: the 17 with a loop of any other form, and 11
+  the counter that ends a loop that would never end. 25 kernels keep it: the 14 with a loop of any other form, and 11
   whose sums a compiler rounds differently without it (both lists are in `gpu/pipeline.rs`, with a test that holds
   the first to the kernels' sources). The GPU time for 30 -> 120 fps drops by 5% on an RTX 5070 Ti under Vulkan, and
   by 4 to 5% on a Radeon 890M under Vulkan at 1920x1056 and 1408x800 (856x480 and D3D12 there stay within the noise).
   The output is bit-identical on both, under Vulkan and D3D12, and on an RTX 4090 under Vulkan. `make_pipe` keeps the
-  guard for a source of the caller's, and the browser compiles the WGSL itself. The age pass above has counted loops
-  only and goes without the guard too, checked on the RTX 4090.
+  guard for a source of the caller's, and the browser compiles the WGSL itself. The age pass and the fast render above
+  have counted loops only and go without the guard too, checked on the RTX 4090.
 - The Pacer's `half_rate` with `low_latency` now also decides what Auto does with a slow source that comes in bursts of
   quick frames (a captured desktop). `Smooth`, the default, keeps generating through them, at x2's delay: on a desktop
   captured at 180 Hz a frame of a burst comes 8 to 12 ms later than before, when a burst turned generation off, and on

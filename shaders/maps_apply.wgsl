@@ -1,7 +1,7 @@
 // pack_maps.wgsl's maps with FH_Crosswind and FH_Vernier folded in, for the render to read instead.
-// A taken cell gets the hypothesis' motion, visibility of both sources or of the one that sees the place, no in-place
-// class, and a pick that stands aside (0.5) or names that source.
-struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, vs: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
+// A taken cell gets the hypothesis' motion, both sources or the one that sees the place, no in-place class, no residual,
+// and a pick that stands aside (0.5) or names that source. a: the maps have a residual layer.
+struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
 @group(0) @binding(0) var maps: texture_2d_array<f32>;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var pick: texture_2d<f32>;   // crosswind_grow.wgsl
@@ -21,18 +21,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let d = textureSampleLevel(corr, samp, ((x + 0.5) * 0.25 / p.z) / quarter, 0.0).xy;
     let fs = vec4<f32>(p.fsx, p.fsy, p.fsx, p.fsy);
     var flow = textureLoad(maps, c, 0, 0);
-    var vis = textureLoad(maps, c, 1, 0);
-    var res = textureLoad(maps, c, 2, 0);
+    var kind = textureLoad(maps, c, 1, 0);
     if (me.z > 0.5) {
         flow = vec4<f32>(-p.t * me.xy, (1.0 - p.t) * me.xy) / fs;
-        var v = vec3<f32>(0.0, 0.0, 6.0); var pk = 0.5;
-        if (me.w == 2.0) { v = vec3<f32>(8.0, -8.0, -8.0); pk = 1.0; }
-        if (me.w == 3.0) { v = vec3<f32>(-8.0, 8.0, -8.0); pk = 0.0; }
-        vis = vec4<f32>(v, -30.0) / p.vs;
-        res = vec4<f32>(0.0, 0.0, 0.0, pk);
+        var a = 0.5;
+        if (me.w == 2.0) { a = 1.0; }
+        if (me.w == 3.0) { a = 0.0; }
+        kind = vec4<f32>(a, 0.0, a, 0.0);
     }
     flow += vec4<f32>(-p.t * d, (1.0 - p.t) * d) / fs;
     textureStore(dst, c, 0, flow);
-    textureStore(dst, c, 1, vis);
-    textureStore(dst, c, 2, res);
+    textureStore(dst, c, 1, kind);
+    if (p.a != 0u) { textureStore(dst, c, 2, select(textureLoad(maps, c, 2, 0), vec4<f32>(0.0), me.z > 0.5)); }
 }

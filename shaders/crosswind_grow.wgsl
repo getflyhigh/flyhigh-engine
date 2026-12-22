@@ -1,7 +1,7 @@
 // crosswind_pick.wgsl with what the regions imply (dst): x, y the shift, z 1 when taken, w the mix (1 both sources, 2
 // A alone, 3 B alone). A cell whose place in one source lies outside its region takes the other alone; the strip
 // beside a region where the frames differ in place (f0) and one place of the two lies in it joins the same way.
-struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, vs: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
+struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
 @group(0) @binding(0) var pick: texture_2d<f32>;
 @group(0) @binding(1) var cost: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read> cands: array<vec4<f32>, 2>;

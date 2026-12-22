@@ -1,7 +1,7 @@
 // A luma plane (a x b): r the luma, g the luma less its mean over 8 x 8. The same box for both frames keeps a whole
 // shift equal under it; a band taken from a coarser level stays with the frame's grid and pulls a fit to no motion.
 // `with_next` also writes the luma at half the plane's size, the next level's.
-struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, vs: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
+struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var dst: texture_storage_2d<rgba16float, write>;

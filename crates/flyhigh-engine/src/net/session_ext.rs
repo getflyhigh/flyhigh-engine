@@ -76,11 +76,8 @@ struct RenderTexParams {
     hp: u32,
     hq: u32,
     wq: u32,
-    f0: u32,
-    v0: u32,
     fsx: f32,
     fsy: f32,
-    vs: f32,
     min_age: f32,
     use_static: u32,
     sa: f32,
@@ -98,7 +95,6 @@ struct RenderTexParams {
     cam: [f32; 4],
     _a: u32,
     _b: u32,
-    _c: u32,
 }
 impl SessionExt {
     #[allow(clippy::too_many_arguments)]
@@ -173,8 +169,8 @@ impl SessionExt {
         });
         let motion_fix = match (&fast, resources.maps.is_some(), net.motion_fix) {
             (Some((_, fsx, fsy)), true, level) if level != 0 && MotionFix::fits((w, h)) => {
-                let (ftq, vtq) = (&env["fast:ftq"], &env["fast:vtq"]);
-                Some(MotionFix::new(gpu, level, (w, h), (wp, hp), (ftq.w, ftq.h), (*fsx, *fsy), vtq.scale))
+                let (ftq, residual) = (&env["fast:ftq"], env.contains_key("fast:rt"));
+                Some(MotionFix::new(gpu, level, (w, h), (wp, hp), (ftq.w, ftq.h), (*fsx, *fsy), residual))
             }
             _ => None,
         };
@@ -284,7 +280,7 @@ impl SessionExt {
         let (samp, fsx, fsy) = self.fast.as_ref().expect("session built without fast_render");
         let mut c = self.fast_steps.borrow_mut();
         let step = c.entry((a.0, b.0, out.0)).or_insert_with(|| {
-            let (ftq, vtq) = (&self.env["fast:ftq"], &self.env["fast:vtq"]);
+            let ftq = &self.env["fast:ftq"];
             let maps = match &self.motion_fix {
                 Some(o) => o.maps(),
                 None => &self.maps.as_ref().expect("fast render builds the maps texture").1,
@@ -298,19 +294,19 @@ impl SessionExt {
                 hp: self.hp,
                 hq: ftq.h,
                 wq: ftq.w,
-                f0: ftq.c0,
-                v0: vtq.c0,
                 fsx: *fsx,
                 fsy: *fsy,
-                vs: vtq.scale,
                 min_age: age.map_or(0.0, |t| t.scale),
                 use_static: age.is_some() as u32,
                 sa: 1.0,
                 sb: 1.0,
                 sr: 1.0,
                 cubic: self.net.cubic as u32,
-                // bit 8: render_tex.wgsl reads the pair's change of light
-                decisive: self.net.render_flags() | (photo.is_some() as u32) << 8,
+                // render_tex.wgsl reads the pair's change of light (bit 8), a residual (bit 9) and finer maps (bit 10)
+                decisive: self.net.render_flags()
+                    | (photo.is_some() as u32) << 8
+                    | (self.env.contains_key("fast:rt") as u32) << 9
+                    | ((self.net.cascade > 0) as u32) << 10,
                 tw: self.env.get("fast:tiles").map_or(0, |t| t.w),
                 mw: self.env.get("fast:smask").map_or(0, |t| t.w),
                 ss: age.map_or(0, |t| (self.wp / t.w).trailing_zeros()),
@@ -321,7 +317,6 @@ impl SessionExt {
                 cam: [0.0; 4],
                 _a: 0,
                 _b: 0,
-                _c: 0,
             };
             let pb = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("fh_render_tex_params"),

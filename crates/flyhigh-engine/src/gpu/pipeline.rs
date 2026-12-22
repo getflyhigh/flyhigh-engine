@@ -40,16 +40,6 @@ fn on_static(gx: f32, gy: f32) -> bool {\n\
         .replace(out_old, out_new)
 }
 
-// pack_maps.wgsl with the coherent pick in the residual layer's free fourth channel
-fn pack_maps_pick_src() -> String {
-    let src = shader!("pack_maps.wgsl");
-    let anchor = "@group(0) @binding(4) var<uniform> p: P;\n";
-    let old = "f32(R_t[o + 2u * plane]), 0.0));";
-    assert!(src.contains(anchor) && src.contains(old), "pack_maps.wgsl changed: update pack_maps_pick_src");
-    src.replace(anchor, &format!("{anchor}@group(0) @binding(5) var<storage, read> pick: array<f16>;\n"))
-        .replace(old, "f32(R_t[o + 2u * plane]), f32(pick[o])));")
-}
-
 // near_apply.wgsl under static protection: a pixel it holds, or the nearer source's sample of one, stays as rendered
 pub(crate) fn near_apply_static_src() -> String {
     let src = shader!("near_apply.wgsl");
@@ -110,9 +100,6 @@ pub fn shader_f32(src: &str) -> String {
 const LOOPS_NEED_THE_GUARD: &[&str] = &[
     "render",
     "render_static",
-    "render_tex",
-    "render_tex_f16",
-    "render_tex_10",
     "anchor_raise",
     "anchor_hold",
     "pick_rows",
@@ -296,7 +283,6 @@ const KERNELS: &[&str] = &[
     "render_static",
     "pick_rows",
     "pick_cols",
-    "pack_maps_pick",
     "contrail_save",
     "contrail_cadence",
     "contrail_k",
@@ -511,7 +497,6 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
             Some((PATCH.replace(a1, &tile).replace(a2, &format!("const S: u32 = {s}u;")), "main"))
         }
         "render_static" => Some((render_static_src(), "main")),
-        "pack_maps_pick" => Some((pack_maps_pick_src(), "main")),
         "contrail_save" => plain(shader!("contrail.wgsl"), "save"),
         "contrail_cadence" => plain(shader!("contrail.wgsl"), "cadence"),
         "contrail_tau" => plain(shader!("contrail.wgsl"), "tau"),
