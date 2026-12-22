@@ -1,7 +1,7 @@
 // FH_Vernier, 2 of 3: the terms summed around each quarter-grid cell (5 x 5 quarter points, 8 x 8 half
 // points) and solved: the shift in frame px, its weight, 1 when it counts. Over the cap f1 it is no sub-pixel error.
 // The weight is the share of the window's difference the shift explains, from f2 to f3; f3 <= f2: no gate.
-struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, vs: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
+struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
 @group(0) @binding(0) var s0: texture_2d<f32>;
 @group(0) @binding(1) var s1: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;

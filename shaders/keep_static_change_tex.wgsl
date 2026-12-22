@@ -32,6 +32,7 @@ fn put_row(x0: u32, y: u32, mask: u32, bits: u32) {
 }
 // entry pinned: a workgroup is four tiles, and pin_stats.wgsl's staging of its pixels and the two around them
 var<workgroup> counts: array<atomic<u32>, 4>;
+var<workgroup> weighs: atomic<u32>;   // pin_stats.wgsl's word of the workgroup
 var<workgroup> dd: array<f32, 400>;
 var<workgroup> gg: array<f32, 400>;
 
@@ -89,6 +90,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wi
 fn pinned(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>,
           @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     if (li < 4u) { atomicStore(&counts[li], 0u); }
+    if (li == 0u) { atomicStore(&weighs, 0u); }
     if (li < 16u) { atomicStore(&rows[li], 0u); }
     let o = vec2<i32>(wid.xy * 16u) - vec2<i32>(2);
     let hi = vec2<i32>(i32(p.fw) - 1, i32(p.fh) - 1);
@@ -120,8 +122,10 @@ fn pinned(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) 
             f = clamp((PIN_HI - es) / (0.5 * PIN_HI), 0.0, 1.0) * clamp((sd - PIN_TEX) / PIN_TEX, 0.0, 1.0);
         }
         pin[gid.y * p.fw + gid.x] = pack2x16unorm(vec2<f32>(es * 16.0, f));
+        if (f > 0.0) { atomicOr(&weighs, 1u << ((lid.y / 2u) * 4u + lid.x / 4u)); }
     }
     workgroupBarrier();
+    if (li == 0u) { pin[p.fw * p.fh + wid.y * ((p.fw + 15u) / 16u) + wid.x] = atomicLoad(&weighs); }
     if (li < 16u && wid.y * 16u + li < p.h) {
         put_row(wid.x * 16u, wid.y * 16u + li, 0xffffu, atomicLoad(&rows[li]));
     }

@@ -1,6 +1,8 @@
 // FH_Pin's half that does not depend on the phase (render_tex.wgsl bit 7), once a pair: over the 5 x 5 patch around
 // each pixel the sources' mean difference es and the pin's weight f, zero where they differ by 5 PIN_HI or more at
 // the pixel itself. Packed as unorm16 (es * 16, f): es * 16 clips only where f is zero, which the render skips.
+// Behind the w * h statistics a word per workgroup of 16 x 16 pixels, in rows of (w + 15) / 16: bit (y / 2) * 4 + x / 4
+// tells the render whether any pixel of that 4 x 2 block has a weight, so that it reads the statistics only there.
 struct Par { w: u32, h: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
@@ -15,9 +17,11 @@ const PIN_TEX: f32 = 0.02;
 const T: u32 = 20u;
 var<workgroup> dd: array<f32, 400>;
 var<workgroup> gg: array<f32, 400>;
+var<workgroup> weighs: atomic<u32>;
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    if (li == 0u) { atomicStore(&weighs, 0u); }
     let o = vec2<i32>(wg.xy * 16u) - vec2<i32>(2);
     let hi = vec2<i32>(i32(pp.w) - 1, i32(pp.h) - 1);
     for (var i = li; i < T * T; i += 256u) {
@@ -29,21 +33,25 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
     workgroupBarrier();
     let lx = li % 16u; let ly = li / 16u;
     let x = wg.x * 16u + lx; let y = wg.y * 16u + ly;
-    if (x >= pp.w || y >= pp.h) { return; }
-    var es = 0.0; var f = 0.0;
-    if (dd[(ly + 2u) * T + lx + 2u] < 5.0 * PIN_HI) {
-        var s1 = 0.0; var s2 = 0.0;
-        for (var dy = 0u; dy < 5u; dy++) {
-            for (var dx = 0u; dx < 5u; dx++) {
-                let i = (ly + dy) * T + lx + dx;
-                es += dd[i];
-                let g = gg[i];
-                s1 += g; s2 += g * g;
+    if (x < pp.w && y < pp.h) {
+        var es = 0.0; var f = 0.0;
+        if (dd[(ly + 2u) * T + lx + 2u] < 5.0 * PIN_HI) {
+            var s1 = 0.0; var s2 = 0.0;
+            for (var dy = 0u; dy < 5u; dy++) {
+                for (var dx = 0u; dx < 5u; dx++) {
+                    let i = (ly + dy) * T + lx + dx;
+                    es += dd[i];
+                    let g = gg[i];
+                    s1 += g; s2 += g * g;
+                }
             }
+            es = es / 25.0;
+            let sd = sqrt(max(s2 / 25.0 - (s1 / 25.0) * (s1 / 25.0), 0.0));
+            f = clamp((PIN_HI - es) / (0.5 * PIN_HI), 0.0, 1.0) * clamp((sd - PIN_TEX) / PIN_TEX, 0.0, 1.0);
         }
-        es = es / 25.0;
-        let sd = sqrt(max(s2 / 25.0 - (s1 / 25.0) * (s1 / 25.0), 0.0));
-        f = clamp((PIN_HI - es) / (0.5 * PIN_HI), 0.0, 1.0) * clamp((sd - PIN_TEX) / PIN_TEX, 0.0, 1.0);
+        pin[y * pp.w + x] = pack2x16unorm(vec2<f32>(es * 16.0, f));
+        if (f > 0.0) { atomicOr(&weighs, 1u << ((ly / 2u) * 4u + lx / 4u)); }
     }
-    pin[y * pp.w + x] = pack2x16unorm(vec2<f32>(es * 16.0, f));
+    workgroupBarrier();
+    if (li == 0u) { pin[pp.w * pp.h + wg.y * ((pp.w + 15u) / 16u) + wg.x] = atomicLoad(&weighs); }
 }

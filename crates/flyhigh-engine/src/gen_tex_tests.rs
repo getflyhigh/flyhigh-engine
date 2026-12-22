@@ -1100,6 +1100,74 @@ fn anchored_at(
     (middle(false), middle(true), truth, mask)
 }
 
+fn words(gpu: &Gpu, b: &crate::gpu::memory::Buffer, n: usize) -> Vec<u32> {
+    let size = 4 * n as u64;
+    let stage = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    enc.copy_buffer_to_buffer(b.raw(), b.offset(), &stage, 0, size);
+    gpu.queue.submit(Some(enc.finish()));
+    Readback::new(stage, Box::new(|d: &[u8]| bytemuck::pod_collect_to_vec(d)), None).block(gpu).unwrap()
+}
+
+// the render reads a pixel's statistics only where its block's bit is set: a weight without one would be a pin lost
+#[test]
+#[ignore = "requires a GPU"]
+fn the_pin_s_bits_cover_its_weights() {
+    let e = engine();
+    let gpu = &e.gpu;
+    // a frame the network's padding adds nothing to, and one that divides into neither blocks nor workgroups
+    for (w, h) in [(256u32, 160u32), (250, 150)] {
+        // a pan under a still panel with a pattern on it, which is what a pin is for
+        let picture = |pan: u32| {
+            let mut v = pan_picture(w, h, pan);
+            for (x, y) in (20..90).flat_map(|y| (30..150).map(move |x| (x, y))) {
+                let i = 4 * (y * w + x) as usize;
+                v[i..i + 3].fill(if (x / 3 + y / 2) % 2 == 0 { 235 } else { 20 });
+            }
+            v
+        };
+        let run = |anchor: bool| {
+            let mut o = TexOptions { fast_render: true, linear_t: true, pin: true, anchor, ..TexOptions::new(w, h) };
+            (o.iw, o.ih) = (128, 96);
+            let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+            for slot in 0..2 {
+                g.add_input(gpu);
+                write(gpu, &g, slot, &picture(9 * slot as u32));
+                g.push_slot(gpu, slot).unwrap();
+            }
+            let blocks = (w.div_ceil(16) * h.div_ceil(16)) as usize;
+            words(gpu, &g.sess[0].env["fast:pin"].buf, (w * h) as usize + blocks)
+        };
+        // static protection's change pass makes them with FH_Anchor, a pass of its own without
+        let (shared, own) = (run(true), run(false));
+        assert_eq!(shared, own, "{w}x{h}: the two passes agree");
+        let (stats, bits) = own.split_at((w * h) as usize);
+        let bit = |x: u32, y: u32| {
+            bits[(y / 16 * w.div_ceil(16) + x / 16) as usize] >> (y % 16 / 2 * 4 + x % 16 / 4) & 1 == 1
+        };
+        let weighs = |x: u32, y: u32| stats[(y * w + x) as usize] >> 16 != 0;
+        let (mut set, mut clear, mut weights) = (0, 0, 0);
+        for y in 0..h {
+            for x in 0..w {
+                weights += u32::from(weighs(x, y));
+                assert!(bit(x, y) || !weighs(x, y), "{w}x{h}: the weight at {x}, {y} has no bit");
+                if bit(x, y) {
+                    set += 1;
+                } else {
+                    clear += 1;
+                }
+            }
+        }
+        eprintln!("{w}x{h}: {weights} weights, {set} pixels under a bit, {clear} not");
+        assert!(weights > 5000 && clear > set, "{w}x{h}: {weights} weights, {set} pixels under a bit, {clear} not");
+    }
+}
+
 #[test]
 #[ignore = "requires a GPU"]
 fn an_overlay_is_held_off_the_middle_of_a_pair() {

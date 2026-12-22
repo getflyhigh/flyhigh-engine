@@ -240,7 +240,7 @@ pub struct NetOpts {
     pub contrail: bool,
     /// a learned `contrail_plane` fades out on large moves while a Stream's camera warp is on (`Contrail::Mouse`)
     pub contrail_gate: bool,
-    /// still test in the render: a pixel that stayed (a HUD over a moving world) keeps the still pixels
+    /// still test in the exact render: a pixel that stayed (a HUD over a moving world) keeps the still pixels
     pub still: bool,
     /// FH_Pin, the fast render's still test (`SessionOptions::pin`). Flat patches are left out: a thin fast object
     /// crossing a still flat background between the frames would be erased by the sources' mean.
@@ -451,8 +451,9 @@ impl NetOpts {
     /// The render's mode word (render.wgsl / render_tex.wgsl): bit 0 decisive blend, bit 1 still test, bit 2
     /// nearest-source regions (`ops::render`, the exact render only), bit 4 the fourth visibility class, bit 6 the
     /// decisive blend's coherent pick and bit 7 FH_Pin (render_tex.wgsl only). Bit 3 is the render's own: the age plane's
-    /// tile map is bound; bit 5 the build's: the maps are the middle's (a head held there, the exact render); bit 8 the
-    /// fast render's: the light-change statistics (photo_stats.wgsl) are bound.
+    /// tile map is bound; bit 5 the build's: the maps are the middle's (a head held there, the exact render); bits 8 to
+    /// 10 the fast render's: the light-change statistics (photo_stats.wgsl) are bound, the maps have a residual, they
+    /// are precise motion's.
     pub fn render_flags(&self) -> u32 {
         self.decisive as u32
             | (self.still as u32) << 1

@@ -52,6 +52,8 @@ output; the synthesis renders at the output size and carries most of the growth 
 - Browser, Chrome 155 on the RTX 4060 Ti (portable kernels, no tensor cores in WebGPU), 1280x720 with the network at
   full resolution, k = 2: 4.3 ms. Firefox runs the same work with more GPU time; see the
   [integration guide](integration.md#browser-notes).
+- One generated frame, the render alone (FlyHighFG2, the fast render with `linear_t`, x4), GTX 1650, 1920x1080
+  (2026-12-22): 0.53 to 0.62 ms with static protection and 0.45 to 0.49 ms without, over seven recorded clips.
 - Camera warp, RTX 4060 Ti, Vulkan, 1920x1080 (engine 0.3.0, 2026-11-03): 0.07 ms per source frame to measure the
   turn, 0.06 ms per presented frame to render it.
 - FH_Crosswind (`crosswind`) and FH_Vernier (`vernier`), FlyHighFG2s on the fast render with `linear_t`, both source

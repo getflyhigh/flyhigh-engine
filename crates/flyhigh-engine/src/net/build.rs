@@ -1184,25 +1184,30 @@ pub(crate) fn build_network_with(
         &body[ms..]
     };
     build(mid_ops, &mut env, tail, &mut cx);
-    // zeros for R_t where nothing made it: refine off, or no residual head (FlyHighFG2)
-    if no_refine || !env.contains_key("R_t") {
+    // refine off, or no residual head (FlyHighFG2): the fast render goes without, the exact one reads zeros
+    let residual = !no_refine && env.contains_key("R_t");
+    if !residual && !(rop.is_some() && net.fast_render) {
         let f = env["flow_tq"].clone();
         let n = (3 * f.h * f.w) as usize;
         env.insert("R_t".into(), Tensor { buf: gpu.zeroed(n), c: 3, h: f.h, w: f.w, c0: 0, scale: 1.0 });
     }
     if let (Some(op), true) = (rop, net.fast_render) {
         let ins = names(op, "in");
-        let (rt, s) = gpu.mat(&env[ins.get(4).map_or("R_t", String::as_str)]);
-        tail.extend(s);
-        for (k, t) in [("fast:ftq", env[&ins[2]].clone()), ("fast:vtq", env[&ins[3]].clone()), ("fast:rt", rt)] {
+        for (k, t) in [("fast:ftq", env[&ins[2]].clone()), ("fast:vtq", env[&ins[3]].clone())] {
             cx.pin(&t);
             env.insert(k.into(), t);
         }
-        let (ftq, vtq, rt) = (&env["fast:ftq"], &env["fast:vtq"], &env["fast:rt"]);
+        if residual {
+            let (rt, s) = gpu.mat(&env["R_t"]);
+            tail.extend(s);
+            cx.pin(&rt);
+            env.insert("fast:rt".into(), rt);
+        }
+        let (ftq, vtq, rt) = (&env["fast:ftq"], &env["fast:vtq"], env.get("fast:rt").map_or(&gpu.zero, |t| &t.buf));
         let (hq, wq) = (ftq.h, ftq.w);
         let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("fh_maps"),
-            size: wgpu::Extent3d { width: wq, height: hq, depth_or_array_layers: 3 },
+            size: wgpu::Extent3d { width: wq, height: hq, depth_or_array_layers: 2 + u32::from(residual) },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -1219,36 +1224,33 @@ pub(crate) fn build_network_with(
             tail.extend(s);
             p
         });
-        let p = [hq, wq, ftq.c0, vtq.c0, vtq.c, 0, 0, 0];
+        let p = [hq, wq, ftq.c0, vtq.c0, vtq.c, vtq.scale.to_bits(), u32::from(pick.is_some()), u32::from(residual)];
         let pb = Rc::new(gpu.small(bytemuck::cast_slice(&p)).expect("parameters fit a slab"));
-        let pipe = if pick.is_some() { "pack_maps_pick" } else { "pack_maps" };
-        let mut entries = vec![
+        let pick = pick.as_ref().unwrap_or(&gpu.zero);
+        let entries = [
             wgpu::BindGroupEntry { binding: 0, resource: ftq.buf.binding() },
             wgpu::BindGroupEntry { binding: 1, resource: vtq.buf.binding() },
-            wgpu::BindGroupEntry { binding: 2, resource: rt.buf.binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: rt.binding() },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&view) },
             wgpu::BindGroupEntry { binding: 4, resource: pb.binding() },
+            wgpu::BindGroupEntry { binding: 5, resource: pick.binding() },
         ];
-        let mut bindings = vec![
+        let bindings = vec![
             crate::Binding::Buffer(ftq.buf.size()),
             crate::Binding::Buffer(vtq.buf.size()),
-            crate::Binding::Buffer(rt.buf.size()),
+            crate::Binding::Buffer(rt.size()),
             crate::Binding::Texture(wq, hq),
             crate::Binding::Params,
+            crate::Binding::Buffer(pick.size()),
         ];
-        let mut bufs: Vec<&crate::gpu::memory::Buffer> = vec![&*ftq.buf, &*vtq.buf, &*rt.buf];
-        if let Some(pk) = pick.as_deref() {
-            entries.push(wgpu::BindGroupEntry { binding: 5, resource: pk.binding() });
-            bindings.push(crate::Binding::Buffer(pk.size()));
-            bufs.push(pk);
-        }
+        let bufs = [&*ftq.buf, &*vtq.buf, &**rt, &**pick];
         let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("fh_pack_maps"),
-            layout: &gpu.pipeline(pipe).get_bind_group_layout(0),
+            layout: &gpu.pipeline("pack_maps").get_bind_group_layout(0),
             entries: &entries,
         });
         let m = crate::ops::step::meta(bindings, bytemuck::cast_slice(&p), bufs, Some(pb));
-        tail.push(Step::Compute { pipe, bg, groups: ((hq * wq).div_ceil(64), 1, 1), meta: m });
+        tail.push(Step::Compute { pipe: "pack_maps", bg, groups: ((hq * wq).div_ceil(64), 1, 1), meta: m });
         resources.maps = Some((tex, view));
         if let Some(age) = &static_age {
             env.insert(
@@ -1267,8 +1269,9 @@ pub(crate) fn build_network_with(
             }
         }
         if net.pin {
-            // pin_stats.wgsl: a u32 per pixel, rows of the frame's width
-            let buf = gpu.frame_state((wp * hp) as usize * 4 / gpu.esize());
+            // pin_stats.wgsl: a u32 per pixel, rows of the frame's width, and one per 16 x 16 pixels
+            let words = wp * hp + (wp / 16) * (hp / 16);
+            let buf = gpu.frame_state(words as usize * 4 / gpu.esize());
             env.insert("fast:pin".into(), Tensor { buf, c: 1, h: hp, w: wp, c0: 0, scale: 1.0 });
         }
         if net.decisive {

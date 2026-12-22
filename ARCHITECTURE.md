@@ -482,10 +482,11 @@ It gives live totals and lifetime high-water marks, both overall and for each ca
   engine, just above wgpu's smallest allocator block so that it gets a block of its own (half full with one model).
 - `frame_state`: what the plans keep at the frame's size or from pair to pair: static protection's counters (two f16
   planes on the fast render, three on the exact one), its age plane and tiles, the protection mask, FH_Pin's patch
-  statistics (4 bytes a pixel), the pair's change of light, FH_Contrail's motion of the previous pair, FH_Anchor's
-  counts (an f16 per cell of its contours, and per cell of its hold an f16, a bit and the luma of the two frames in 4
-  bytes). Static protection per pair session: 12.6 MB at 1080p on the fast render, a quarter of the planes with 2 x 2
-  cells; FH_Anchor's hold adds 12.8 MB (as much at 2160 lines, where its cells are 2 x 2).
+  statistics (4 bytes a pixel and a word per 16 x 16), the pair's change of light, FH_Contrail's motion of the
+  previous pair, FH_Anchor's counts (an f16 per cell of its contours, and per cell of its hold an f16, a bit and the
+  luma of the two frames in 4 bytes). Static protection per pair session: 12.6 MB at 1080p on the fast render, a
+  quarter of the planes with 2 x 2 cells; FH_Anchor's hold adds 12.8 MB (as much at 2160 lines, where its cells are 2
+  x 2).
 - `cadence_scratch`: the separate re-timing composite buffers. The video pair plans (three with cadence, two
   without) and their retained maps are counted in the plan categories, so compare realtime, video, and video with
   cadence at the same settings.
@@ -604,11 +605,12 @@ pass, with one submit. Building also simplifies the graph:
 plan runs per generated frame. t lives in a few uniform buffers (the `mul_t` scales and the FiLM vector) that are
 rewritten before a mid, so any t works without a rebuild. With `fast_render` and `linear_t`, the pair also runs the
 t-dependent stage at t = 0.5 and each mid is one render step whose motion is scaled linearly; a mid off the middle
-reads the motion where its pixel's content stood at the middle. The exact render does the same for a head held at the
-middle (FlyHighFG2, unless `nearest_source` reads the phase's own motion): the t-dependent stage runs once a pair, and
-the mid is the render (render.wgsl's bit 5), which looks the middle's maps up where the content stood, scales the
-motion and weighs the sources by the phase. Pipelines compile on first use; `warm_up` compiles a session's kernels
-before the first real frame.
+reads the motion where its pixel's content stood at the middle: one step back along the motion found at the pixel, and
+with precise motion, whose maps are finer, a second one from there. The exact render does the same (always in two
+steps) for a head held at the middle (FlyHighFG2, unless `nearest_source` reads the phase's own motion): the
+t-dependent stage runs once a pair, and the mid is the render (render.wgsl's bit 5), which looks the middle's maps up
+where the content stood, scales the motion and weighs the sources by the phase. Pipelines compile on first use;
+`warm_up` compiles a session's kernels before the first real frame.
 
 **Golden plans.** `tests/golden_plans.rs` dumps the plans of a fixed set of sessions (steps, bindings, parameters) and
 compares them with the files in `tests/golden/`; a deliberate change re-records them. The plan structure is therefore
@@ -841,7 +843,12 @@ either mode (`nearest_source`, off by default): on anime they turn redrawn effec
 classifier took as motion into clean steps instead of a crossfade. `FH_STILL=0` turns the still test off for
 comparisons.
 
-The fast render has neither; it has these two (realtime only, video mode keeps the `soft` blend):
+The fast render reads one texture of the maps, three samples a pixel at the middle (two without a residual head):
+pack_maps.wgsl writes the motion, then the visibility classes as the shares they stand for with the coherent pick's
+vote beside them, then the residual of a model that has one. The softmax therefore runs once a cell and pair, and a
+pixel between two cells mixes their shares where the exact render mixes the scores under them.
+
+It has neither of the above; it has these two (realtime only, video mode keeps the `soft` blend):
 
 - **Blend** (`blend`, render_tex.wgsl, pick.wgsl): where the two warped frames disagree, `soft` mixes them by the
   network's visibility; `decisive` gives each pixel the source its own visibility favours, which leaves cut-and-paste
@@ -854,10 +861,11 @@ The fast render has neither; it has these two (realtime only, video mode keeps t
   black) picks nothing.
 - **FH_Pin** (`pin`, pin_stats.wgsl): once a pair, per pixel, how much the sources differ over the 5 x 5 patch around
   it and how textured the patch is (made by static protection's change pass, from the same reads, where that runs on
-  the frame's pixels with FH_Anchor). Where the sources agree over a textured patch and the warped frames do not, the
-  pixel stands on the screen while the world behind it moves (a HUD panel too young for static protection) and keeps
-  the sources' mean. Flat patches are left out: there a thin fast object crossing a still background would be erased
-  by the mean.
+  the frame's pixels with FH_Anchor), and a bit for each block of 4 x 2 pixels with a pin's weight anywhere in it, so
+  the render reads the statistics of the blocks that have one only. Where the sources agree over a textured patch and
+  the warped frames do not, the pixel stands on the screen while the world behind it moves (a HUD panel too young for
+  static protection) and keeps the sources' mean. Flat patches are left out: there a thin fast object crossing a still
+  background would be erased by the mean.
 
 ## What the reduced picture hides: FH_Crosswind and FH_Vernier
 

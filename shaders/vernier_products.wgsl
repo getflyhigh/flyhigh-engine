@@ -1,7 +1,7 @@
 // FH_Vernier, 1 of 3: the shift that best cancels the two warped frames' difference around a point is a 2 x 2
 // least-squares problem. Its terms per point of level a (1 half, 2 quarter), times GAIN so half floats hold them:
 // gx gx, gx gy, gy gy, gx r | gy r, r r, r r in place. High-passed planes: a change of light is no motion.
-struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, vs: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
+struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
 @group(0) @binding(0) var motion: texture_2d<f32>;   // crosswind_grow.wgsl
 @group(0) @binding(1) var corr: texture_2d<f32>;   // the correction so far, frame pixels, quarter grid
 @group(0) @binding(2) var pa: texture_2d<f32>;   // plane_high.wgsl of the level: g the high-passed luma

@@ -1,7 +1,7 @@
 // The hypothesis a cell takes: its shift (frame px x, y), 1, its number + 1. One holds a region with the share f1 of
 // its votes and f2 times the votes against below them. A cell keeps the network's motion where the hypothesis leaves
 // more than f3 and the network's less, or leaves more than f4 of its fine texture: the shift is not exact there.
-struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, vs: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
+struct P { w: u32, h: u32, w1: u32, h1: u32, w2: u32, h2: u32, wq: u32, hq: u32, wp: u32, hp: u32, a: u32, b: u32, fsx: f32, fsy: f32, t: f32, f0: f32, f1: f32, f2: f32, f3: f32, f4: f32, f5: f32, z: f32 };
 @group(0) @binding(0) var cost: texture_2d<f32>;   // crosswind_votes.wgsl's averaged costs
 @group(0) @binding(1) var vfor: texture_2d<f32>;   // the votes over the region (crosswind_votes, crosswind_box)
 @group(0) @binding(2) var vagainst: texture_2d<f32>;

@@ -33,7 +33,6 @@ struct P {
     fsx: f32,
     fsy: f32,
     t: f32,
-    vs: f32,
     f: [f32; 6],
     z: f32,
 }
@@ -143,7 +142,7 @@ impl MotionFix {
     }
 
     /// `level`: bit 0 FH_Crosswind, bit 1 FH_Vernier. `frame` and `padded` in pixels, `grid` the maps'
-    /// size, `fs` the maps' motion in frame pixels, `vs` the scale of their visibility.
+    /// size, `fs` the maps' motion in frame pixels, `residual` whether they have that layer.
     pub(crate) fn new(
         gpu: &Gpu,
         level: u32,
@@ -151,7 +150,7 @@ impl MotionFix {
         padded: (u32, u32),
         grid: (u32, u32),
         fs: (f32, f32),
-        vs: f32,
+        residual: bool,
     ) -> MotionFix {
         let (w, h) = frame;
         let z = scale(frame);
@@ -173,7 +172,6 @@ impl MotionFix {
             fsx: fs.0,
             fsy: fs.1,
             t: 0.5,
-            vs,
             f: [0.0; 6],
             z: z as f32,
         };
@@ -213,7 +211,7 @@ impl MotionFix {
             ],
             solved: q("fh_vernier_solved"),
             corr: [q("fh_vernier_none"), q("fh_vernier_shift"), q("fh_vernier_shift")],
-            maps: tex(gpu, "fh_maps_corrected", grid.0, grid.1, 3),
+            maps: tex(gpu, "fh_maps_corrected", grid.0, grid.1, if residual { 3 } else { 2 }),
             stage: Default::default(),
         }
     }
@@ -461,7 +459,7 @@ impl MotionFix {
                     R::Tex(&self.corr[corr]),
                     R::Tex(&self.maps),
                 ],
-                base,
+                with(u32::from(self.maps.0.depth_or_array_layers() == 3), 0, &[]),
                 workgroups_2d(base.wq, base.hq, 1),
             ));
             s
@@ -528,7 +526,7 @@ mod tests {
     fn a_near_singular_window_stores_no_shift() {
         let gpu = Gpu::new().expect("native GPU");
         // a quarter grid of 32 x 16 cells, 256 bytes a row of rgba16float
-        let o = MotionFix::new(&gpu, 2, (128, 64), (128, 64), (32, 16), (1.0, 1.0), 1.0);
+        let o = MotionFix::new(&gpu, 2, (128, 64), (128, 64), (32, 16), (1.0, 1.0), false);
         let (w, h) = (o.base.w2, o.base.h2);
         // the quarter level's terms times GAIN: strong gradients and no difference, but one 5 x 5 block with a
         // difference and no gradient, whose middle cell the solve divides by the damping squared: past f16's range
