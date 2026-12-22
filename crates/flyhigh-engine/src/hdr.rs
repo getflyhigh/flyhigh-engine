@@ -306,6 +306,11 @@ impl HdrIn {
         self.slots.borrow()[&slot].work.clone().unwrap_or_else(|| src.clone())
     }
 
+    /// The pushed frames are forgotten: a frame converted ahead and never pushed is not the next push's.
+    pub(crate) fn reset(&self) {
+        self.ahead.set(None);
+    }
+
     /// Input slot `slot` went away; its index may come back with another texture.
     pub(crate) fn forget(&self, slot: usize) {
         self.slots.borrow_mut().remove(&slot);

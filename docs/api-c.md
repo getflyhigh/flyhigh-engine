@@ -12,6 +12,11 @@ stream and generator made from them share state: use that group from one thread 
 A failed call returns `NULL` or `-1` and `fh_last_error()` has the message. All options and defaults:
 [options.md](options.md).
 
+On Windows `flyhigh.dll` stays in the process from the first call that reaches the GPU (`fh_adapters_json`,
+`fh_engine_create`) until the process ends: `FreeLibrary` succeeds and unloads nothing. The graphics backends leave
+threads and a window class behind that still point into the library after their engine is gone, and unloading under
+them crashed the host. Destroy the handles as before; to load another build of the library, start another process.
+
 ## Versions and option structs
 
 `FH_ABI_MAJOR` / `FH_ABI_MINOR` in the header are the C ABI it describes; `fh_abi_version(&major, &minor)` is the one
@@ -288,7 +293,9 @@ else fh_stream_push_idle(st, engine, slot, pts_ms, &p);  // a cut, a held frame,
 
 The Pacer decides with the pair cost whether the GPU has time for a pair. A host that feeds
 `fh_pacer_cost_sample` from its own measurements of `fh_stream_push` keeps measuring a real push now and then while
-`fh_pacer_wants_pair` returns 0; a host that feeds none runs on `pair_cost_seed_ms` and `mid_cost_seed_ms`.
+`fh_pacer_wants_pair` returns 0. For a host that feeds none the Pacer generates as if the GPU kept up, and stops for
+2.5 to 20 s at a time when most in-betweens are not there by their slot. That needs `fh_pacer_generated` to be called
+when the GPU has finished the frame, not when it was submitted; a host that cannot tell should feed the costs.
 
 `fh_pacer_cost_sample` feeds measured GPU times (stage 0 pair, 1 mid, 2 present; 1 taken, 0 ignored inside the settle
 window), `fh_pacer_mode_change` opens the settle window after a fullscreen change, `fh_pacer_reset` forgets the
@@ -429,4 +436,5 @@ the engine, model, session, stream, generator and pacer calls of this ABI; `exam
 option struct maps both ways without loss (no GPU); `core.rs` also generates an in-between through the Core and the
 Stream from C on a GPU (`cargo test -p flyhigh-capi -- --ignored`); `pacer_parity.rs` replays a recorded host trace
 through the C Pacer and the Rust one; `host.rs` checks the version, the error codes, the adapter list, the estimate
-and the measured costs, the GPU times and classifications that never wait, and a lost device (a destroyed one).
+and the measured costs, the GPU times and classifications that never wait, and a lost device (a destroyed one);
+`unload.rs` (Windows) loads the built `flyhigh.dll`, lists the adapters and frees it.

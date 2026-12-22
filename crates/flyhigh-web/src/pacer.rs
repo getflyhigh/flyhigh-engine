@@ -52,6 +52,14 @@ fn err(e: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&e.to_string())
 }
 
+fn finite(now: f64) -> Result<f64, JsValue> {
+    if now.is_finite() {
+        Ok(now)
+    } else {
+        Err(JsValue::from_str("the time is not a finite number"))
+    }
+}
+
 /// The scheduler between a video's frames and the display's ticks (ARCHITECTURE.md). Per
 /// `requestAnimationFrame`: `tick(now)`, present what it says, generate its requests through the generator and
 /// `generated(now, id, outputSlot)` each. Per video frame, once its kind is known: `sourceFrame(now, frame)`,
@@ -85,13 +93,13 @@ impl FhPacer {
     /// `{ present: { frame: { source: id } | { output: id }, due_ms, late_ms, mid, fallback } | null,
     ///    generate: [{ id, previous, current, t, due_ms, retime, probe }], factor, dropped }`
     pub fn tick(&mut self, now: f64) -> Result<JsValue, JsValue> {
-        to_js(&self.pacer.display_tick(now))
+        to_js(&self.pacer.display_tick(finite(now)?))
     }
 
     /// Between ticks, for a host that presents at any moment: what is due now, shaped like `tick`. Poll after
     /// `generated` and at `nextDue`, and keep calling `tick` every tick.
     pub fn poll(&mut self, now: f64) -> Result<JsValue, JsValue> {
-        to_js(&self.pacer.poll(now))
+        to_js(&self.pacer.poll(finite(now)?))
     }
 
     /// When to poll next unless a frame is generated before (the clock of `tick`, may be past); undefined with nothing
@@ -106,7 +114,7 @@ impl FhPacer {
     #[wasm_bindgen(js_name = sourceFrame)]
     pub fn source_frame(&mut self, now: f64, frame: JsValue) -> Result<JsValue, JsValue> {
         let f: SourceFrame = from_js_snake(&frame, "source frame")?;
-        to_js(&self.pacer.source_frame(now, f))
+        to_js(&self.pacer.source_frame(finite(now)?, f))
     }
 
     /// After `sourceFrame` and the push of that frame: the requests from the new pair that are due soon, at once

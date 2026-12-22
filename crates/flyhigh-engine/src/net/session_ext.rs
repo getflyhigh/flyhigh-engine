@@ -746,6 +746,10 @@ impl SessionExt {
         s: &mut Vec<Step>,
     ) {
         let Some(age) = self.env.get("fast:age") else { return };
+        // keep_static_age_ring.wgsl keeps a pixel in a word
+        debug_assert!([a.1, b.1].iter().all(|v| {
+            matches!(v.texture().format(), wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm)
+        }));
         // the plane the protection runs on: the frame's pixels, or its 2 x 2 cells where the build halved it
         let (swp, shp) = (age.w, age.h);
         let scale = self.wp / swp;
@@ -755,7 +759,8 @@ impl SessionExt {
         let mut tile_change = self.tile_change.borrow_mut();
         let (pix, changed, near, near_step, own) = &*tile_change.get_or_insert_with(|| {
             let (changed, near) = (gpu.frame_state((tw * th) as usize), gpu.frame_state((tw * th) as usize));
-            let pix = gpu.frame_state((sw * sh) as usize);
+            // keep_static_change_tex.wgsl: a u32 per 32 positions of a row
+            let pix = gpu.frame_state((sw.div_ceil(32) * sh) as usize * 4 / gpu.esize());
             let p = [tw, th, 0, 0];
             let step = gpu.compute_step(
                 "keep_static_near",

@@ -7,7 +7,8 @@ struct P { w: u32, h: u32, wp: u32, hp: u32, thr: f32, min_age: f32, use_mask: u
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read_write> outp: array<f16>;
 @group(0) @binding(3) var<uniform> p: P;
-@group(0) @binding(4) var<storage, read_write> pix: array<f16>;   // per pixel of the w x h plane
+// bit x % 32 of word (y, x / 32), rows of (w + 31) / 32 words: whether position (x, y) of the w x h plane changed
+@group(0) @binding(4) var<storage, read_write> pix: array<atomic<u32>>;
 // per cell of `hold` x `hold` positions, [hp][hwp]: the luma (levels 0..255) of its mean in A and in B, 1/128 level a
 // step, in bits 0..14 and 16..31, and in bit 15 whether no channel of the mean changed by more than QUIET; none
 // without `hold`
@@ -21,12 +22,20 @@ const PIN_HI: f32 = 0.02;
 const PIN_TEX: f32 = 0.02;
 
 var<workgroup> changed: atomic<u32>;
+// per row of the workgroup, its bits of `pix`
+var<workgroup> rows: array<atomic<u32>, 16>;
+// row y's bits of `mask` from position x0 on; the word's others belong to the workgroups beside this one
+fn put_row(x0: u32, y: u32, mask: u32, bits: u32) {
+    let i = y * ((p.w + 31u) / 32u) + x0 / 32u;
+    atomicAnd(&pix[i], ~(mask << (x0 % 32u)));
+    atomicOr(&pix[i], bits << (x0 % 32u));
+}
 // entry pinned: a workgroup is four tiles, and pin_stats.wgsl's staging of its pixels and the two around them
 var<workgroup> counts: array<atomic<u32>, 4>;
 var<workgroup> dd: array<f32, 400>;
 var<workgroup> gg: array<f32, 400>;
 
-// whether plane position q changed; its pixel of `pix`, and the luma of the hold cell it starts
+// whether plane position q changed, and the luma of the hold cell it starts
 fn position(q: vec2<u32>) -> bool {
     var c = false;
     // a cell of the half-resolution plane changed where any of its source pixels did
@@ -35,7 +44,6 @@ fn position(q: vec2<u32>) -> bool {
         let d = abs(textureLoad(tex_a, t, 0).rgb - textureLoad(tex_b, t, 0).rgb);
         c = c || max(d.r, max(d.g, d.b)) >= p.thr;
     }
-    pix[q.y * p.w + q.x] = f16(select(0.0, 1.0, c));
     if (p.hold != 0u && q.x % p.hold == 0u && q.y % p.hold == 0u) {
         let n = p.hold * p.scale;
         var a = vec3<f32>(0.0); var b = vec3<f32>(0.0);
@@ -66,9 +74,14 @@ fn position(q: vec2<u32>) -> bool {
 fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>,
         @builtin(local_invocation_index) li: u32) {
     if (li == 0u) { atomicStore(&changed, 0u); }
+    if (li < 8u) { atomicStore(&rows[li], 0u); }
     workgroupBarrier();
-    if (gid.x < p.w && gid.y < p.h && position(gid.xy)) { atomicAdd(&changed, 1u); }
+    if (gid.x < p.w && gid.y < p.h && position(gid.xy)) {
+        atomicAdd(&changed, 1u);
+        atomicOr(&rows[li / 8u], 1u << (li % 8u));
+    }
     workgroupBarrier();
+    if (li < 8u && wid.y * 8u + li < p.h) { put_row(wid.x * 8u, wid.y * 8u + li, 0xffu, atomicLoad(&rows[li])); }
     if (li == 0u) { outp[wid.y * ((p.w + 7u) / 8u) + wid.x] = f16(f32(atomicLoad(&changed)) / 64.0); }
 }
 
@@ -76,6 +89,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wi
 fn pinned(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>,
           @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     if (li < 4u) { atomicStore(&counts[li], 0u); }
+    if (li < 16u) { atomicStore(&rows[li], 0u); }
     let o = vec2<i32>(wid.xy * 16u) - vec2<i32>(2);
     let hi = vec2<i32>(i32(p.fw) - 1, i32(p.fh) - 1);
     for (var i = li; i < 400u; i += 256u) {
@@ -86,7 +100,10 @@ fn pinned(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) 
     }
     workgroupBarrier();
     if (gid.x < p.w && gid.y < p.h) {
-        if (position(gid.xy)) { atomicAdd(&counts[lid.y / 8u * 2u + lid.x / 8u], 1u); }
+        if (position(gid.xy)) {
+            atomicAdd(&counts[lid.y / 8u * 2u + lid.x / 8u], 1u);
+            atomicOr(&rows[lid.y], 1u << lid.x);
+        }
         var es = 0.0; var f = 0.0;
         if (dd[(lid.y + 2u) * 20u + lid.x + 2u] < 5.0 * PIN_HI) {
             var s1 = 0.0; var s2 = 0.0;
@@ -105,6 +122,9 @@ fn pinned(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) 
         pin[gid.y * p.fw + gid.x] = pack2x16unorm(vec2<f32>(es * 16.0, f));
     }
     workgroupBarrier();
+    if (li < 16u && wid.y * 16u + li < p.h) {
+        put_row(wid.x * 16u, wid.y * 16u + li, 0xffffu, atomicLoad(&rows[li]));
+    }
     let tw = (p.w + 7u) / 8u;
     let t = wid.xy * 2u + vec2<u32>(li % 2u, li / 2u);
     if (li < 4u && t.x < tw && t.y < (p.h + 7u) / 8u) {

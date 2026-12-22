@@ -310,6 +310,8 @@ fn capture_host(waiting: bool) {
     let n = unsafe { fh_stream_report_json(st, json.as_mut_ptr() as *mut c_char, json.len()) };
     assert!(n > 0, "{}", last_error());
     assert_eq!(json_field(&json, n, "counters.pairs"), 11.0, "a pair for each new frame after the first only");
+    let timeless = FhSourceFrame { id: 0, pts_ms: 0.0, kind: 0, has_motion: 0, motion: 0.0, skipped: 0 };
+    assert_eq!(unsafe { fh_pacer_source_frame(pacer_drop, f64::NAN, &timeless) }, -1, "a time that is not a number");
     for p in [pacer_drop, pacer_hold] {
         let n = unsafe { fh_pacer_report_json(p, json.as_mut_ptr() as *mut c_char, json.len()) };
         assert!(n > 0, "{}", last_error());

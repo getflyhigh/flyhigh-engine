@@ -470,6 +470,65 @@ fn fast_and_exact_paths_count_the_same_ages() {
     }
 }
 
+/// A steady 3 px pan around a still panel of vertical lines 3 px apart: at the middle the pan's two samples of a
+/// panel pixel agree with each other, a line and a half off the pixel itself.
+fn lined_panel_pan(i: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity((W * H * 4) as usize);
+    for y in 0..H {
+        for x in 0..W {
+            let u = (x + 3 * i) as f32 * 0.19;
+            let px = if (96..160).contains(&x) && (96..160).contains(&y) {
+                let line = if x % 3 == 0 { 235 } else { 20 };
+                [line, line, 60]
+            } else {
+                [
+                    (128.0 + 100.0 * u.sin()) as u8,
+                    (128.0 + 90.0 * (u * 0.7 + y as f32 * 0.21).cos()) as u8,
+                    (y % 251) as u8,
+                ]
+            };
+            v.extend_from_slice(&[px[0], px[1], px[2], 255]);
+        }
+    }
+    v
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn the_pan_repair_keeps_what_2x2_cells_protect() {
+    let e = engine();
+    let gpu = &e.gpu;
+    let mut o = TexOptions { anchor: false, ..TexOptions::new(W, H) };
+    o.keep_static = true;
+    o.static_frames = 3;
+    o.static_half = true;
+    o.fast_render = true;
+    o.linear_t = true;
+    o.repair = 2;
+    (o.iw, o.ih) = (128, 96);
+    let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+    for _ in 0..3 {
+        g.add_input(gpu);
+    }
+    g.add_output(gpu);
+    let mut last = Vec::new();
+    for i in 0..12u32 {
+        last = lined_panel_pan(i);
+        write(gpu, &g, (i % 3) as usize, &last);
+        g.push_slot(gpu, (i % 3) as usize).unwrap();
+    }
+    assert!(g.generate(gpu, 0.5, 0).unwrap());
+    let out = pixels(gpu, &g.outs[0].0);
+    let mut repainted = 0;
+    for y in 104..152 {
+        for x in 104..152 {
+            let p = ((y * W + x) * 4) as usize;
+            repainted += usize::from((0..3).any(|c| out[p + c].abs_diff(last[p + c]) > 8));
+        }
+    }
+    assert_eq!(repainted, 0, "{repainted} pixels of the still panel took the pan's picture");
+}
+
 #[test]
 #[ignore = "requires a GPU"]
 fn fast_render_matches_the_exact_render_on_a_pan() {
@@ -560,6 +619,62 @@ fn fh_crosswind_repairs_a_scrolled_list_at_4k() {
     // at scale 1 the scroll would lie past the search's reach
     let off = list_middle_off(&engine(), 3840, 2160);
     assert!(off < 1.0, "the middle of the list is off by {off:.2}");
+}
+
+/// `list_picture` under a header of `head` lines that stays in place.
+fn headed_list_picture(w: u32, h: u32, row: u32, offset: u32, head: u32) -> Vec<u8> {
+    let mut v = list_picture(w, h, row, offset);
+    for y in 0..head {
+        for x in 0..w {
+            let g = if (x / 40 + y / 20) % 2 == 0 { 70 } else { 110 };
+            v[((y * w + x) * 4) as usize..][..3].fill(g);
+        }
+    }
+    v
+}
+
+/// A list scrolled 80 lines a frame under a header: how far the in-between at `t` is off the truth in the band under
+/// the header that only the first frame shows, in the band at the bottom that only the second shows, and elsewhere.
+fn headed_list_off(e: &Engine, t: f32) -> [f64; 3] {
+    let gpu = &e.gpu;
+    let (w, h, row, step, head) = (1920u32, 1080u32, 48u32, 80u32, 160u32);
+    let o = TexOptions {
+        fast_render: true,
+        linear_t: true,
+        iw: 256,
+        ih: 128,
+        crosswind: true,
+        vernier: false,
+        ..TexOptions::new(w, h)
+    };
+    let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+    for _ in 0..3 {
+        g.add_input(gpu);
+    }
+    g.add_output(gpu);
+    for slot in 0..3 {
+        write(gpu, &g, slot, &headed_list_picture(w, h, row, step * slot as u32, head));
+        g.push_slot(gpu, slot).unwrap();
+    }
+    assert!(g.generate(gpu, t, 0).unwrap());
+    let moved = (step as f32 * (1.0 + t)).round() as u32;
+    let (out, truth) = (pixels(gpu, &g.outs[0].0), headed_list_picture(w, h, row, moved, head));
+    let (first_only, second_only) = (head + step - (step as f32 * t) as u32, h - (step as f32 * t) as u32);
+    let off = |rows: std::ops::Range<u32>| {
+        let (a, b) = ((rows.start * w * 4) as usize, (rows.end * w * 4) as usize);
+        out[a..b].iter().zip(&truth[a..b]).map(|(x, y)| f64::from(x.abs_diff(*y))).sum::<f64>() / (b - a).max(1) as f64
+    };
+    [off(head..first_only), off(second_only..h), off(first_only..second_only)]
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn rows_that_one_frame_shows_keep_that_frame_off_the_middle() {
+    let e = engine();
+    for t in [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75] {
+        let [first, second, rest] = headed_list_off(&e, t);
+        eprintln!("t {t:.2}: off by {first:.2} under the header, {second:.2} at the bottom, {rest:.2} elsewhere");
+    }
 }
 
 #[test]
@@ -954,6 +1069,18 @@ fn anchored_middles(
     frames: u32,
     picture: impl Fn(u32) -> (Vec<u8>, Vec<bool>),
 ) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<bool>) {
+    anchored_at(e, set, step, frames, (0.5, step / 2), picture)
+}
+
+/// `anchored_middles` for the in-between at `at.0` of the pair, where the pan has moved `at.1` px into it.
+fn anchored_at(
+    e: &Engine,
+    set: TexOptions,
+    step: u32,
+    frames: u32,
+    at: (f32, u32),
+    picture: impl Fn(u32) -> (Vec<u8>, Vec<bool>),
+) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<bool>) {
     let gpu = &e.gpu;
     let middle = |anchor: bool| {
         let o = TexOptions { anchor, anchor_hold: anchor, fast_render: true, ..set.clone() };
@@ -966,11 +1093,37 @@ fn anchored_middles(
             write(gpu, &g, (i % 3) as usize, &picture(i * step).0);
             g.push_slot(gpu, (i % 3) as usize).unwrap();
         }
-        assert!(g.generate(gpu, 0.5, 0).unwrap());
+        assert!(g.generate(gpu, at.0, 0).unwrap());
         pixels(gpu, &g.outs[0].0)
     };
-    let (truth, mask) = picture((frames - 2) * step + step / 2);
+    let (truth, mask) = picture((frames - 2) * step + at.1);
     (middle(false), middle(true), truth, mask)
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn an_overlay_is_held_off_the_middle_of_a_pair() {
+    let e = engine();
+    for linear_t in [true, false] {
+        let set = TexOptions { linear_t, iw: 192, ih: 128, ..TexOptions::new(256, 160) };
+        for at in [(0.25, 3), (0.5, 6), (0.75, 9)] {
+            let (without, with, truth, hud) =
+                anchored_at(&e, set.clone(), 12, 13, at, |pan| hud_picture(256, 160, pan));
+            let off = |v: &[u8], on: bool| {
+                let at = hud.iter().enumerate().filter(|(_, h)| **h == on).map(|(i, _)| i);
+                let sum: f64 = at.flat_map(|i| 4 * i..4 * i + 3).map(|k| f64::from(v[k].abs_diff(truth[k]))).sum();
+                sum / (3 * hud.iter().filter(|h| **h == on).count()) as f64
+            };
+            eprintln!(
+                "linear_t {linear_t}, t {}: the HUD is off by {:.2}, with FH_Anchor {:.2}; the world by {:.2} and {:.2}",
+                at.0,
+                off(&without, true),
+                off(&with, true),
+                off(&without, false),
+                off(&with, false)
+            );
+        }
+    }
 }
 
 #[test]

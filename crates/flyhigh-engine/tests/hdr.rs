@@ -277,6 +277,36 @@ fn a_stream_carries_hdr_frames() {
 
 #[test]
 #[ignore]
+fn a_frame_classified_and_never_pushed_does_not_stand_in_for_the_next_in_its_slot() {
+    let Some(e) = engine() else { return };
+    let m = Model::from_dir(&model_dir()).unwrap();
+    let frames = hdr(FrameFormat::Rgba16Float, Encoding::Linear, 0.0);
+    let o = SessionOptions { fast_render: true, linear_t: true, frames, ..SessionOptions::new(W, H) };
+    let peaks = [10.0];
+    let run = |dropped: bool| {
+        let mut s = Stream::open(&e, &m, &o, &StreamOptions::default()).unwrap();
+        let gpu = e.gpu();
+        write_in(&e, &s, 0, &frames, &scene(0.0, &peaks));
+        s.push(gpu, 0, 0.0).unwrap();
+        if dropped {
+            write_in(&e, &s, 1, &frames, &scene(9.0, &peaks));
+            s.classify(gpu, 0, 1).expect("a classifier").block(gpu).unwrap();
+        }
+        s.reset();
+        write_in(&e, &s, 1, &frames, &scene(1.0, &peaks));
+        s.push(gpu, 1, 100.0).unwrap();
+        write_in(&e, &s, 2, &frames, &scene(2.0, &peaks));
+        s.push(gpu, 2, 133.0).unwrap();
+        assert_eq!(s.generate(gpu, 0.5, 0).unwrap(), flyhigh_engine::stream::Generated::Written);
+        picture(&frames, &read_out(&e, s.output_texture(0), frames.bytes_per_pixel()))
+    };
+    let (clean, after_a_drop) = (run(false), run(true));
+    let off = clean.iter().zip(&after_a_drop).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(off < 1e-3, "the in-between after a frame classified and dropped is {off} of SDR white off");
+}
+
+#[test]
+#[ignore]
 fn what_cannot_run_is_refused_with_the_reason() {
     let Some(e) = engine() else { return };
     let m = Model::from_dir(&model_dir()).unwrap();

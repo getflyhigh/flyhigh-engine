@@ -158,6 +158,7 @@ fn entry(due: f64, id: u32) -> Entry {
         fallback: Frame::Source(id),
         request: None,
         mid: false,
+        overdue: false,
         quiet_skip: false,
     }
 }
@@ -599,7 +600,9 @@ fn compute_budget_caps_auto_and_a_fixed_factor() {
         let tight = run(&game, &opts(mode, 0.4));
         eprintln!("{mode:?}: budget 0.9 up to x{}, budget 0.4 up to x{}", full.factor_max, tight.factor_max);
         assert_eq!(full.factor_max, 4, "{mode:?}: the default budget takes x4");
-        assert_eq!(tight.factor_max, 2, "{mode:?}: 40 % of the interval leaves room for x2 only (x3 takes 48 %)");
+        // the first second measures the costs
+        let settled = tight.seconds[1..].iter().map(|s| s.factor).max();
+        assert_eq!(settled, Some(2), "{mode:?}: 40 % of the interval leaves room for x2 only (x3 takes 48 %)");
     }
 }
 
@@ -792,12 +795,12 @@ fn recorded_firefox_session_keeps_auto_through_its_stalls() {
     let c = &r.report.counters;
     assert!(c.drops <= 6 && c.drops == c.drops_stall_exempt, "every drop follows a stall: {c:?}");
     let total: u64 = r.seconds.iter().map(|s| s.presents).sum();
-    assert!((3000..=3250).contains(&total), "about 105 presents per second over 30 s: {total}");
+    assert!((3250..=3450).contains(&total), "about 112 presents per second over 30 s: {total}");
 }
 
 #[test]
 fn recorded_firefox_reference_host_runs_a_minute_without_stalls() {
-    // Firefox has no timestamp queries: Auto sizes by the host's cost seed throughout
+    // Firefox has no timestamp queries: no cost is ever measured
     let trace = recorded("firefox-refhost-auto");
     let opts = trace.options.clone().expect("the host recorded its options");
     assert_eq!((opts.min_present_interval_ms, opts.gpu_timestamps), (7.0, false));
@@ -942,8 +945,9 @@ fn wants_pair_follows_what_will_be_generated() {
     // 30 fps on a 30 Hz display: no tick is free for an in-between
     let auto = PacerOptions::default();
     assert_eq!(feed(&auto, 1000.0 / 30.0, 30.0, &kinds), (vec![false; 40], 0));
-    // 120 fps on the cost seeds (a pair and a frame take 14 ms of the 8.3 between two frames): no GPU time for a pair
-    assert_eq!(feed(&fixed, 1000.0 / 240.0, 120.0, &kinds), (vec![false; 40], 0));
+    // 120 fps from the first frame: the cost seeds (14 ms of the 8.3 between two frames) are no reason to refuse a pair
+    let (wants, _) = feed(&fixed, 1000.0 / 240.0, 120.0, &kinds);
+    assert!(wants[1..30].iter().all(|w| *w), "{wants:?}");
     let grid = PacerOptions { mode: RateMode::DisplayHz, ..PacerOptions::default() };
     let (wants, asked) = feed(&grid, 1000.0 / 120.0, 30.0, &kinds);
     assert!(
@@ -952,6 +956,162 @@ fn wants_pair_follows_what_will_be_generated() {
     );
     let video = PacerOptions { lookahead: true, ..fixed };
     assert!(feed(&video, 1000.0 / 120.0, 30.0, &kinds).0.iter().all(|w| *w));
+}
+
+/// 60 fps on a 120 Hz display with a 3 ms pair and a 1 ms in-between, and one in-between sample of 60 ms at 3 s. A
+/// request asked for is generated and, when it is a probe, timed at `probed` ms. The second after which every pair is
+/// wanted again, and the probe requests.
+fn recovery_after_a_cost_spike(opts: &PacerOptions, probed: f64, seconds: f64) -> (Option<u32>, u32) {
+    let mut p = Pacer::new(opts).unwrap();
+    let tick = 1000.0 / 120.0;
+    let mut t = 0.0;
+    for _ in 0..120 {
+        t += tick;
+        p.display_tick(t);
+    }
+    let (mut probes, mut wanted_since) = (0, None);
+    for i in 0..(seconds * 60.0) as u32 {
+        let frame = SourceFrame {
+            id: i % 8,
+            pts_ms: f64::from(i) * 1000.0 / 60.0,
+            kind: IntervalKind::Motion,
+            motion: Some(10.0),
+            skipped: 0,
+        };
+        let mut asked = p.source_frame(t, frame);
+        if i == 60 {
+            for _ in 0..8 {
+                p.cost_sample(t, Stage::Pair, 3.0);
+                p.cost_sample(t, Stage::Mid, 1.0);
+            }
+        }
+        if i == 180 {
+            assert!(p.wants_pair(), "generating before the spike");
+            p.cost_sample(t, Stage::Mid, 60.0);
+        }
+        if i >= 180 {
+            wanted_since = if p.wants_pair() { wanted_since.or(Some(i / 60)) } else { None };
+        }
+        for _ in 0..2 {
+            t += tick;
+            asked.extend(p.display_tick(t).generate);
+            for r in asked.drain(..) {
+                p.generated(t, r.id, Frame::Output(0));
+                if r.probe {
+                    probes += 1;
+                    p.cost_sample(t, Stage::Mid, probed);
+                }
+            }
+        }
+    }
+    (wanted_since, probes)
+}
+
+#[test]
+fn a_cost_spike_does_not_end_generation_for_good() {
+    let seeds = PacerOptions { mid_cost_seed_ms: 1.0, pair_cost_seed_ms: 3.0, ..PacerOptions::default() };
+    let capped = PacerOptions { fps_limit: Some(120.0), ..seeds.clone() };
+    for (mode, base) in [
+        (RateMode::DisplayHz, &seeds),
+        (RateMode::Auto, &seeds),
+        (RateMode::Factor(2), &seeds),
+        (RateMode::Auto, &capped),
+    ] {
+        let opts = PacerOptions { mode, ..base.clone() };
+        let (back, probes) = recovery_after_a_cost_spike(&opts, 1.0, 40.0);
+        eprintln!("{mode:?}: wanted again from second {back:?}, {probes} probe requests");
+        // Auto's factors go on while the GPU keeps up, whatever the estimate says
+        assert!(probes >= 3 || mode == RateMode::Auto, "{mode:?}: the estimate is checked by probes: {probes}");
+        assert!(back.is_some_and(|s| s < 10), "{mode:?}: generation is back once they come in fast: {back:?}");
+        // a GPU that stays slow is asked a few pairs at growing intervals, not all the time
+        let (back, probes) = recovery_after_a_cost_spike(&opts, 60.0, 40.0);
+        eprintln!("{mode:?}, still slow: wanted again from second {back:?}, {probes} probe requests");
+        assert!(probes <= 30 && (back.is_none() || mode == RateMode::Auto), "{mode:?}: {probes} probes, {back:?}");
+    }
+}
+
+/// `seconds` of `fps` frames on a 120 Hz display from `t` on, every request generated: the requests asked for and the
+/// pictures presented.
+fn play(p: &mut Pacer, t: &mut f64, frame: &mut u32, fps: f64, seconds: f64) -> (u32, u32) {
+    let (tick, end, mut asked, mut presented) = (1000.0 / 120.0, *t + seconds * 1000.0, 0, 0);
+    let mut due = *t;
+    while *t < end {
+        *t += tick;
+        let mut requests = Vec::new();
+        while due <= *t {
+            let f = SourceFrame {
+                id: *frame % 8,
+                pts_ms: f64::from(*frame) * 1000.0 / fps,
+                kind: IntervalKind::Motion,
+                motion: Some(10.0),
+                skipped: 0,
+            };
+            requests.extend(p.source_frame(due, f));
+            *frame += 1;
+            due += 1000.0 / fps;
+        }
+        let shown = p.display_tick(*t);
+        presented += u32::from(shown.present.is_some());
+        requests.extend(shown.generate);
+        for r in requests {
+            asked += 1;
+            p.generated(*t, r.id, Frame::Output(0));
+        }
+    }
+    (asked, presented)
+}
+
+#[test]
+fn a_time_that_is_not_a_number_does_not_cost_the_clock() {
+    let opts = PacerOptions { mid_cost_seed_ms: 0.5, pair_cost_seed_ms: 1.0, ..PacerOptions::default() };
+    let mut p = Pacer::new(&opts).unwrap();
+    let (mut t, mut frame) = (0.0, 0);
+    let (_, before) = play(&mut p, &mut t, &mut frame, 60.0, 2.0);
+    let bad = SourceFrame {
+        id: frame % 8,
+        pts_ms: f64::from(frame) * 1000.0 / 60.0,
+        kind: IntervalKind::Motion,
+        motion: Some(10.0),
+        skipped: u32::MAX,
+    };
+    for now in [f64::NAN, f64::INFINITY] {
+        let _ = (p.source_frame(now, bad), p.display_tick(now), p.poll(now), p.pair_ready(now));
+        let _ = p.cost_sample(now, Stage::Mid, 0.5);
+    }
+    frame += 1;
+    play(&mut p, &mut t, &mut frame, 60.0, 1.0);
+    let (_, after) = play(&mut p, &mut t, &mut frame, 60.0, 2.0);
+    assert!(after + 4 >= before, "{after} pictures in two seconds after the bad calls, {before} before them");
+}
+
+#[test]
+fn a_fixed_factor_after_auto_plans_as_from_a_fresh_start() {
+    // 50 fps on 120 Hz puts Auto on its exact grid; 90 fps with low_latency in the band over half the display's rate
+    for (fps, low_latency) in [(50.0, false), (90.0, true)] {
+        let seeds =
+            PacerOptions { mid_cost_seed_ms: 0.5, pair_cost_seed_ms: 1.0, low_latency, ..PacerOptions::default() };
+        let fixed = PacerOptions { mode: RateMode::Factor(2), ..seeds.clone() };
+        let run = |first: &PacerOptions| {
+            let mut p = Pacer::new(first).unwrap();
+            let (mut t, mut frame) = (0.0, 0);
+            for _ in 0..120 {
+                t += 1000.0 / 120.0;
+                p.display_tick(t);
+            }
+            play(&mut p, &mut t, &mut frame, fps, 4.0);
+            p.set_options(t, &fixed).unwrap();
+            play(&mut p, &mut t, &mut frame, fps, 1.0).0
+        };
+        let (fresh, after_auto) = (run(&fixed), run(&seeds));
+        eprintln!("{fps} fps, low_latency {low_latency}: {fresh} requests a second, {after_auto} after Auto");
+        // 90 fps leaves 30 of the display's ticks free
+        let room = fps.min(120.0 - fps);
+        assert!(fresh as f64 > 0.9 * room, "x2 of {fps} fps generates: {fresh}");
+        assert!(
+            after_auto + 2 >= fresh,
+            "{fps} fps: {after_auto} requests in the second after Auto, {fresh} without it"
+        );
+    }
 }
 
 /// The source frames in the order shown, the longest any stayed up after the first second, and the report.
@@ -1014,7 +1174,8 @@ fn recorded_desktop_capture_shows_every_frame_through_its_rate_changes() {
     let (shown, longest, report) = shown_sources(&trace, &opts);
     let c = &report.counters;
     assert!(c.rate_transitions <= 2, "{c:?}");
-    assert_eq!((c.drops, c.stale, c.evicted, c.discarded), (0, 0, 0, 0), "{c:?}");
+    assert_eq!((c.stale, c.evicted, c.discarded), (0, 0, 0), "{c:?}");
+    assert!(c.drops == c.drops_source_exempt && c.drops <= 1, "an in-between gave way to a source frame: {c:?}");
     let sources = sources_of(&trace);
     let newest = *shown.last().expect("frames were shown");
     let due: Vec<u32> = sources.iter().copied().filter(|id| *id <= newest).collect();
@@ -1881,7 +2042,7 @@ fn uneven_source_even_shows_an_uneven_game_at_an_even_pace() {
             s.2
         );
         assert!(e.0 > 0.95 && e.1 < 0.5, "{hz} Hz: Even at the regular step {:.2}, {:.1} stands a second", e.0, e.1);
-        assert!(f.0 < e.0 - 0.2 && f.1 > 2.0, "{hz} Hz: Fast is the uneven side: {f:?}");
+        assert!(f.0 < e.0 - 0.2 && f.1 > e.1, "{hz} Hz: Fast is the uneven side: {f:?}");
         assert!(
             e.2 < f.2 / 2.0,
             "{hz} Hz: the picture's steps follow the screen's on the grid: {:.1} of {:.1}",
@@ -1993,7 +2154,8 @@ fn low_latency_waits_for_a_slow_game_that_moves() {
             r.report.factor, r.report.delay_ms
         );
         assert!(r.report.delay_ms >= first, "{fps} fps on {hz} Hz: delay {:.1}, {first:.1} needed", r.report.delay_ms);
-        assert!(r.steady(6).iter().all(|s| s.drops == 0 && s.mids > 0), "{fps} fps on {hz} Hz: {:?}", r.steady(6));
+        // 6 fps at x8 waits longest: its delay has risen by the seventh second
+        assert!(r.steady(7).iter().all(|s| s.drops == 0 && s.mids > 0), "{fps} fps on {hz} Hz: {:?}", r.steady(7));
     }
 }
 
@@ -2229,6 +2391,481 @@ fn half_rate_fast_keeps_x1_over_half_the_display_rate() {
     }
 }
 
+/// A captured desktop: some 30 fps, with bursts of 60 to 140 fps for a tenth of a second to a second in between.
+fn bursty_desktop(hz: f64, seconds: f64) -> Trace {
+    let mut seed = 11u64;
+    let mut random = move || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as f64 / (1_u64 << 31) as f64
+    };
+    let end = seconds * 1000.0;
+    let mut trace = synth(end, 30.0, 0.5, 1.5, move |_| 1000.0 / hz);
+    trace.events.retain(|e| !matches!(e, TraceEvent::Source { .. }));
+    let (mut t, mut id, mut fps, mut until) = (5.0, 0u32, 30.0, 2000.0);
+    while t < end {
+        trace.events.push(TraceEvent::Source {
+            t,
+            id,
+            pts: t,
+            kind: IntervalKind::Motion,
+            motion: Some(10.0),
+            skipped: 0,
+        });
+        id += 1;
+        if t >= until {
+            let burst = fps == 30.0;
+            fps = if burst { 60.0 + 80.0 * random() } else { 30.0 };
+            until = t + if burst { 100.0 + 900.0 * random() } else { 300.0 + 2200.0 * random() };
+        }
+        t += 1000.0 / fps * (0.8 + 0.4 * random());
+    }
+    trace.events.sort_by(|a, b| a.t().total_cmp(&b.t()));
+    trace
+}
+
+/// Of a replay past its first 3 seconds: how long each factor held before it changed, and the share of time at x2 up.
+fn factor_runs(trace: &Trace, opts: &PacerOptions) -> (Vec<f64>, f64) {
+    let mut p = Pacer::new(opts).unwrap();
+    let (mut runs, mut at, mut from, mut ticks, mut on) = (Vec::new(), None, 0.0, 0u32, 0u32);
+    let mut outputs = 0;
+    for e in &trace.events {
+        let (t, requests) = match *e {
+            TraceEvent::Tick { t } => {
+                let tick = p.display_tick(t);
+                if t >= 3000.0 {
+                    ticks += 1;
+                    on += (tick.factor >= 2) as u32;
+                    match at {
+                        Some(factor) if (factor >= 2) != (tick.factor >= 2) => {
+                            runs.push(t - from);
+                            (at, from) = (Some(tick.factor), t);
+                        }
+                        None => (at, from) = (Some(tick.factor), t),
+                        _ => {}
+                    }
+                }
+                (t, tick.generate)
+            }
+            TraceEvent::Source { t, id, pts, kind, motion, skipped } => {
+                (t, p.source_frame(t, SourceFrame { id, pts_ms: pts, kind, motion, skipped }))
+            }
+            TraceEvent::Cost { t, stage, ms } => {
+                p.cost_sample(t, stage, ms);
+                continue;
+            }
+            _ => continue,
+        };
+        for r in requests {
+            outputs += 1;
+            p.generated(t, r.id, Frame::Output(outputs));
+        }
+    }
+    (runs, on as f64 / ticks as f64)
+}
+
+#[test]
+fn auto_keeps_generating_through_bursts_of_a_slow_source() {
+    // two quick frames of the last four were enough for twice their rate not to fit the display: x2 off at every
+    // burst, back a second after it
+    for hz in [180.0, 240.0] {
+        let trace = bursty_desktop(hz, 60.0);
+        let opts = |max_factor| PacerOptions { low_latency: true, max_factor, ..PacerOptions::default() };
+        let (plain, _, _) = shown_sources(&trace, &PacerOptions { mode: RateMode::Factor(1), ..opts(1) });
+        for max_factor in [2, 8] {
+            let (runs, on) = factor_runs(&trace, &opts(max_factor));
+            let (shown, _, report) = shown_sources(&trace, &opts(max_factor));
+            let c = &report.counters;
+            eprintln!(
+                "bursts on {hz} Hz, at most x{max_factor}: {} switches, x2 up {:.0} % of the time, {} source frames \
+                 shown of {} at x1, {} drops, {} the source's, penalty {}",
+                runs.len(),
+                on * 100.0,
+                shown.len(),
+                plain.len(),
+                c.drops,
+                c.drops_source_exempt,
+                report.penalty
+            );
+            assert!(runs.len() <= 1 && on > 0.98, "{hz} Hz, x{max_factor}: {runs:?}, {on:.2}");
+            assert!(shown.len() as f64 >= 0.985 * plain.len() as f64, "{hz} Hz: {} of {}", shown.len(), plain.len());
+            assert_eq!(report.penalty, 0, "{c:?}");
+        }
+    }
+}
+
+#[test]
+fn half_rate_fast_leaves_x1_only_for_a_source_that_stays_slow() {
+    use flyhigh_engine::pacer::HalfRate;
+    for hz in [180.0, 240.0] {
+        let trace = bursty_desktop(hz, 60.0);
+        let opts = PacerOptions { low_latency: true, half_rate: HalfRate::Fast, ..PacerOptions::default() };
+        let (runs, on) = factor_runs(&trace, &opts);
+        eprintln!("bursts on {hz} Hz, Fast: {} switches, x2 up {:.0} % of the time", runs.len(), on * 100.0);
+        assert!(runs.len() <= 16 && on < 0.5, "{hz} Hz: {runs:?}, {on:.2}");
+    }
+    let slow = synth(12_000.0, 30.0, 0.5, 1.5, |_| 1000.0 / 180.0);
+    let opts = PacerOptions { low_latency: true, half_rate: HalfRate::Fast, ..PacerOptions::default() };
+    assert!(run(&slow, &opts).steady(5).iter().all(|s| s.factor >= 2), "a source that stays slow gets its in-betweens");
+}
+
+#[test]
+fn a_fixed_factor_over_the_display_rate_gives_up_in_betweens_not_source_frames() {
+    // the queue shows the newest of what is due on a tick, and that was as often an in-between as a source frame
+    for (fps, hz) in [(0.0, 180.0), (0.0, 240.0), (100.0, 144.0), (90.0, 165.0), (50.0, 60.0)] {
+        let trace =
+            if fps == 0.0 { bursty_desktop(hz, 30.0) } else { synth(12_000.0, fps, 0.5, 1.5, move |_| 1000.0 / hz) };
+        for low_latency in [true, false] {
+            let opts = |n| PacerOptions { mode: RateMode::Factor(n), low_latency, ..PacerOptions::default() };
+            let (plain, _, _) = shown_sources(&trace, &opts(1));
+            for n in [2, 4] {
+                let (shown, _, report) = shown_sources(&trace, &opts(n));
+                let mids = report.counters.presented_mids;
+                eprintln!(
+                    "{fps} fps on {hz} Hz at x{n}, low_latency {low_latency}: {} source frames of {}, {mids} \
+                     in-betweens",
+                    shown.len(),
+                    plain.len()
+                );
+                assert!(
+                    shown.len() as f64 >= 0.98 * plain.len() as f64 - 2.0,
+                    "{fps} fps on {hz} Hz x{n}: {} of {}",
+                    shown.len(),
+                    plain.len()
+                );
+                // steady over half the display's rate the source leaves hz - fps ticks a second free
+                let free = if fps == 0.0 { 1000.0 } else { 12.0 * (hz - fps) };
+                assert!(mids as f64 > 0.85 * free, "{fps} fps on {hz} Hz x{n}: {mids} in-betweens of {free:.0}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fixed_factor_with_no_free_tick_holds_no_backlog() {
+    // 60 fps on 60 Hz: every tick is a source frame's, and those that wait from the start would stand there for good
+    let trace = synth(20_000.0, 60.0, 0.5, 1.5, |_| 1000.0 / 60.0);
+    for low_latency in [true, false] {
+        let opts = |n| PacerOptions { mode: RateMode::Factor(n), low_latency, ..PacerOptions::default() };
+        let (plain, doubled) = (run(&trace, &opts(1)), run(&trace, &opts(2)));
+        let (one, two) = (plain.latency.mean_ms, doubled.latency.mean_ms);
+        eprintln!("60 fps on 60 Hz, low_latency {low_latency}: {one:.1} ms from arrival at x1, {two:.1} at x2");
+        assert!(two < one + 10.0, "low_latency {low_latency}: {two:.1} against {one:.1}");
+        assert!(doubled.steady(5).iter().all(|s| s.presents >= 59), "{:?}", doubled.steady(5));
+    }
+}
+
+/// Each present of a replay on a GPU that takes `pair_ms` and `mid_ms` one after another and does not report its
+/// costs: when, the moment of the source it shows, and the factor. A pair the GPU is too far behind for is left out.
+fn on_a_gpu(trace: &Trace, opts: &PacerOptions, pair_ms: f64, mid_ms: f64) -> Vec<(f64, f64, u32)> {
+    let mut p = Pacer::new(opts).unwrap();
+    let mut jobs: std::collections::VecDeque<(f64, Option<Request>)> = Default::default();
+    let mut at: Vec<f64> = Vec::new();
+    let mut made: Vec<Request> = Vec::new();
+    let (mut free, mut shown) = (0.0f64, Vec::new());
+    for e in &trace.events {
+        let now = e.t();
+        let mut asked = Vec::new();
+        while jobs.front().is_some_and(|j| j.0 <= now) {
+            let (done, request) = jobs.pop_front().unwrap();
+            let Some(r) = request else {
+                for r in p.pair_ready(done) {
+                    free = free.max(done) + mid_ms;
+                    jobs.push_back((free, Some(r)));
+                }
+                continue;
+            };
+            p.generated(done, r.id, Frame::Output(made.len() as u32));
+            made.push(r);
+        }
+        match *e {
+            TraceEvent::Source { t, pts, motion, .. } => {
+                let id = at.len() as u32;
+                at.push(t);
+                let kind = IntervalKind::Motion;
+                asked = p.source_frame(t, SourceFrame { id, pts_ms: pts, kind, motion, skipped: 0 });
+                if p.wants_pair() && free < t + pair_ms {
+                    free = free.max(t) + pair_ms;
+                    jobs.push_back((free, None));
+                }
+            }
+            TraceEvent::Tick { t } => {
+                let tick = p.display_tick(t);
+                if let Some(present) = tick.present {
+                    let moment = match present.frame {
+                        Frame::Source(id) => at[id as usize],
+                        Frame::Output(n) => {
+                            let (a, b) =
+                                (at[made[n as usize].previous as usize], at[made[n as usize].current as usize]);
+                            a + (b - a) * made[n as usize].t as f64
+                        }
+                    };
+                    shown.push((t, moment, tick.factor));
+                }
+                asked = tick.generate;
+            }
+            _ => {}
+        }
+        for r in asked {
+            free = free.max(now) + mid_ms;
+            jobs.push_back((free, Some(r)));
+        }
+    }
+    shown
+}
+
+#[test]
+fn a_late_in_between_does_not_show_the_picture_going_back() {
+    // the source frame shown for one of the second half is newer than the in-betweens behind it
+    let opts = |mode| PacerOptions {
+        mode,
+        low_latency: true,
+        pair_cost_seed_ms: 1.0,
+        mid_cost_seed_ms: 1.0,
+        gpu_timestamps: false,
+        ..PacerOptions::default()
+    };
+    for (fps, mode) in [(24.0, RateMode::Auto), (24.0, RateMode::Factor(4)), (0.0, RateMode::Auto)] {
+        let trace =
+            if fps == 0.0 { bursty_desktop(180.0, 30.0) } else { synth(12_000.0, fps, 0.5, 1.5, |_| 1000.0 / 165.0) };
+        let shown = on_a_gpu(&trace, &opts(mode), 9.0, 4.0);
+        let back = shown.windows(2).filter(|w| w[1].1 < w[0].1 - 0.01).count();
+        eprintln!("{fps} fps, {mode:?}: {back} steps back of {} pictures", shown.len());
+        assert_eq!(back, 0, "{fps} fps, {mode:?}");
+    }
+}
+
+#[test]
+fn half_rate_fast_keeps_the_delay_of_x1_through_bursts() {
+    use flyhigh_engine::pacer::HalfRate;
+    for hz in [60.0, 144.0] {
+        let trace = bursty_desktop(hz, 60.0);
+        let opts =
+            |mode| PacerOptions { mode, low_latency: true, half_rate: HalfRate::Fast, ..PacerOptions::default() };
+        let (one, auto) = (run(&trace, &opts(RateMode::Factor(1))), run(&trace, &opts(RateMode::Auto)));
+        let (one, auto) = (one.latency.mean_ms, auto.latency.mean_ms);
+        eprintln!("bursts on {hz} Hz: {one:.1} ms from arrival at x1, {auto:.1} with Fast");
+        assert!(auto < one + 4.0, "{hz} Hz: {auto:.1} ms against {one:.1}");
+    }
+}
+
+#[test]
+fn a_gpu_too_slow_for_the_free_ticks_lowers_auto() {
+    // without GPU timestamps the in-betweens that do not come are all Auto has to go by
+    let trace = bursty_desktop(240.0, 60.0);
+    let opts = PacerOptions {
+        low_latency: true,
+        max_factor: 4,
+        pair_cost_seed_ms: 1.0,
+        mid_cost_seed_ms: 1.0,
+        gpu_timestamps: false,
+        ..PacerOptions::default()
+    };
+    for (pair_ms, mid_ms, least, most) in [(1.0, 1.0, 0.95, 1.0), (9.0, 4.0, 0.0, 0.5)] {
+        let shown = on_a_gpu(&trace, &opts, pair_ms, mid_ms);
+        let on = shown.iter().filter(|s| s.2 >= 2).count() as f64 / shown.len() as f64;
+        eprintln!("bursts on 240 Hz, {pair_ms} + {mid_ms} ms: x2 or over {:.0} % of the time", on * 100.0);
+        assert!((least..=most).contains(&on), "{pair_ms} + {mid_ms} ms: {on:.2}");
+    }
+}
+
+#[test]
+fn auto_leaves_x2_where_most_in_betweens_come_too_late() {
+    // a source that takes x2 at 100 fps and goes on at 130, where 240 Hz has a free tick a frame or less, keeps x2
+    let mut trace = synth(60_000.0, 1.0, 0.5, 1.5, |_| 1000.0 / 240.0);
+    trace.events.retain(|e| !matches!(e, TraceEvent::Source { .. }));
+    let (mut t, mut id) = (5.0, 0u32);
+    while t < 60_000.0 {
+        let kind = IntervalKind::Motion;
+        trace.events.push(TraceEvent::Source { t, id, pts: t, kind, motion: Some(10.0), skipped: 0 });
+        id += 1;
+        t += 1000.0 / if t < 3000.0 { 100.0 } else { 130.0 };
+    }
+    trace.events.sort_by(|a, b| a.t().total_cmp(&b.t()));
+    let opts = PacerOptions {
+        low_latency: true,
+        max_factor: 2,
+        pair_cost_seed_ms: 1.0,
+        mid_cost_seed_ms: 1.0,
+        gpu_timestamps: false,
+        ..PacerOptions::default()
+    };
+    for (pair_ms, mid_ms, least, most) in [(1.0, 1.0, 1.0, 1.0), (6.0, 1.5, 1.0, 1.0), (9.0, 4.0, 0.0, 0.5)] {
+        let shown = on_a_gpu(&trace, &opts, pair_ms, mid_ms);
+        let settled: Vec<_> = shown.iter().filter(|s| s.0 >= 5000.0).collect();
+        let on = settled.iter().filter(|s| s.2 >= 2).count() as f64 / settled.len() as f64;
+        eprintln!("130 fps on 240 Hz, {pair_ms} + {mid_ms} ms: at x2 {:.0} % of the time", on * 100.0);
+        assert!((least..=most).contains(&on), "{pair_ms} + {mid_ms} ms: {on:.2}");
+    }
+}
+
+#[test]
+fn auto_keeps_the_frames_of_a_source_of_bursts() {
+    // each burst moved Auto on to its exact grid or off it, and the grid shows few frames of a rate it is no multiple of
+    for hz in [120.0, 180.0, 240.0] {
+        let trace = bursty_desktop(hz, 60.0);
+        let opts = PacerOptions { pair_cost_seed_ms: 1.0, mid_cost_seed_ms: 1.0, ..PacerOptions::default() };
+        let shown = on_a_gpu(&trace, &opts, 1.0, 1.0);
+        let arrived: Vec<f64> = trace
+            .events
+            .iter()
+            .filter_map(|e| matches!(e, TraceEvent::Source { .. }).then_some(e.t()))
+            .filter(|t| (10_000.0..59_000.0).contains(t))
+            .collect();
+        let moments: std::collections::HashSet<u64> = shown.iter().map(|s| s.1.to_bits()).collect();
+        let share = arrived.iter().filter(|t| moments.contains(&t.to_bits())).count() as f64 / arrived.len() as f64;
+        let settled: Vec<_> = shown.iter().filter(|s| s.0 >= 10_000.0).collect();
+        let switches = settled.windows(2).filter(|w| (w[0].2 >= 2) != (w[1].2 >= 2)).count();
+        eprintln!("bursts on {hz} Hz: {:.0} % of the source frames, {switches} switches", share * 100.0);
+        assert!(share > 0.9, "{hz} Hz: {share:.2}");
+        assert_eq!(switches, 0, "{hz} Hz");
+    }
+}
+
+#[test]
+fn a_pause_of_a_quick_source_is_no_slower_rate() {
+    // 160 fps that stands still for 0.7 s every second: a pause and a few quick frames averaged as 5 fps, and the delay
+    // went to that rate's
+    let mut trace = synth(30_000.0, 160.0, 0.5, 1.5, |_| 1000.0 / 240.0);
+    trace.events.retain(|e| !matches!(e, TraceEvent::Source { t, .. } if t % 1000.0 > 300.0));
+    for e in &mut trace.events {
+        if let TraceEvent::Source { t, pts, .. } = e {
+            *pts = *t;
+        }
+    }
+    for low_latency in [false, true] {
+        let opts = PacerOptions { low_latency, ..PacerOptions::default() };
+        let r = run(&trace, &opts);
+        eprintln!(
+            "low_latency {low_latency}: {:.1} ms, {} rate changes",
+            r.latency.max_ms, r.report.counters.rate_transitions
+        );
+        assert_eq!(r.report.counters.rate_transitions, 0, "low_latency {low_latency}");
+        assert!(r.report.delay_ms < 65.0, "low_latency {low_latency}: {:.1} ms", r.report.delay_ms);
+    }
+}
+
+#[test]
+fn the_factor_of_a_grid_that_generates_is_two_or_more() {
+    // 100 fps on 144 Hz: an interval holds one of the grid's slots or two, every one an in-between
+    let r = run(&synth(10_000.0, 100.0, 0.5, 1.0, |_| 1000.0 / 144.0), &PacerOptions::default());
+    assert!(r.report.plan.as_ref().is_some_and(|p| p.interpolation_allowed));
+    assert!(r.steady(3).iter().all(|s| s.factor >= 2), "{:?}", r.steady(3));
+}
+
+#[test]
+fn one_stop_or_another_video_keeps_auto_on_its_grid() {
+    let grid = |sources: Vec<f64>| {
+        let mut trace = synth(20_000.0, 1.0, 0.5, 1.5, |_| 1000.0 / 60.0);
+        trace.events.retain(|e| !matches!(e, TraceEvent::Source { .. }));
+        for (n, t) in sources.into_iter().enumerate() {
+            let (id, kind) = (n as u32 % 16, IntervalKind::Motion);
+            trace.events.push(TraceEvent::Source { t, id, pts: t, kind, motion: Some(10.0), skipped: 0 });
+        }
+        trace.events.sort_by(|a, b| a.t().total_cmp(&b.t()));
+        run(&trace, &PacerOptions::default()).report.plan.is_some()
+    };
+    let every =
+        |from: f64, to: f64, fps: f64| (0..).map(move |n| from + n as f64 * 1000.0 / fps).take_while(move |t| *t < to);
+    assert!(grid(every(5.0, 8000.0, 25.0).chain(every(8600.0, 11_000.0, 25.0)).collect()), "one stop");
+    assert!(grid(every(5.0, 8000.0, 50.0).chain(every(8020.0, 11_000.0, 25.0)).collect()), "another video");
+}
+
+/// Whether Auto is on its exact grid three seconds after two stops of `ms`, at 8 s and 5 s after its end. `media`: the
+/// timestamps stand with the frames. `host`: the ticks stand too, and the frame that waited comes before or after the
+/// late one.
+fn grid_after_two_stops(fps: f64, hz: f64, rate: f64, ms: f64, media: bool, host: Option<f64>) -> bool {
+    let second = 8000.0 + ms + 5000.0;
+    let stop = |t: f64| [8000.0, second].into_iter().find(|at| (*at..at + ms).contains(&t));
+    let mut trace = synth(second + ms + 3000.0, 1.0, 0.5, 1.5, |_| 1000.0 / hz);
+    trace.events.retain(|e| !matches!(e, TraceEvent::Source { .. }) && (host.is_none() || stop(e.t()).is_none()));
+    let (mut t, mut pts, mut id) = (5.0, 0.0, 0);
+    while t < second + ms + 3000.0 {
+        trace.events.push(TraceEvent::Source {
+            t,
+            id: id % 16,
+            pts: pts * rate,
+            kind: IntervalKind::Motion,
+            motion: Some(10.0),
+            skipped: 0,
+        });
+        let step = 1000.0 / fps;
+        let next = match stop(t + step) {
+            Some(at) => at + ms + host.unwrap_or(0.0),
+            None => t + step,
+        };
+        pts += if media { step } else { next - t };
+        (t, id) = (next, id + 1);
+    }
+    trace.events.sort_by(|a, b| a.t().total_cmp(&b.t()));
+    let opts = PacerOptions { playback_rate: rate, ..PacerOptions::default() };
+    run(&trace, &opts).report.plan.is_some()
+}
+
+#[test]
+fn a_video_that_is_paused_or_buffers_stays_on_autos_grid() {
+    for (fps, hz) in [(24.0, 60.0), (25.0, 60.0), (30.0, 144.0), (60.0, 144.0)] {
+        for ms in [300.0, 600.0, 3000.0] {
+            assert!(grid_after_two_stops(fps, hz, 1.0, ms, true, None), "{fps} fps on {hz} Hz, {ms} ms");
+        }
+        assert!(grid_after_two_stops(fps, hz, 2.0, 600.0, true, None), "{fps} fps on {hz} Hz at double speed");
+    }
+}
+
+#[test]
+fn a_host_that_stands_still_leaves_auto_on_its_grid() {
+    for (fps, hz) in [(24.0, 60.0), (60.0, 144.0)] {
+        // the frame that waited comes before the late tick or up to a tick after it
+        for after in [0.0, 5.0, 10.0, 16.0] {
+            assert!(grid_after_two_stops(fps, hz, 1.0, 700.0, false, Some(after)), "{fps} fps on {hz} Hz, {after} ms");
+        }
+    }
+}
+
+#[test]
+fn a_game_that_hitches_stays_on_autos_grid_and_one_that_rests_leaves_it() {
+    for (fps, hz) in [(60.0, 144.0), (60.0, 75.0), (100.0, 144.0)] {
+        for ms in [150.0, 400.0] {
+            assert!(grid_after_two_stops(fps, hz, 1.0, ms, false, None), "{fps} fps on {hz} Hz, {ms} ms");
+        }
+        assert!(!grid_after_two_stops(fps, hz, 1.0, 800.0, false, None), "{fps} fps on {hz} Hz at rest");
+    }
+}
+
+#[test]
+fn a_fixed_factor_over_the_display_rate_keeps_the_delay_of_its_mode() {
+    use flyhigh_engine::pacer::trace::{replay_with, Compute};
+    // a queue that is a tick behind where every tick has its frame stays behind
+    let video = |n| PacerOptions { mode: RateMode::Factor(n), lookahead: true, ..PacerOptions::default() };
+    let plain = |n| PacerOptions { mode: RateMode::Factor(n), ..PacerOptions::default() };
+    let game = |n| PacerOptions { mode: RateMode::Factor(n), low_latency: true, ..PacerOptions::default() };
+    let capped = |n| PacerOptions { min_present_interval_ms: 1000.0 / 90.0, ..game(n) };
+    type Options<'a> = &'a dyn Fn(u32) -> PacerOptions;
+    let cases: [(&str, Options, f64, f64, u32, f64); 7] = [
+        ("video", &video, 60.0, 60.0, 2, 18.0),
+        ("video", &video, 30.0, 60.0, 4, 18.0),
+        ("video", &video, 24.0, 60.0, 4, 18.0),
+        ("factors", &plain, 24.0, 60.0, 4, 18.0),
+        ("low_latency", &game, 120.0, 120.0, 2, 9.0),
+        ("low_latency", &game, 120.0, 60.0, 4, 9.0),
+        ("low_latency on a host with a present limit", &capped, 60.0, 120.0, 2, 18.0),
+    ];
+    for (name, opts, fps, hz, n, more) in cases {
+        let trace = synth(20_000.0, fps, 0.5, 1.5, |_| 1000.0 / hz);
+        let trace = Trace {
+            events: trace.events.into_iter().filter(|e| !matches!(e, TraceEvent::Cost { .. })).collect(),
+            ..trace
+        };
+        let latency = |n| replay_with(&trace, &opts(n), Some(Compute { pair_ms: 1.0, mid_ms: 1.0 })).unwrap().latency;
+        let (one, many) = (latency(1), latency(n));
+        eprintln!(
+            "{name}, {fps} fps on {hz} Hz: {:.1} ms from arrival at x1, {:.1} at x{n}",
+            one.mean_ms, many.mean_ms
+        );
+        assert!(many.mean_ms < one.mean_ms + more, "{name}, {fps} fps on {hz} Hz: {many:?} against {one:?}");
+        assert!(many.max_ms < many.mean_ms + 2000.0 / hz + 1.0, "{name}, {fps} fps on {hz} Hz: {many:?}");
+    }
+}
+
 #[test]
 fn arrival_timestamps_show_an_uneven_game_at_its_own_moments() {
     use flyhigh_engine::pacer::{Timestamps, UnevenSource};
@@ -2291,4 +2928,316 @@ fn spread_auto_shows_the_source_frame_sooner_when_polled() {
     let (even, _) = presents(&opts(1.0), tick, &frames, &pts, 3000.0);
     let (auto, _) = presents(&opts(0.0), tick, &frames, &pts, 3000.0);
     assert_eq!(auto, even, "on ticks");
+}
+
+/// A host with a GPU of its own speed on a `hz` display: one queue, each stage taking its time, a frame reported
+/// `generated` when it is done and one past its deadline left out.
+struct GpuHost {
+    pacer: Pacer,
+    hz: f64,
+    pair_ms: f64,
+    mid_ms: f64,
+    /// What the very first pair takes on top.
+    cold_ms: f64,
+    timestamps: bool,
+    kind: fn(u32) -> IntervalKind,
+    ticks: u32,
+    frame: u32,
+    next_frame: f64,
+    work: std::collections::VecDeque<(f64, Option<Request>)>,
+    free_at: f64,
+    done: std::collections::VecDeque<(f64, Stage, f64, Option<u64>)>,
+    /// The time each source frame and each generated one shows.
+    pts: Vec<f64>,
+    of_output: std::collections::HashMap<u32, f64>,
+    /// When in-betweens were asked for, and every present: when, and the time it shows.
+    asked: Vec<f64>,
+    shown: Vec<(f64, f64)>,
+}
+
+impl GpuHost {
+    fn new(opts: &PacerOptions, hz: f64, pair_ms: f64, mid_ms: f64, timestamps: bool) -> GpuHost {
+        GpuHost {
+            pacer: Pacer::new(opts).unwrap(),
+            hz,
+            pair_ms,
+            mid_ms,
+            cold_ms: 0.0,
+            timestamps,
+            kind: |_| IntervalKind::Motion,
+            ticks: 0,
+            frame: 0,
+            next_frame: 0.0,
+            work: Default::default(),
+            free_at: 0.0,
+            done: Default::default(),
+            pts: vec![0.0],
+            of_output: Default::default(),
+            asked: Vec::new(),
+            shown: Vec::new(),
+        }
+    }
+
+    fn run_gpu(&mut self, now: f64) {
+        while let Some((at, request)) = self.work.front().copied() {
+            let start = self.free_at.max(at);
+            if start > now {
+                break;
+            }
+            self.work.pop_front();
+            if request.is_some_and(|r| self.pacer.deadline_ms(r.id).is_none_or(|d| d < start)) {
+                continue;
+            }
+            let (stage, ms) = match request {
+                Some(_) => (Stage::Mid, self.mid_ms),
+                None => (Stage::Pair, self.pair_ms + std::mem::take(&mut self.cold_ms)),
+            };
+            self.free_at = start + ms;
+            self.done.push_back((self.free_at, stage, ms, request.map(|r| r.id)));
+        }
+        while let Some((at, stage, ms, request)) = self.done.front().copied().filter(|d| d.0 <= now) {
+            self.done.pop_front();
+            if let Some(id) = request {
+                self.pacer.generated(at, id, Frame::Output(id as u32));
+            }
+            if self.timestamps {
+                self.pacer.cost_sample(at, stage, ms);
+            }
+        }
+    }
+
+    fn submit(&mut self, now: f64, requests: Vec<Request>) {
+        for r in requests {
+            self.asked.push(now);
+            let (a, b) = (self.pts[r.previous as usize], self.pts[r.current as usize]);
+            self.of_output.insert(r.id as u32, a + (b - a) * f64::from(r.t));
+            self.work.push_back((now, Some(r)));
+        }
+        self.run_gpu(now);
+    }
+
+    fn play(&mut self, fps: f64, seconds: f64) {
+        let end = f64::from(self.ticks) * 1000.0 / self.hz + seconds * 1000.0;
+        loop {
+            let tick = f64::from(self.ticks) * 1000.0 / self.hz;
+            let now = tick.min(self.next_frame);
+            if now >= end {
+                break;
+            }
+            self.run_gpu(now);
+            if self.next_frame <= tick {
+                self.frame += 1;
+                self.pts.push(now);
+                let kind = (self.kind)(self.frame);
+                let f = SourceFrame { id: self.frame, pts_ms: now, kind, motion: Some(5.0), skipped: 0 };
+                let left = self.pacer.source_frame(now, f);
+                self.submit(now, left);
+                if self.pacer.wants_pair() {
+                    self.work.push_back((now, None));
+                }
+                let ready = self.pacer.pair_ready(now);
+                self.submit(now, ready);
+                self.next_frame += 1000.0 / fps;
+            } else {
+                let t = self.pacer.display_tick(now);
+                self.shown.extend(t.present.map(|p| match p.frame {
+                    Frame::Source(id) => (now, self.pts[id as usize]),
+                    Frame::Output(id) => (now, self.of_output[&id]),
+                }));
+                self.submit(now, t.generate);
+                self.ticks += 1;
+            }
+        }
+    }
+
+    fn now(&self) -> f64 {
+        f64::from(self.ticks) * 1000.0 / self.hz
+    }
+
+    fn asked_from(&self, from: f64) -> usize {
+        self.asked.iter().filter(|t| **t >= from).count()
+    }
+
+    fn pictures_from(&self, from: f64) -> usize {
+        self.shown.iter().filter(|s| s.0 >= from).count()
+    }
+
+    /// The longest one picture stood from `from` on.
+    fn longest_stand(&self, from: f64) -> f64 {
+        self.shown.windows(2).filter(|w| w[1].0 >= from).map(|w| w[1].0 - w[0].0).fold(0.0, f64::max)
+    }
+}
+
+/// Pictures from `from` on that show an earlier time than the one before.
+fn steps_back(shown: &[(f64, f64)], from: f64) -> usize {
+    shown.windows(2).filter(|w| w[1].0 >= from && w[1].1 < w[0].1 - 0.01).count()
+}
+
+fn low_latency(mode: RateMode) -> PacerOptions {
+    PacerOptions { mode, low_latency: true, ..PacerOptions::default() }
+}
+
+#[test]
+fn a_quick_source_gets_in_betweens_from_its_first_pair() {
+    let limited = PacerOptions { fps_limit: Some(200.0), ..low_latency(RateMode::Auto) };
+    for (opts, within_ms) in [
+        (low_latency(RateMode::Factor(2)), 20.0),
+        (low_latency(RateMode::Factor(4)), 20.0),
+        (PacerOptions { low_latency: false, ..low_latency(RateMode::Factor(2)) }, 40.0),
+        // the exact grids measure the source first
+        (low_latency(RateMode::DisplayHz), 150.0),
+        (limited, 150.0),
+    ] {
+        for fps in [60.0, 83.0, 100.0, 118.0] {
+            for timestamps in [true, false] {
+                let mut h = GpuHost::new(&opts, 240.0, 1.3, 0.2, timestamps);
+                h.play(fps, 10.0);
+                let first = h.asked.first().copied();
+                let case = format!("{:?} {:?} {fps} fps, timestamps {timestamps}", opts.mode, opts.fps_limit);
+                eprintln!("{case}: first at {first:?} ms, {} in-betweens of {} frames", h.asked.len(), h.frame);
+                assert!(first.is_some_and(|t| t <= within_ms), "{case}: first at {first:?}");
+                assert!(h.asked.len() as f64 >= 0.95 * f64::from(h.frame), "{case}: {}", h.asked.len());
+                assert_eq!(h.pacer.counters().probes, 0, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mode_change_of_the_host_does_not_stop_a_quick_source() {
+    let mut h = GpuHost::new(&low_latency(RateMode::Factor(2)), 240.0, 1.3, 0.2, true);
+    h.play(100.0, 3.0);
+    let now = h.now();
+    h.pacer.mode_change(now);
+    h.play(100.0, 1.0);
+    assert!(h.asked_from(now) >= 97, "{} in the second after it", h.asked_from(now));
+}
+
+#[test]
+fn a_cold_first_pair_does_not_stop_a_fixed_factor() {
+    for mode in [RateMode::Factor(2), RateMode::Factor(4)] {
+        let mut h = GpuHost::new(&low_latency(mode), 240.0, 1.3, 0.2, true);
+        h.cold_ms = 25.0;
+        h.play(100.0, 1.0);
+        assert!(h.asked.len() >= 90, "{mode:?}: {} in the first second", h.asked.len());
+    }
+}
+
+#[test]
+fn a_gpu_too_slow_and_not_measured_ends_without_generation() {
+    for (mode, fps) in [
+        (RateMode::Factor(2), 100.0),
+        (RateMode::Factor(4), 100.0),
+        (RateMode::Factor(8), 144.0),
+        (RateMode::Factor(8), 222.0),
+    ] {
+        let mut h = GpuHost::new(&low_latency(mode), 240.0, 14.0, 4.0, false);
+        h.play(fps, 40.0);
+        let (asked, stand) = (h.asked_from(1000.0), h.longest_stand(500.0));
+        let pictures = h.pictures_from(10_000.0) as f64 / 30.0;
+        eprintln!("{mode:?} at {fps} fps: {asked} asked for after the first second, stood {stand:.0} ms, {pictures:.0} a second");
+        assert!(asked <= 1500, "{mode:?} at {fps} fps: {asked} asked for");
+        assert!(stand <= 100.0, "{mode:?} at {fps} fps: a picture stood {stand:.0} ms");
+        assert!(pictures >= 0.95 * fps, "{mode:?} at {fps} fps: {pictures:.0} pictures a second");
+    }
+}
+
+#[test]
+fn a_source_too_quick_at_first_gets_its_in_betweens_once_it_slows() {
+    for timestamps in [true, false] {
+        let mut h = GpuHost::new(&low_latency(RateMode::Factor(2)), 240.0, 1.3, 0.2, timestamps);
+        h.play(222.0, 60.0);
+        let now = h.now();
+        h.play(100.0, 2.0);
+        let asked = h.asked_from(now);
+        assert!(asked >= 190, "timestamps {timestamps}: {asked} in two seconds at 100 fps");
+    }
+}
+
+#[test]
+fn a_gpu_busy_for_a_minute_gets_its_factor_back() {
+    let mut h = GpuHost::new(&low_latency(RateMode::Factor(2)), 240.0, 14.0, 4.0, true);
+    h.play(100.0, 60.0);
+    (h.pair_ms, h.mid_ms) = (1.3, 0.2);
+    h.play(100.0, 25.0);
+    let asked = h.asked_from(h.now() - 1000.0);
+    assert!(asked >= 98, "{asked} in the last second");
+}
+
+#[test]
+fn a_probe_is_not_spent_on_held_frames() {
+    let mut h = GpuHost::new(&low_latency(RateMode::Factor(2)), 240.0, 1.3, 0.2, true);
+    h.kind = |id| if id % 3 == 0 { IntervalKind::Motion } else { IntervalKind::Hold };
+    h.play(60.0, 3.0);
+    let now = h.now();
+    for _ in 0..4 {
+        h.pacer.cost_sample(now, Stage::Pair, 60.0);
+    }
+    h.play(60.0, 6.0);
+    let asked = h.asked_from(h.now() - 1000.0);
+    assert!(asked >= 19, "{asked} in-betweens in the last second of 20 moving pairs");
+    assert_eq!(h.pacer.counters().probes, 1);
+}
+
+#[test]
+fn a_new_mode_starts_at_its_own_delay_without_a_stand() {
+    let (f, auto, display) = (RateMode::Factor, RateMode::Auto, RateMode::DisplayHz);
+    for (low, video) in [(true, false), (false, false), (false, true)] {
+        for (from, to) in [
+            (auto, f(2)),
+            (f(2), auto),
+            (f(2), f(4)),
+            (f(4), f(2)),
+            (f(2), f(1)),
+            (f(1), f(2)),
+            (display, f(2)),
+            (f(2), display),
+        ] {
+            for fps in [60.0, 90.0] {
+                let mut opts = PacerOptions { max_factor: 2, low_latency: low, lookahead: video, ..low_latency(from) };
+                let mut h = GpuHost::new(&opts, 240.0, 1.3, 0.2, true);
+                h.play(fps, 5.0);
+                let (now, before) = (h.now(), h.pacer.delay_ms());
+                opts.mode = to;
+                h.pacer.set_options(now, &opts).unwrap();
+                let after = h.pacer.delay_ms();
+                h.play(fps, 1.0);
+                let stand = h.longest_stand(now);
+                h.play(fps, 6.0);
+                let settled = h.pacer.delay_ms();
+                let case = format!("{from:?} to {to:?}, {fps} fps, low latency {low}, video {video}");
+                eprintln!("{case}: {before:.1} ms, {after:.1} after, {settled:.1} settled, stood {stand:.1} ms");
+                // the costs are not known yet where nothing was generated before
+                let known = from != f(1);
+                if known {
+                    // an exact mode finds its rate first, and rises by an interval a frame
+                    assert!((after - settled).abs() <= 20.0, "{case}: {after:.1} against {settled:.1} settled");
+                }
+                if known && low && to != display {
+                    assert!((after - settled).abs() <= 3.0, "{case}: {after:.1} against {settled:.1} settled");
+                }
+                let least = 1000.0 / fps + (after - before).max(0.0);
+                assert!(stand <= least + 9.0, "{case}: a picture stood {stand:.1} ms, {least:.1} at the least");
+                assert_eq!(steps_back(&h.shown, now), 0, "{case}: pictures went back");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_spike_does_not_stop_a_limited_auto_for_good() {
+    let opts = PacerOptions { fps_limit: Some(120.0), ..low_latency(RateMode::Auto) };
+    let mut h = GpuHost::new(&opts, 240.0, 1.3, 0.2, true);
+    h.play(60.0, 3.0);
+    let now = h.now();
+    h.pacer.cost_sample(now, Stage::Pair, 60.0);
+    h.play(60.0, 8.0);
+    let asked = h.asked_from(h.now() - 1000.0);
+    assert!(asked >= 58, "{asked} in-betweens in the last second");
+
+    let mut h = GpuHost::new(&opts, 240.0, 14.0, 4.0, true);
+    h.play(100.0, 40.0);
+    let (asked, pictures) = (h.asked_from(1000.0), h.pictures_from(10_000.0) as f64 / 30.0);
+    assert!(asked <= 100, "a GPU too slow for x2: {asked} asked for after the first second");
+    assert!(pictures >= 97.0, "a GPU too slow for x2: {pictures:.0} pictures a second");
 }

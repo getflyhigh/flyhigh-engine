@@ -58,7 +58,7 @@ pub fn run(a: Args) -> Result<()> {
     }
     let c = &r.report.counters;
     println!(
-        "factor {}..{}, penalty max {}, late max {:.1} ms; drops {} (stall-exempt {}, settle-exempt {}), late fallbacks {}, late waits {}, delay {:.0} ms",
+        "factor {}..{}, penalty max {}, late max {:.1} ms; drops {} (stall-exempt {}, settle-exempt {}, source-exempt {}), late fallbacks {}, late waits {}, delay {:.0} ms",
         r.factor_min,
         r.factor_max,
         r.penalty_max,
@@ -66,6 +66,7 @@ pub fn run(a: Args) -> Result<()> {
         c.drops,
         c.drops_stall_exempt,
         c.drops_settle_exempt,
+        c.drops_source_exempt,
         c.late_fallbacks,
         c.late_waits,
         r.report.delay_ms

@@ -339,6 +339,10 @@ pub unsafe extern "C" fn fh_pacer_tick(p: *mut FhPacer, now: f64, out: *mut FhTi
             set_err("null argument");
             return -1;
         }
+        if !now.is_finite() {
+            set_err("the time is not a finite number");
+            return -1;
+        }
         let p = unsafe { &mut *p };
         let tick = p.pacer.display_tick(now);
         unsafe { *out = p.keep(tick) };
@@ -354,6 +358,10 @@ pub unsafe extern "C" fn fh_pacer_poll(p: *mut FhPacer, now: f64, out: *mut FhTi
     guard(-1, || {
         if p.is_null() || out.is_null() {
             set_err("null argument");
+            return -1;
+        }
+        if !now.is_finite() {
+            set_err("the time is not a finite number");
             return -1;
         }
         let p = unsafe { &mut *p };
@@ -386,6 +394,10 @@ pub unsafe extern "C" fn fh_pacer_source_frame(p: *mut FhPacer, now: f64, f: *co
     guard(-1, || {
         if p.is_null() || f.is_null() {
             set_err("null argument");
+            return -1;
+        }
+        if !now.is_finite() {
+            set_err("the time is not a finite number");
             return -1;
         }
         let (p, f) = unsafe { (&mut *p, &*f) };

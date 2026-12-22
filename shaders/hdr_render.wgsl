@@ -1,5 +1,7 @@
 fn ana(c: vec3<f32>) -> vec3<f32> { return view(dec(hp.wdom, c, hp.wwhite)); }
 fn lim(c: vec3<f32>) -> vec3<f32> { return max(c, vec3<f32>(0.0)); }
+// the view's levels are not the samples': a fade relights what the pick compares, the samples stay as they are
+fn relit(c: vec3<f32>, a: vec3<f32>) -> vec3<f32> { return c; }
 // the residual is in sRGB levels, the render's own only when it works in sRGB (wdom 0)
 fn add_res(c: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
     if (hp.wdom == 0u) { return c + r; }

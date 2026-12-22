@@ -232,8 +232,9 @@ Inside, in the order a tick runs:
    the mean over the last 720 ticks (missed ticks counted as the periods they span): the floor reads a 240 Hz display on
    a 0.1 ms clock as 238.6 Hz, and the rate, the capacity and the exact grid go by the period once 30 periods are in.
 2. **Source estimator** (`source.rs`). From source pts: the interval (trimmed mean over 32 samples, snapped to common
-   video rates within 1.5 %, held through 3 % noise once nominal, a transition after 4 agreeing samples outside 12 %),
-   the arrival-interval EMA, the unique-frame interval (holds and cuts excluded) and the PLL schedule clock that places
+   video rates within 1.5 %, held through 3 % noise once nominal, a transition after 4 agreeing samples outside 12 %; to
+   a slower rate only where the window without its longest interval agrees, or a pause would be one), the
+   arrival-interval EMA, the unique-frame interval (holds and cuts excluded) and the PLL schedule clock that places
    presentations. While frames arrive within 1.5 display ticks of it, the clock steps by each frame's pts step scaled by
    how fast frames really came against their pts over the last 2 s, and follows the arrivals at 2 %; without pts or with
    a delivery that wanders further it steps by the arrival EMA and follows at 8 %; it resyncs hard beyond 80 ms and
@@ -258,34 +259,47 @@ Inside, in the order a tick runs:
    per source frame as motion rises) and the drop penalty leave, down to 1.15 times the source (the grid needs no
    doubling: 60 fps on 75 Hz becomes 75 even pictures; a factor and the other exact modes keep the 2x floor); four
    source frames in a row must agree before it moves between the two, and a host with a present limit below the refresh
-   rate keeps the factors. With `low_latency` Auto keeps the factors, unless `uneven_source` is `Even`: then an uneven
-   source goes on the grid where Auto generates (a factor of 2 or more, a grid of twice the source or more), at the rate
-   the GPU and the display allow (the motion ceiling does not move it: a change of rate restarts the output, and fast
-   motion is where the in-betweens even the pace most), and back to the factors after 240 even frames in a row. An exact
-   rate that is the display's or a whole fraction of it is taken from the measured tick period and has no headroom (97 %
-   of the rate left a tick without a new frame every 33 ticks); the headroom remains for a strict cap and a host present
-   limit. Even cadence: when the display runs at a whole multiple n of the decoded source rate (within 1 %), Auto rounds
-   the motion ceiling up to the next factor dividing n and takes the largest dividing factor the GPU allows (never x1
-   for it; a GPU that cannot reach an even rate keeps an uneven one below half the display's rate), and `DisplayHz`
-   outputs n x source exactly unless that runs more than a frame a second over the display (24 fps on 500 Hz is 0.8 %
-   off 21x, 504 a second); the display's own rate needs no headroom, every tick showing one frame (not with
-   `low_latency`). A factor change the factor in use does not force waits until Auto has asked for it 250 ms and the
-   last change is 1 s old. Over half the display's rate, with `low_latency`: Auto's own rule allows x2 while twice the
-   fastest recent interval's rate fits the display, a line a game that wanders around half the rate crosses every second
-   or two; so Auto at x2 keeps it while the display has 1.5 ticks a source frame or more by the steady interval (leaving
-   after a second past that), and over 3 ticks a frame, where a burst that fast is the source's, its own rule stands; a
-   source steady over half the rate stays at x1. While so held it asks for an in-between only where the display has a
-   tick between the ticks that show the pair's two frames, due just before that tick and at its place between them
-   (half, a third), and judges the GPU by the share of pairs that get one. `half_rate` `Fast` turns the band the other
-   way: x1 kept until the steady interval has 2.5 ticks a frame for a second (as far under half the rate), no x2
-   stretches in it. The 2x floor, the display headroom (0.97), compute capacity from the pair / mid / present costs
-   within `compute_budget` of the source interval, the queue capacity, the clamp reason (display / gpu / runtime /
+   rate keeps the factors. A source of bursts keeps them too, until 10 s after the last: one whose rate changed and
+   turned back within 3 s, or that stood still (four intervals and 0.5 s, over a game's hitch) twice in 10 s; a stop the
+   media time stands through (a pause, a buffering stall) or the host's loop stood through is not its own. There Auto
+   takes and keeps x2 down to the grid's 1.15 ticks a source frame, on the free ticks (below). With `low_latency` Auto
+   keeps the factors, unless `uneven_source` is `Even`: then an uneven source goes on the grid where Auto generates (a
+   factor of 2 or more, a grid of twice the source or more), at the rate the GPU and the display allow (the motion
+   ceiling does not move it: a change of rate restarts the output, and fast motion is where the in-betweens even the
+   pace most), and back to the factors after 240 even frames in a row. An exact rate that is the display's or a whole
+   fraction of it is taken from the measured tick period and has no headroom (97 % of the rate left a tick without a new
+   frame every 33 ticks); the headroom remains for a strict cap and a host present limit. Even cadence: when the display
+   runs at a whole multiple n of the decoded source rate (within 1 %), Auto rounds the motion ceiling up to the next
+   factor dividing n and takes the largest dividing factor the GPU allows (never x1 for it; a GPU that cannot reach an
+   even rate keeps an uneven one below half the display's rate), and `DisplayHz` outputs n x source exactly unless that
+   runs more than a frame a second over the display (24 fps on 500 Hz is 0.8 % off 21x, 504 a second); the display's own
+   rate needs no headroom, every tick showing one frame (not with `low_latency`). A factor change the factor in use does
+   not force waits until Auto has asked for it 250 ms and the last change is 1 s old. Over half the display's rate, with
+   `low_latency`: Auto's own rule allows x2 while twice the fastest recent interval's rate fits the display, a line a
+   game that wanders around half the rate crosses every second or two, and a slow source with a burst of quick frames
+   crosses with every burst; so Auto at x2 keeps it while the display has 1.5 ticks a source frame or more by the steady
+   interval (leaving after a second past that), and a higher factor the display's cap lowers waits for the hold as any
+   other change; a source steady over half the rate stays at x1. While a factor so held, or a fixed one, asks for more
+   pictures than the display has ticks, the in-betweens go on the ticks between those that show the pair's two frames,
+   each due just before its tick and at its place between them (half, a third), and of the in-betweens left out only
+   those the GPU did not finish count against it, and one whose tick the pair's second frame took because it was late,
+   while more than half of the last 32 were. On a tick with both due the source frame goes first; an in-between that is
+   not there is waited for, not replaced by the pair's second frame, while more of the pair's in-betweens stand behind
+   it, or the picture would go back with the next one. A host whose own present limit skips ticks has no single ticks to
+   fill and keeps the even spacing. `half_rate` `Fast` turns the band the other way: x1 kept until the steady interval
+   has 2.5 ticks a frame for a second (as far under half the rate), and x2 taken only once Auto has asked for it two
+   seconds without a break. The 2x floor, the display headroom (0.97), compute capacity from the pair / mid / present
+   costs within `compute_budget` of the source interval, the queue capacity, the clamp reason (display / gpu / runtime /
    minimum) and a warning text. Exact modes hold their plan until a different one has been proposed 16 frames in a row
    (the first plan after measuring starts at once); once the held plan's in-betweens no longer fit on the source
    frames it counts on, a lower rate the GPU's costs ask for is taken at once, on the same clock (the held plan would
-   give up every interval's in-betweens until then). Until the costs are measured Auto sizes by the host's seeds
-   (`mid_cost_seed_ms`, `pair_cost_seed_ms`). When the GPU looks too slow for 2x, one real pair with tiny assumed costs
-   every 2.5 s measures it (`probe`).
+   give up every interval's in-betweens until then). A stage whose cost is not measured refuses nothing and lowers
+   no rate: without generation no sample would ever replace its seed. The seeds (`mid_cost_seed_ms`,
+   `pair_cost_seed_ms`) size the delay, the request lead and the band around half the display's rate until then. What
+   judges an unmeasured GPU is whether its in-betweens are there in time: with more than half of the recent ones late
+   the seeds do count, for 2.5 s and twice as long each time after, up to 20 s. When measured costs refuse 2x, three
+   real pairs with tiny assumed costs measure them again (`probe`), 2.5 s later and then at waits doubling to 20 s, also
+   under an `fps_limit`.
 4. **Presentation planner** (`plan.rs`). Exact modes: target ticks on the exact output grid in media phase, carried
    across intervals, each pair as long as its timestamps say (a browser at 1.5x delivers steps of one and two frames);
    each tick becomes one presentation, an anchor (`previous` / `current`) or an `interpolate` at phase t; cuts and holds
@@ -360,7 +374,10 @@ Inside, in the order a tick runs:
    follow a stall are exempt for 30 s. Tick strain (ticks 1.7 x slower than the floor) adds a provisional one-step
    penalty that lifts 500 ms after the strain ends. A settle window (1200 ms, the extension's measured fullscreen
    reflow) after a mode change exempts drops. The motion-adaptive ceiling (> 45 motion units: 2, > 28: 3, > 16: 4, else
-   6) is an option. Auto that cannot run by the budget probes one 2x pair at 2.5 / 5 / 10 / 20 s.
+   6) is an option. Auto that cannot run by the budget probes one 2x pair, a fixed factor three (a held or refused
+   pair is not one of them), after 2.5 / 5 / 10 / 20 s and every 20 s from then on. A change of mode starts at the delay
+   the new mode would settle at for the measured source and costs, and what the old one queued is shown until the new
+   one's first pair starts; a new Pacer and `reset` start at the start delay.
 7. **Just-in-time requests.** A mid is requested `pair + 2 x (mid + present) + 8` ms before its slot, so present
    blits interleave with computes instead of the first mid waiting for the whole batch (a pair in slices counts one
    slice); on the timestamp clock's grid at least a tick and a frame before it, since its delay leaves no slack for a
@@ -618,7 +635,7 @@ Convs are 3x3 implicit GEMMs, f16 in and out, f32 accumulation, bias + PReLU (+ 
 With autotune, each conv shape of the plan is timed with every applicable candidate (GPU timestamps, min of 15) and
 the fastest is kept; the choices persist through the tune cache. Without it, a fixed routing applies. A plan at k = 1
 is about 80 dispatches, about 100 with repair. GPUs without `shader-f16` run the same kernels rewritten to f32
-(`gpu::pipeline`), the `portable-f32` class. The classes are `tc-f16`, `portable-f16` and `portable-f32`; the
+(`gpu::pipeline`), the `portable-f32` class; only `gmatch` has a source for each precision. The classes are `tc-f16`, `portable-f16` and `portable-f32`; the
 autotune table is per class and persists through `EngineOptions::tune_cache` natively or as text the host stores in
 the browser (`engine.autotune`, the `tune` session option).
 
@@ -658,9 +675,12 @@ first still pair. The pair in which the digit changes is still rendered by the n
 The cost follows what is protected rather than the frame. A first pass (`keep_static_change*.wgsl`) compares the two
 sources once and marks the changed pixels and 8 x 8 tiles; `keep_static_near.wgsl` marks the tiles within four tiles of
 a change. The age pass reads the marks instead of the sources and looks for motion around a pixel (at most 32 px, so
-within four tiles) only where a tile near it changed: on a still picture that search was most of the cost. The lock
-pass looks at the tiles around once per tile, and every tile's largest age comes from the age and lock passes, so the
-render's tile maxima (`age_tiles.wgsl`) read 3 x 3 tiles instead of every age. The frames are the same bit for bit.
+within four tiles) only where a tile near it changed: on a still picture that search was most of the cost. On the fast
+render the marks are a bit a pixel and the search takes 32 pixels at once, joining the shifted words around a row; in a
+native session the flat-colour test reads its 3 x 3 from workgroup memory (`keep_static_age_ring.wgsl`), a pixel a word,
+where a browser, which zeroes that memory first, reads the textures. The lock pass looks at the tiles around once per
+tile, and every tile's largest age comes from the age and lock passes, so the render's tile maxima (`age_tiles.wgsl`)
+read 3 x 3 tiles instead of every age. The frames are the same bit for bit.
 
 On GPUs that cannot afford it per pixel, the fast render runs all of this on cells of 2 x 2 pixels
 (`StaticProtection::cell` 2, a stage `k` auto steps to): a cell changed where any of its four pixels did, the age

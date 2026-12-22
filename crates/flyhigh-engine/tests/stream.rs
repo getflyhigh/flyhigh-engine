@@ -1470,6 +1470,44 @@ fn video_mode_has_one_frame_of_lookahead_and_cadence_statistics() {
     assert!(s.report().cadence);
 }
 
+#[test]
+#[ignore = "requires a GPU"]
+fn a_video_stream_starts_clean_after_its_warm_up() {
+    use flyhigh_engine::{Model, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let model =
+        Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models")).unwrap();
+    let opts = StreamOptions { mode: Mode::Video, inputs: 5, ..Default::default() };
+    let mut s = Stream::open(&core, &model, &SessionOptions::new(W, H), &opts).unwrap();
+    s.warm_up(&e.gpu).unwrap();
+    assert_eq!(s.probe_budget_ms(), 0.0, "nothing is left to settle");
+    for i in 0..2 {
+        let slot = s.next_input(|_| false).unwrap();
+        write(&e, &s, slot, &frame(i as f32 * 8.0));
+        let p = s.push(&e.gpu, slot, f64::from(i) * 41.7).unwrap();
+        assert!(p.interval.is_none(), "push {i} pairs with a frame of the warm-up");
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn a_classification_given_up_frees_its_readback() {
+    let Some(e) = engine() else { return };
+    let mut s = Stream::new(&e.gpu, &e.blob, &e.ops, TexOptions::new(W, H), &StreamOptions::default(), None).unwrap();
+    write(&e, &s, 0, &frame(0.0));
+    write(&e, &s, 1, &frame(8.0));
+    for i in 0..8 {
+        let given_up = s.classify(&e.gpu, 0, 1);
+        assert!(given_up.is_some(), "classification {i}: none is in flight");
+        // one dropped while its mapping is on its way, the next with the mapping done
+        if i % 2 == 1 {
+            e.gpu.wait();
+        }
+    }
+    s.classify(&e.gpu, 0, 1).expect("a free readback").block(&e.gpu).unwrap();
+}
+
 // an idle pair must still keep the static protection counting
 #[test]
 #[ignore]
