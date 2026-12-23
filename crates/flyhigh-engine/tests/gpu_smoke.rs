@@ -1,6 +1,6 @@
 // on a device without shader-f16 the tests print why and pass, so a CI runner without a usable GPU stays green
 use flyhigh_engine::api::{default_internal, Engine, Generator, Mode, Options};
-use flyhigh_engine::{plan_dump, Blend, EngineOptions, NetOpts, SessionExt, TuneTable, CAND_DIRECT2};
+use flyhigh_engine::{plan_dump, Blend, EngineOptions, NetOpts, Precision, SessionExt, TuneTable, CAND_DIRECT2};
 use std::path::PathBuf;
 
 const W: u32 = 256;
@@ -410,7 +410,34 @@ fn fast_render_matches_the_exact_render() {
 #[ignore]
 fn frames_do_not_depend_on_what_was_carried_over() {
     let Some(e) = engine() else { return };
-    let (w, h) = (1280u32, 720u32);
+    let mut o = Options::new(1280, 720);
+    o.keep_static = false;
+    o.fast_render = true;
+    o.linear_t = true;
+    check_carried_frames(&e, &o);
+}
+
+// the lowest level is 80 x 48 here, so its picture at a sixteenth holds 3 x 3 x 5 values: an odd count, as the 4:3
+// sizes of precise motion have
+#[test]
+#[ignore]
+fn an_odd_count_of_f16_values_is_carried_over() {
+    let Some(e) = engine_with("", &EngineOptions { precision: Precision::F16, ..Default::default() }) else { return };
+    let mut o = Options::new(1024, 608);
+    o.internal = Some((160, 96));
+    o.keep_static = false;
+    o.fast_render = true;
+    o.linear_t = true;
+    let mut net = NetOpts::new(&e.blob);
+    (net.fast_render, net.repair) = (true, 0);
+    (net.cascade, net.cascade_iters) = flyhigh_engine::options::cascade_for(true, 2);
+    let s = SessionExt::new(&e.gpu, &e.blob, &e.ops, o.width, o.height, 1, 160, 96, None, &net);
+    assert!(s.carries());
+    check_carried_frames(&e, &o);
+}
+
+fn check_carried_frames(e: &Engine, options: &Options) {
+    let (w, h) = (options.width, options.height);
     let frame = |i: u32| -> Vec<u8> {
         let mut v = vec![0u8; (w * h * 4) as usize];
         for y in 0..h {
@@ -425,23 +452,16 @@ fn frames_do_not_depend_on_what_was_carried_over() {
         }
         v
     };
-    let options = || {
-        let mut o = Options::new(w, h);
-        o.keep_static = false;
-        o.fast_render = true;
-        o.linear_t = true;
-        o
-    };
     let generated = |out: Vec<flyhigh_engine::api::OutFrame>| -> Vec<Vec<u8>> {
         out.into_iter().filter(|f| !f.real).map(|f| f.rgba).collect()
     };
-    let mut running = Generator::new(&e, options()).unwrap();
-    running.push(&e, &frame(0), 3).unwrap();
+    let mut running = Generator::new(e, options.clone()).unwrap();
+    running.push(e, &frame(0), 3).unwrap();
     for i in 1..6 {
-        let carried = generated(running.push(&e, &frame(i), 3).unwrap());
-        let mut fresh = Generator::new(&e, options()).unwrap();
-        fresh.push(&e, &frame(i - 1), 3).unwrap();
-        let recomputed = generated(fresh.push(&e, &frame(i), 3).unwrap());
+        let carried = generated(running.push(e, &frame(i), 3).unwrap());
+        let mut fresh = Generator::new(e, options.clone()).unwrap();
+        fresh.push(e, &frame(i - 1), 3).unwrap();
+        let recomputed = generated(fresh.push(e, &frame(i), 3).unwrap());
         assert_eq!(carried.len(), 2);
         assert!(carried == recomputed, "pair {i}: the frames differ");
     }
