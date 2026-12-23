@@ -32,12 +32,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   static protection on seven recorded clips, where it took 4.5 to 5.3 ms, and 3.1 ms without it, where it took 3.3 ms.
   What changed, with what each takes off the pair alone on that card:
   - Static protection's age pass on the fast render, 0.1 to 0.5 ms: the change pass marks a changed pixel with a bit
-    instead of a tensor element, the search for change around a pixel takes 32 pixels at once from those words, and the
-    3 x 3 test reads the pixels from workgroup memory, packed into a word each (`keep_static_age_ring.wgsl`). Frames of
-    every format take it, as HDR ones are read through an 8-bit view. The half-resolution protection and a browser
-    session, where workgroup memory is always zeroed first, take the search and keep the test that reads the textures.
+    instead of a tensor element, and the search for change around a pixel takes 32 pixels at once from those words.
     The marks take 0.26 MB at 1080p instead of 4.1 MB (8.3 MB on the f32 path).
   - FH_Anchor's raise pass, 0.1 ms: 64 threads a workgroup, four pixels each, instead of 256.
+  - Static protection on the fast render costs less again, on top of the numbers above, and the picture is the same: the
+    two frames are read once a pair instead of twice, and the pairs a pixel stood still are counted for 32 pixels at a
+    time.
   - FlyHighFG2's global match on a device with shader-f16, 0.1 ms: the keys stay f16 in workgroup memory and a
     thread keeps its query in registers (`gmatch_f16.wgsl`). The f32 path keeps `gmatch.wgsl`.
 - DX12: the kernels that fill their workgroup memory themselves no longer get wgpu's zero fill of it first
@@ -45,7 +45,7 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   others wait, which was about three quarters of `tex_down_sep`'s time at 1080p on a Radeon 890M. The 20 kernels are
   listed in `gpu/pipeline.rs` (`tex_down_sep`, `gmatch`, `keep_static_change_pin`, `photo_stats`, the tiled, patch and
   Winograd GEMM convs); the output is bit-identical. Vulkan zeroes natively and does not change; the browser always
-  zeroes. The age pass above fills its workgroup memory too and is on the list.
+  zeroes. Static protection's change and age passes fill theirs too and are on the list.
 - With the fast render, a network at the frame's own size, as frames up to 960 px have, takes over what it made of a
   frame as the next pair's first frame, as a network below the frame's size does. The pair stage worked every frame out
   twice there: a source frame at 854x480 and x2 takes 1.30 ms instead of 1.47 with FlyHighFG2s on a GTX 1660, 2.83

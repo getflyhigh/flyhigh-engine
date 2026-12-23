@@ -461,14 +461,14 @@ impl Gpu {
         let e = self.esize() as u64;
         // the fast render reads the sources' textures, unless the network runs at the frame's own size
         let tensors = !net.fast_render || (pad(iw), pad(ih)) == (wp, hp);
-        let planes = match (net.fast_render, net.static_half && !net.protection_mask) {
-            (false, _) => 3 * wp * hp,
-            (true, false) => 2 * wp * hp,
-            (true, true) => wp * hp / 2,
+        let counters = match (net.fast_render, net.static_half && !net.protection_mask) {
+            (false, _) => 3 * wp * hp + wp.div_ceil(8) * hp.div_ceil(8),
+            (true, false) => wp * hp,
+            (true, true) => wp * hp / 4,
         };
         let largest = [
             tensors.then_some(3 * wp * hp * e),
-            net.protects().then_some((planes + wp.div_ceil(8) * hp.div_ceil(8)) * e),
+            net.protects().then_some(counters * e),
             (net.fast_render && net.pin).then_some(4 * wp * hp),
         ]
         .into_iter()

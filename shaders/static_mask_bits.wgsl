@@ -1,8 +1,8 @@
 // Static protection on the fast path: bit x % 32 of word (y, x / 32) of the mask is whether an age within a pixel of
 // (x, y), each neighbour clamped to the frame, reaches min_age. render_tex.wgsl's test for a warped position inside the
 // frame is then one read of a mask that stays in cache instead of up to nine reads of the frame-sized ages. Made from
-// the bits keep_static_age_tex.wgsl writes in the same layout (whether the age at (x, y) itself reaches min_age;
-// keep_static_lock.wgsl adds the ages it raises): a word ORs three rows' words, then takes the neighbouring columns.
+// the bits keep_static_raise.wgsl writes in the same layout (whether the age at (x, y) itself does): a word ORs three
+// rows' words, then takes the neighbouring columns.
 struct P { w: u32, h: u32, mw: u32, _a: u32 };
 @group(0) @binding(0) var<storage, read> bits: array<u32>;   // [hp][mw]
 @group(0) @binding(1) var<storage, read_write> mask: array<u32>;   // [h][mw]

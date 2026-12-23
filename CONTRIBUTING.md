@@ -96,7 +96,7 @@ Work that is well bounded, documented and verifiable without special hardware or
 - Numbers for the platforms matrix: Metal on a real Mac, Safari, Edge, a GTX 10xx class GPU on the f32 path
   (`FH_BACKEND`, `flyhigh-dev texbench`, `docs/platforms.md`).
 - A GPU-side protection mask: a texture the host owns instead of the byte mask (`Session::write_mask`,
-  `shaders/keep_static_age*.wgsl`).
+  `shaders/keep_static_age.wgsl`, `shaders/keep_static_raise.wgsl`).
 - Buffer pool reuse across sessions on one engine (`gpu/alloc.rs`).
 - Doxygen (or any) reference generated from `crates/flyhigh-capi/include/flyhigh.h`.
 - TypeScript types for the JavaScript classes generated from `OptionInfo`.

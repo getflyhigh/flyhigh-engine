@@ -412,7 +412,7 @@ fn overlay_pan(i: u32) -> Vec<u8> {
 fn fast_and_exact_paths_count_the_same_ages() {
     let e = engine();
     let gpu = &e.gpu;
-    for frames in [2, 3, 8] {
+    for frames in [1, 2, 3, 8] {
         let build = |fast: bool| {
             // FH_Anchor raises the fast path's ages alone
             let mut o = TexOptions { anchor: false, ..TexOptions::new(W, H) };
@@ -431,9 +431,25 @@ fn fast_and_exact_paths_count_the_same_ages() {
             g
         };
         let (mut fast, mut exact) = (build(true), build(false));
+        // the fast path writes the ages out for the pan repair: up to the protecting one, and -1 below its ramp
+        let same_ages = |fast: &GenTex, exact: &GenTex, what: &str| {
+            let a = gpu.readback(&fast.sess[0].env["fast:age"].buf, (W * H) as usize);
+            let b = gpu.readback(&exact.sess[0].env["static:age"].buf, (W * H) as usize);
+            let min = frames as f32;
+            let out = |v: f32| if v >= min - 1.0 { v.min(min) } else { -1.0 };
+            let differ = a.iter().zip(&b).filter(|(x, y)| **x != out(**y)).count();
+            assert_eq!(differ, 0, "{what}, protecting age {frames}: {differ} ages differ");
+            b
+        };
         let mut protected = 0;
         for i in 0..24u32 {
-            let (slot, rgba) = ((i % 3) as usize, overlay_pan(i));
+            // a reset, and the next frame in the slot of the last one before it
+            let slot = if i < 13 { i % 3 } else { (i + 2) % 3 } as usize;
+            if i == 13 {
+                fast.reset_history();
+                exact.reset_history();
+            }
+            let rgba = overlay_pan(i);
             write(gpu, &fast, slot, &rgba);
             write(gpu, &exact, slot, &rgba);
             if i % 4 == 3 {
@@ -443,11 +459,11 @@ fn fast_and_exact_paths_count_the_same_ages() {
                 fast.push_slot(gpu, slot).unwrap();
                 exact.push_slot(gpu, slot).unwrap();
             }
-            let a = gpu.readback_t(&fast.sess[0].env["fast:age"]);
-            let b = gpu.readback_t(&exact.sess[0].env["static:age"]);
-            let differ = a.iter().zip(&b).filter(|(x, y)| x != y).count();
-            assert_eq!(differ, 0, "pair {i}, protecting age {frames}: {differ} ages differ");
-            protected = a.iter().filter(|v| **v >= (frames * frames) as f32).count();
+            // an idle pair and the first frame count, and write no ages
+            if i % 4 != 3 && i != 0 && i != 13 {
+                let ages = same_ages(&fast, &exact, &format!("pair {i}"));
+                protected = ages.iter().filter(|v| **v >= frames as f32).count();
+            }
         }
         assert!(protected > 500, "the overlay ends up protected ({protected} pixels, protecting age {frames})");
         if frames != 3 {
@@ -458,13 +474,14 @@ fn fast_and_exact_paths_count_the_same_ages() {
             let (slot, rgba) = ((i % 3) as usize, overlay_pan(i));
             write(gpu, &fast, slot, &rgba);
             write(gpu, &exact, slot, &rgba);
-            fast.push_slot_idle(gpu, slot).unwrap();
-            exact.push_slot_idle(gpu, slot).unwrap();
             if i % 23 == 0 || i > 290 {
-                let a = gpu.readback_t(&fast.sess[0].env["fast:age"]);
-                let b = gpu.readback_t(&exact.sess[0].env["static:age"]);
-                assert!(a == b, "pair {i}: the long run differs");
-                assert!(i < 290 || a.contains(&(255.0 * frames as f32)), "a counter at its ceiling");
+                fast.push_slot(gpu, slot).unwrap();
+                exact.push_slot(gpu, slot).unwrap();
+                let ages = same_ages(&fast, &exact, &format!("pair {i}"));
+                assert!(i < 290 || ages.contains(&255.0), "a counter at its ceiling");
+            } else {
+                fast.push_slot_idle(gpu, slot).unwrap();
+                exact.push_slot_idle(gpu, slot).unwrap();
             }
         }
     }

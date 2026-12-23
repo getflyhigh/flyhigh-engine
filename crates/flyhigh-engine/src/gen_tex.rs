@@ -413,6 +413,7 @@ impl GenTex {
         gpu.check_frame((opts.w, opts.h), (opts.iw, opts.ih), &net)?;
         let mut sess = Vec::new();
         let mut resources = PlanResources::default();
+        resources.lookahead = n_sess > 1;
         // Every mid consumes the render before the next one, including the compositor's saved background.
         if cadence {
             resources.render = Some(gpu.alloc((3 * (opts.w.div_ceil(32) * 32) * (opts.h.div_ceil(32) * 32)) as usize));
@@ -595,6 +596,7 @@ impl GenTex {
         self.generation = Rc::new(());
         self.hist.clear();
         self.encoded = None;
+        self.sess[0].forget_static_frames();
         self.idle = false;
         if let Some(h) = &self.hdr {
             h.reset();
@@ -612,7 +614,7 @@ impl GenTex {
     }
     fn pair_steps_from(&self, gpu: &Gpu, pair: usize, a: usize, b: usize, carried: bool) -> Vec<Step> {
         let (a, b) = ((a, &self.ins[a].1), (b, &self.ins[b].1));
-        let mut steps = self.sess[pair].pair_steps_from(gpu, a, b, carried);
+        let mut steps = self.sess[pair].pair_steps_in_order(gpu, a, b, carried);
         if let Some(pan) = &self.pan {
             pan.borrow_mut().search(gpu, pair, a, b, &mut steps);
         }
@@ -798,7 +800,7 @@ impl GenTex {
             run(gpu, &steps, false);
             return Ok(PushInfo::default());
         };
-        steps.extend(self.sess[0].idle_steps(gpu, (prev, &self.ins[prev].1), (slot, &self.ins[slot].1)));
+        steps.extend(self.sess[0].idle_steps_in_order(gpu, (prev, &self.ins[prev].1), (slot, &self.ins[slot].1)));
         if !steps.is_empty() {
             run(gpu, &steps, false);
         }

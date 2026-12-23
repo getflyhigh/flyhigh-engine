@@ -33,11 +33,14 @@ pub(crate) struct PlanResources {
     /// Static protection's counters and the protection mask, one for every pair session of a generator: the counters
     /// see each pair once, in order, whichever session runs it, as the one session of realtime does.
     pub(crate) static_state: Option<Rc<Buffer>>,
+    pub(crate) static_frames: Option<Rc<StaticFrames>>,
     /// FH_Anchor's count per cell of its contours (`options::anchor_cell`), shared like `static_state`.
     pub(crate) anchor_count: Option<Rc<Buffer>>,
     /// FH_Anchor's hold (anchor_hold.wgsl): its count per cell and its bits, shared the same way.
     pub(crate) anchor_hold: Option<(Rc<Buffer>, Rc<Buffer>)>,
     pub(crate) mask: Option<Rc<Buffer>>,
+    /// The next pair's stage runs before this one's frames are made (video).
+    pub(crate) lookahead: bool,
     /// The fast render's quarter-cell maps (`pack_maps.wgsl`): the texture and its array view.
     pub(crate) maps: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// FH_Contrail: the steps a pair starts with, after a pair that leads into it and after none.
@@ -47,6 +50,16 @@ pub(crate) struct PlanResources {
     /// The exact render of a head held at the middle: the mid plan's first step of the frame's render, after the
     /// steps that make the middle's maps.
     pub(crate) middle: Option<usize>,
+}
+
+/// Static protection on the fast path: which positions of a pair's two frames vary around them, a bit each
+/// (keep_static_change_tex.wgsl makes frame B's), kept for the next pair, whose frame A frame B is.
+pub(crate) struct StaticFrames {
+    /// Two halves of `words` words, a frame each.
+    pub(crate) varied: Rc<Buffer>,
+    pub(crate) words: u32,
+    /// The input slot whose frame each half holds.
+    pub(crate) slots: std::cell::Cell<[Option<usize>; 2]>,
 }
 
 /// The pair plan for a frame A that was the last frame B: `copies` take over the encoder steps marked in `skip`.
@@ -906,22 +919,30 @@ pub(crate) fn build_network_with(
     let (swp, shp) = if half { (wp / 2, hp / 2) } else { (wp, hp) };
     // it persists across pairs: a zeroed buffer outside the arena
     let static_age = net.protects().then(|| gpu.frame_state((swp * shp) as usize));
-    // counters of unchanged pairs and of moving surroundings; keep_static_age_tex.wgsl packs both in one plane
-    let planes = if net.fast_render { 2 } else { 3 };
+    // counters of unchanged pairs and of moving surroundings: numbers a pixel, or keep_static_age_bits.wgsl's planes
+    let words = |n: u32| gpu.frame_state(n as usize * 4 / gpu.esize());
+    let mw = swp.div_ceil(32);
+    let planes = if net.fast_render { static_frames.ilog2() + 3 } else { 3 };
     let tile_locks = swp.div_ceil(8) * shp.div_ceil(8);
     let static_state = static_age.as_ref().map(|_| {
-        resources
-            .static_state
-            .get_or_insert_with(|| gpu.frame_state((planes * swp * shp + tile_locks) as usize))
-            .clone()
+        let make = || match net.fast_render {
+            true => words(planes * mw * shp + tile_locks),
+            false => gpu.frame_state((planes * swp * shp + tile_locks) as usize),
+        };
+        resources.static_state.get_or_insert_with(make).clone()
     });
     if let Some(st) = &static_state {
-        env.insert("static:state".into(), Tensor { buf: st.clone(), c: planes, h: shp, w: swp, c0: 0, scale: 1.0 });
+        let w = if net.fast_render { mw } else { swp };
+        env.insert("static:state".into(), Tensor { buf: st.clone(), c: planes, h: shp, w, c0: 0, scale: 1.0 });
     }
-    let mask =
-        net.protection_mask.then(|| resources.mask.get_or_insert_with(|| gpu.frame_state((wp * hp) as usize)).clone());
+    // a number a pixel, on the fast path a bit
+    let mask = net.protection_mask.then(|| {
+        let make = || if net.fast_render { words(mw * hp) } else { gpu.frame_state((wp * hp) as usize) };
+        resources.mask.get_or_insert_with(make).clone()
+    });
     if let Some(m) = &mask {
-        env.insert("mask".into(), Tensor { buf: m.clone(), c: 1, h: hp, w: wp, c0: 0, scale: 1.0 });
+        let w = if net.fast_render { mw } else { wp };
+        env.insert("mask".into(), Tensor { buf: m.clone(), c: 1, h: hp, w, c0: 0, scale: 1.0 });
     }
     cx.static_age = static_age.clone().map(|b| (b, static_frames));
     if let (Some(age), false) = (&static_age, net.fast_render) {
@@ -962,8 +983,7 @@ pub(crate) fn build_network_with(
             &[state],
             bytemuck::bytes_of(&lock_p),
             age,
-            // the bits of the fast path's mask: none here
-            &[&own, &gpu.frame_state(1)],
+            &[&own],
             // four 8 x 8 tiles a workgroup (keep_static_lock.wgsl)
             (wp.div_ceil(32), hp.div_ceil(8), 1),
         ));
@@ -1110,6 +1130,10 @@ pub(crate) fn build_network_with(
                     plan.push(anchor_motion_step(gpu, &f, &motion, (wp, hp), (iwp, ihp)));
                 }
                 env.insert("anchor:motion".into(), motion);
+                if let Some(state) = env.get("static:state").filter(|_| net.anchor_maps && resources.lookahead) {
+                    let counted = Tensor { buf: words(state.buf.size() as u32 / 4), ..state.clone() };
+                    env.insert("static:counted".into(), counted);
+                }
                 if fast {
                     // as many cells as a frame of the fewest lines these pad to has
                     let c = crate::options::anchor_cell(hp - 31);
@@ -1122,7 +1146,6 @@ pub(crate) fn build_network_with(
                     // the hold's cells, a row padded to whole words of bits and the rows to whole workgroups
                     let m = crate::options::hold_cell(hp, wp / swp);
                     let (hwp, hhp) = (swp.div_ceil(m).next_multiple_of(32), shp.div_ceil(m).next_multiple_of(8));
-                    let words = |n: u32| gpu.frame_state(n as usize * 4 / gpu.esize());
                     let (count, bits) = resources
                         .anchor_hold
                         .get_or_insert_with(|| (gpu.frame_state((hwp * hhp) as usize), words(hwp / 32 * hhp)))
@@ -1274,16 +1297,14 @@ pub(crate) fn build_network_with(
                 "fast:age".into(),
                 Tensor { buf: age.clone(), c: 1, h: shp, w: swp, c0: 0, scale: static_frames as f32 },
             );
-            let (th, tw) = (shp / 8, swp / 8);
-            let tiles = Tensor { buf: gpu.frame_state((th * tw) as usize), c: 1, h: th, w: tw, c0: 0, scale: 1.0 };
-            env.insert("fast:tiles".into(), tiles);
-            // static_mask_bits.wgsl: a u32 per 32 pixels of a row (rows of the padded frame; the kernels use the
-            // frame's), the mask and the age pass's bits it is made from
-            let mw = swp.div_ceil(32);
-            for name in ["fast:smask", "fast:old"] {
-                let buf = gpu.frame_state((mw * shp) as usize * 4 / gpu.esize());
-                env.insert(name.into(), Tensor { buf, c: 1, h: shp, w: mw, c0: 0, scale: 1.0 });
+            // a u32 per 32 pixels of a row (rows of the padded frame; the kernels use the frame's): static_mask_bits.wgsl's
+            // mask, and keep_static_raise.wgsl's three planes
+            for (name, c) in [("fast:smask", 1), ("fast:marks", 3)] {
+                env.insert(name.into(), Tensor { buf: words(c * mw * shp), c, h: shp, w: mw, c0: 0, scale: 1.0 });
             }
+            resources.static_frames.get_or_insert_with(|| {
+                Rc::new(StaticFrames { varied: words(2 * mw * shp), words: mw * shp, slots: Default::default() })
+            });
         }
         if net.pin {
             // pin_stats.wgsl: a u32 per pixel, rows of the frame's width, and one per 16 x 16 pixels

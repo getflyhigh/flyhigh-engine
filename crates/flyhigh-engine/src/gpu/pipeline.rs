@@ -100,7 +100,7 @@ pub fn shader_f32(src: &str) -> String {
 const LOOPS_NEED_THE_GUARD: &[&str] = &[
     "render",
     "render_static",
-    "anchor_raise",
+    "keep_static_raise",
     "anchor_hold",
     "pick_rows",
     "pick_cols",
@@ -142,8 +142,9 @@ const BITS_NEED_THE_GUARD: &[&str] = &[
 /// their tile size.
 const FILLS_ITS_WORKGROUP_MEMORY: &[&str] = &[
     "tex_down_sep",
+    "keep_static_change_tex",
     "keep_static_change_pin",
-    "keep_static_age_tex",
+    "keep_static_age_bits",
     "gmatch",
     "photo_stats",
     "tconv",
@@ -226,7 +227,6 @@ const KERNELS: &[&str] = &[
     "anchor_motion",
     "anchor_edges",
     "anchor_spread",
-    "anchor_raise",
     "anchor_hold",
     "photo_stats",
     "pack_maps",
@@ -235,7 +235,8 @@ const KERNELS: &[&str] = &[
     "tex_down_v",
     "tex_down_h",
     "gmatch",
-    "keep_static_age_tex",
+    "keep_static_age_bits",
+    "keep_static_raise",
     "age_tiles",
     "keep_static_age",
     "keep_static_lock",
@@ -330,23 +331,6 @@ fn kernel_name(name: &str) -> Option<&'static str> {
         .find(|k| *k == name)
 }
 
-/// Static protection's age pass on the fast path. With `ring` its 3 x 3 test reads the workgroup's pixels from workgroup
-/// memory (keep_static_age_ring.wgsl), which a native session takes: the output is the same, with fewer texture reads.
-/// A browser zeroes workgroup memory before every workgroup, and where its WGSL goes through wgpu's HLSL one invocation
-/// writes those zeros while the rest wait, so a browser keeps the test that reads the textures.
-fn age_tex_source(ring: bool) -> String {
-    let src = shader!("keep_static_age_tex.wgsl");
-    if !ring {
-        return src.to_string();
-    }
-    let from_textures = concat!(
-        "fn stage(wid: vec3<u32>, li: u32) {}\n",
-        "fn textured(gid: vec3<u32>, lid: vec3<u32>, t: vec2<i32>, hi: vec2<i32>) -> bool { return textured_at(t, hi); }\n"
-    );
-    assert!(src.contains(from_textures), "keep_static_age_tex.wgsl's test");
-    src.replace(from_textures, shader!("keep_static_age_ring.wgsl"))
-}
-
 /// `kernel_source` for a device on the f32 path (`f32`) or with shader-f16, before `shader_f32` rewrites it. The bindings
 /// are the same in both.
 fn kernel_source_for(name: &str, f32: bool) -> Option<(String, &'static str)> {
@@ -390,7 +374,6 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         "anchor_motion" => plain(shader!("anchor_motion.wgsl"), "main"),
         "anchor_edges" => plain(shader!("anchor_edges.wgsl"), "main"),
         "anchor_spread" => plain(shader!("anchor_spread.wgsl"), "main"),
-        "anchor_raise" => plain(shader!("anchor_raise.wgsl"), "main"),
         "anchor_hold" => plain(shader!("anchor_hold.wgsl"), "main"),
         "photo_stats" => plain(shader!("photo_stats.wgsl"), "main"),
         "pack_maps" => plain(shader!("pack_maps.wgsl"), "main"),
@@ -398,7 +381,8 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         "tex_down_sep" => plain(shader!("tex_down_sep.wgsl"), "main"),
         "tex_down_h" => plain(shader!("tex_down_h.wgsl"), "main"),
         "tex_down_v" => plain(shader!("tex_down_v.wgsl"), "main"),
-        "keep_static_age_tex" => Some((age_tex_source(cfg!(not(target_arch = "wasm32"))), "main")),
+        "keep_static_age_bits" => plain(shader!("keep_static_age_bits.wgsl"), "main"),
+        "keep_static_raise" => plain(shader!("keep_static_raise.wgsl"), "main"),
         "age_tiles" => plain(shader!("age_tiles.wgsl"), "main"),
         "keep_static_age" => plain(shader!("keep_static_age.wgsl"), "age"),
         "keep_static_lock" => plain(shader!("keep_static_lock.wgsl"), "main"),
@@ -778,10 +762,6 @@ mod tests {
                 failed.extend(invalid(name, super::kernel_source_for(name, f32).unwrap(), f32));
             }
         }
-        // the browser's shape of the age pass, which no native session compiles
-        for f32 in [false, true] {
-            failed.extend(invalid("keep_static_age_tex in a browser", (super::age_tex_source(false), "main"), f32));
-        }
         assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
@@ -792,15 +772,6 @@ mod tests {
         let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
         let shared = m.global_variables.iter().filter(|(_, g)| g.space == naga::AddressSpace::WorkGroup);
         shared.map(|(_, g)| m.types[g.ty].inner.size(m.to_ctx())).sum()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn the_age_pass_takes_its_ring_only_outside_a_browser() {
-        let (browser, native) = (super::age_tex_source(false), super::age_tex_source(true));
-        assert_eq!(super::kernel_source("keep_static_age_tex").unwrap().0, native);
-        let bytes = |src: &str| workgroup_memory("keep_static_age_tex", src);
-        assert!(bytes(&browser) < 256 && bytes(&native) > 2 * 340 * 4);
     }
 
     // f16 keys only where the device has the type, and either match within WebGPU's default 16 KiB of workgroup memory
