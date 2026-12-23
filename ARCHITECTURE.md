@@ -702,8 +702,9 @@ is left. Motion along a contour proves nothing, as every point of it looks the s
 its own period (a fence under a pan) speaks against: it stayed, but a small patch around it is also found where the
 world went (looked for at 0.9 to 1.2 of the motion, as a mean of motions comes out a little short). The motion around is
 the pair's own flow, averaged over about 120 px with the longer motions leading (`anchor_motion.wgsl`), so this runs at
-the end of the pair stage. From the fifth such pair a contour is held, and then outlasts a pair or two in which the
-background hides it.
+the end of the pair stage. FlyHighFG2s's pair flow is not yet the motion (its phase head adds most of it): with
+`linear_t` FH_Anchor reads the maps of the middle there and runs after them, once a pair. From the fifth such pair a
+contour is held, and then outlasts a pair or two in which the background hides it.
 
 An icon is more than its contours: their density, about 10 px wide (`anchor_spread.wgsl`), is what decides, so an icon
 is held as a whole and a lone speck is not. Where it is dense the ages are raised to the protecting one

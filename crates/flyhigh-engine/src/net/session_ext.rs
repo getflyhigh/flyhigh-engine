@@ -55,6 +55,7 @@ pub struct SessionExt {
     anchor_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>, // the same -> anchor_edges
     hold_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>,   // the same -> anchor_hold
     raise_steps: std::cell::RefCell<Option<(Rc<Buffer>, [Step; 2])>>, // its tiles, anchor_spread, anchor_raise
+    anchor_after_maps: std::cell::RefCell<Vec<Step>>,                // the last pair's, with `NetOpts::anchor_maps`
     mask_step: std::cell::RefCell<Option<Step>>,
     lock_steps: std::cell::RefCell<Option<[Step; 1]>>,
     /// HDR frames (`NetOpts::frames`): the slots' analysis views and pictures, shared by a generator's sessions
@@ -219,6 +220,7 @@ impl SessionExt {
             hdr: None,
             motion_fix,
             pair_slots: Default::default(),
+            anchor_after_maps: Default::default(),
         }
     }
     /// built with `NetOpts::fast_render` (and an internal size below the frame size): generate with `mid_fast`
@@ -395,6 +397,7 @@ impl SessionExt {
             self.plan_mid[..self.middle.unwrap_or(self.plan_mid.len())].iter().map(clone_step).collect();
         let (a, b) = self.pair_slots.get();
         self.motion_fix_stage(gpu, a, b, &mut s);
+        s.extend(self.anchor_after_maps.borrow().iter().map(clone_step));
         s
     }
     /// The exact render of a model whose head is held at the middle: the t-dependent network makes the middle's maps,
@@ -611,7 +614,7 @@ impl SessionExt {
             self.photo_step(gpu, a, b, &mut s);
             let keep = |i: usize| !c.skip.get(i).copied().unwrap_or(false);
             s.extend(self.plan_pair.iter().enumerate().filter(|(i, _)| keep(*i)).map(|(_, st)| clone_step(st)));
-            self.anchor_step(gpu, a, b, &mut s);
+            self.anchor_stage(gpu, a, b, &mut s);
             return s;
         }
         if self.fast.is_some() {
@@ -621,7 +624,7 @@ impl SessionExt {
             self.pin_step(gpu, a, b, &mut s);
             self.photo_step(gpu, a, b, &mut s);
             s.extend(self.plan_pair.iter().map(clone_step));
-            self.anchor_step(gpu, a, b, &mut s);
+            self.anchor_stage(gpu, a, b, &mut s);
             return s;
         }
         s.push(self.tex_in_cached(gpu, a.0, a.1, false));
@@ -930,6 +933,20 @@ impl SessionExt {
                 })));
             }
         }
+    }
+    fn anchor_stage(
+        &self,
+        gpu: &Gpu,
+        a: (usize, &wgpu::TextureView),
+        b: (usize, &wgpu::TextureView),
+        s: &mut Vec<Step>,
+    ) {
+        if !self.net.anchor_maps {
+            return self.anchor_step(gpu, a, b, s);
+        }
+        let mut after = self.anchor_after_maps.borrow_mut();
+        after.clear();
+        self.anchor_step(gpu, a, b, &mut after);
     }
     /// FH_Anchor, after the pair's motion: the contours the world went across while they stayed, and the ages of what
     /// they make up raised to the protecting one.

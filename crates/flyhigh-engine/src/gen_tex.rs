@@ -400,6 +400,7 @@ impl GenTex {
             static_half: opts.static_half,
             anchor: opts.anchor,
             anchor_hold: opts.anchor_hold,
+            anchor_maps: opts.fast_render && opts.linear_t && !cadence && !blob.pair_motion,
             vis4: blob.vis4,
             frames: opts.frames,
             // the stage corrects the maps of the middle, which only `linear_t` draws every frame from

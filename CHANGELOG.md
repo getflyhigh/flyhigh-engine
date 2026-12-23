@@ -66,6 +66,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- FlyHighFG2s with static protection on the fast render with `linear_t`: half-transparent parts of a HUD (icons, text)
+  were seldom recognised and moved with the world in the generated frames. They now mostly stay in place.
 - Windows: a host that freed `flyhigh.dll` after a call that reaches the GPU crashed, most easily with
   `LoadLibrary`, `fh_adapters_json`, `FreeLibrary` at start-up. wgpu's GL backend destroys its hidden window on a
   thread of its own after the instance is dropped, so the window procedure ran in a library already unloaded

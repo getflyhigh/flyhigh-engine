@@ -159,7 +159,8 @@ pub struct SplitKParams {
     pub splits: u32,
     pub residual: u32,
 }
-/// anchor_motion.wgsl: the pair flow's grid, the sample distance in its cells, its unit in frame pixels.
+/// anchor_motion.wgsl: the pair flow's grid, the sample distance in its cells, its unit in frame pixels, and
+/// 1 where the grid is the maps' quarter one, of which every other cell is taken.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct AnchorMotionParams {
@@ -169,8 +170,8 @@ pub struct AnchorMotionParams {
     pub step: i32,
     pub sx: f32,
     pub sy: f32,
+    pub half: u32,
     pub _a: u32,
-    pub _b: u32,
 }
 /// anchor_edges.wgsl: the frame, its cells (`options::anchor_cell`), its tiles of 4 x 4 cells, the motion's grid and
 /// that grid's cells per cell, frame pixels a cell side and the frame's lines / 1080.

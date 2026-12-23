@@ -261,6 +261,9 @@ pub struct NetOpts {
     /// with `anchor`, its hold cell by cell (anchor_hold.wgsl), off by default: only a stage search that times it runs
     /// it unasked
     pub anchor_hold: bool,
+    /// FH_Anchor reads the motion off the middle's maps instead of the pair's `flow` and runs after them, once a pair:
+    /// with `linear_t`, for a model whose `flow` is not the motion (`Blob::pair_motion`)
+    pub anchor_maps: bool,
     /// the model's fourth visibility class (in place): render flag bit 4
     pub vis4: bool,
     /// the frames' format and encoding (`SessionOptions::frames`)
@@ -443,6 +446,7 @@ impl NetOpts {
             static_half: false,
             anchor: anchor_default(),
             anchor_hold: anchor_hold_override().unwrap_or(false),
+            anchor_maps: false,
             vis4: blob.vis4,
             frames: crate::Frames::default(),
             motion_fix: 0,

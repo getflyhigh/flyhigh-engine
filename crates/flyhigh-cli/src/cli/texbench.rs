@@ -343,11 +343,7 @@ pub fn run(cmd: Args) -> Result<()> {
     }
     // with linear_t, or a head held at the middle on the exact render, the t-dependent network runs once a pair,
     // beside the pair stage and outside each frame's render
-    let half = if s.is_fast() && o.linear_t {
-        let full =
-            gpu.gpu_time_ms_n(&s.mid_steps_fast(&gpu, (0, &g.ins[0].1), (1, &g.ins[1].1), (0, &g.outs[0].1)), 30);
-        (full - mid).max(0.0)
-    } else if s.renders_middle() {
+    let half = if (s.is_fast() && o.linear_t) || s.renders_middle() {
         gpu.gpu_time_ms_n(&s.mid_map_steps_half(&gpu), 30)
     } else {
         0.0
