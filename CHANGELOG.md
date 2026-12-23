@@ -149,6 +149,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   runs it held were waited for without end. `time_for_budget_ms_async` and `BudgetTiming::step` now end without a time
   (NaN), and a stream's `warm_up`, `warm_up_step`, `settle_precise`, `measure_costs` and `measure_costs_step` fail with
   the loss (#136).
+- A measurement of a stream's GPU costs, or of a stage for the automatic settings, keeps the best time it has when a
+  later batch of runs comes back without times. It used to end with no time at all.
 
 ## [0.26.0] - 2026-12-21
 

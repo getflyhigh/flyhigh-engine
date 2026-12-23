@@ -188,11 +188,11 @@ impl Gpu {
     }
 
     /// The GPU time of `plan` for a test against `budget_ms`: batches of `batch` runs submitted back to back until the
-    /// best run fits the budget or, after `ramp_ms` of GPU time, a batch improves it by less than 2 %; the best run,
-    /// NaN when the device cannot time or is lost. A GPU that idled runs at lower clocks for a few hundred
-    /// milliseconds of load, several times slower, and a time within the budget there only shrinks once they are up.
-    /// Without timestamp queries a batch is timed by the host's clock `now` (milliseconds) instead (`wall_batch`); NaN
-    /// when it gives none. `budget_timing` takes the same steps one at a time.
+    /// best run fits the budget or, after `ramp_ms` of GPU time, a batch improves it by less than 2 %, or a batch comes
+    /// back without times; the best run, NaN when the device cannot time or is lost. A GPU that idled runs at lower
+    /// clocks for a few hundred milliseconds of load, several times slower, and a time within the budget there only
+    /// shrinks once they are up. Without timestamp queries a batch is timed by the host's clock `now` (milliseconds)
+    /// instead (`wall_batch`); NaN when it gives none. `budget_timing` takes the same steps one at a time.
     pub async fn time_for_budget_ms_async(
         &self,
         plan: &[Step],
@@ -213,15 +213,7 @@ impl Gpu {
 
     /// `time_for_budget_ms_async` taken one step at a time (`BudgetTiming::step`).
     pub fn budget_timing(&self, batch: usize, budget_ms: f64, ramp_ms: f64) -> BudgetTiming {
-        BudgetTiming {
-            batch: batch.max(1),
-            budget_ms,
-            ramp_ms,
-            best: f64::INFINITY,
-            spent: 0.0,
-            batches: 0,
-            runs: None,
-        }
+        BudgetTiming::new(batch, budget_ms, ramp_ms)
     }
 
     /// Until the work submitted so far is done: native waits for the device, the browser for the queue's report.
@@ -576,6 +568,18 @@ pub struct BudgetTiming {
 }
 
 impl BudgetTiming {
+    fn new(batch: usize, budget_ms: f64, ramp_ms: f64) -> BudgetTiming {
+        BudgetTiming {
+            batch: batch.max(1),
+            budget_ms,
+            ramp_ms,
+            best: f64::INFINITY,
+            spent: 0.0,
+            batches: 0,
+            runs: None,
+        }
+    }
+
     /// One step of timing `plan` (the same plan every step), with up to `ahead` runs of a batch on the GPU at once:
     /// the whole batch in one submit as `time_for_budget_ms_async` sends it, or 1, so the GPU never holds more than one
     /// run of it ahead of the host's other work. On a device without timestamp queries a step times a whole batch by
@@ -595,7 +599,7 @@ impl BudgetTiming {
                 let _ = (plan, now);
                 None
             };
-            return self.apply(runs);
+            return self.apply(runs, gpu.lost_reason().is_some());
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = gpu.device.poll(wgpu::PollType::Poll);
@@ -605,13 +609,16 @@ impl BudgetTiming {
             BatchStep::Sent => Timing::Working,
             BatchStep::Back(times) => {
                 self.runs = None;
-                self.apply(times)
+                self.apply(times, gpu.lost_reason().is_some())
             }
         }
     }
 
-    fn apply(&mut self, runs: Option<Vec<f64>>) -> Timing {
-        let Some(runs) = runs else { return Timing::Done(f64::NAN) };
+    /// A batch without times ends the timing with the best run of the batches before it, NaN without one.
+    fn apply(&mut self, runs: Option<Vec<f64>>, lost: bool) -> Timing {
+        let Some(runs) = runs.filter(|_| !lost) else {
+            return Timing::Done(if lost || self.batches == 0 { f64::NAN } else { self.best });
+        };
         self.spent += runs.iter().sum::<f64>();
         let b = runs.iter().copied().fold(f64::INFINITY, f64::min);
         let improved = b < self.best * 0.98;
@@ -744,4 +751,28 @@ fn read_runs(gpu: &Gpu, stage: &wgpu::Buffer) -> Option<Vec<f64>> {
     };
     stage.unmap();
     (!runs.is_empty()).then_some(runs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BudgetTiming, Timing};
+
+    #[test]
+    fn a_batch_without_times_keeps_the_best_run_before_it() {
+        let mut timing = BudgetTiming::new(2, 0.0, 400.0);
+        assert_eq!(timing.apply(Some(vec![3.0, 2.0]), false), Timing::Working);
+        assert_eq!(timing.apply(Some(vec![1.5, 1.6]), false), Timing::Working);
+        assert_eq!(timing.apply(None, false), Timing::Done(1.5));
+    }
+
+    #[test]
+    fn a_timing_without_any_time_or_on_a_lost_device_ends_without_one() {
+        let ended = |t: Timing| matches!(t, Timing::Done(ms) if ms.is_nan());
+        assert!(ended(BudgetTiming::new(2, 0.0, 400.0).apply(None, false)));
+        for runs in [None, Some(vec![1.0])] {
+            let mut timing = BudgetTiming::new(2, 0.0, 400.0);
+            assert_eq!(timing.apply(Some(vec![2.0]), false), Timing::Working);
+            assert!(ended(timing.apply(runs, true)));
+        }
+    }
 }
