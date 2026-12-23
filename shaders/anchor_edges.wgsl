@@ -37,6 +37,17 @@ var<workgroup> held: array<atomic<u32>, 16>;
 
 const LUMA: vec3<f32> = vec3<f32>(76.245, 149.685, 29.07);
 
+// a Sobel of the 3 x 3 smoothed picture, the row of `lum` from i on: gx in xy, gy in zw. Written out: the compiler keeps
+// a counter in every loop of this kernel
+fn sobel(sum: vec4<f32>, i: u32, soft: f32, edge: f32) -> vec4<f32> {
+    var gx = sum.xy; var gy = sum.zw;
+    let v0 = lum[i]; gx += v0 * (-0.125 * soft); gy += v0 * (0.0625 * edge);
+    let v1 = lum[i + 1u]; gx += v1 * (-0.25 * soft); gy += v1 * (0.25 * edge);
+    let v2 = lum[i + 2u]; gy += v2 * (0.375 * edge);
+    let v3 = lum[i + 3u]; gx += v3 * (0.25 * soft); gy += v3 * (0.25 * edge);
+    let v4 = lum[i + 4u]; gx += v4 * (0.125 * soft); gy += v4 * (0.0625 * edge);
+    return vec4<f32>(gx, gy);
+}
 // the correlation of 3 x 3 samples around a pixel position of the first frame with those moved by d in the second
 fn alike(at: vec2<f32>, d: vec2<f32>) -> f32 {
     let size = vec2<f32>(f32(p.w), f32(p.h));
@@ -74,16 +85,13 @@ fn main(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
     let lx = li % 16u; let ly = li / 16u;
     let x = wg.x * 16u + lx; let y = wg.y * 16u + ly;
     if (x < p.cw && y < p.ch) {
-        // a Sobel of the 3 x 3 smoothed picture
-        var edge = array<f32, 5>(-0.125, -0.25, 0.0, 0.25, 0.125);
-        var soft = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
-        var gx = vec2<f32>(0.0); var gy = vec2<f32>(0.0);
-        for (var j = 0u; j < 5u; j++) {
-            for (var i = 0u; i < 5u; i++) {
-                let v = lum[(ly + j) * T + lx + i];
-                gx += v * (edge[i] * soft[j]); gy += v * (soft[i] * edge[j]);
-            }
-        }
+        let i = ly * T + lx;
+        var s = sobel(vec4<f32>(0.0), i, 0.0625, -0.125);
+        s = sobel(s, i + T, 0.25, -0.25);
+        s = sobel(s, i + 2u * T, 0.375, 0.0);
+        s = sobel(s, i + 3u * T, 0.25, 0.25);
+        s = sobel(s, i + 4u * T, 0.0625, 0.125);
+        let gx = s.xy; let gy = s.zw;
         let m = dot(gx, gx) + dot(gy, gy);
         let at = y * p.cw + x;
         var c = f32(count[at]);
