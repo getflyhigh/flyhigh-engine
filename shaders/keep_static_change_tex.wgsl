@@ -25,6 +25,8 @@ const PIN_HI: f32 = 0.02;
 const PIN_TEX: f32 = 0.02;
 // a flat 3 x 3 is no evidence of standing still (a panned flat fill); an overlay has an edge of its own
 const FLAT: f32 = 0.03;
+// set by keep_static_change_pin_hold: entry pinned makes `luma` for cells of one pixel, from the pixels it stages
+const PIXEL_CELLS: bool = false;
 
 var<workgroup> changed: atomic<u32>;
 // per row of the workgroup, its bits of `pix` and of `varied`
@@ -89,6 +91,9 @@ fn hold_luma(q: vec2<u32>) {
         }
         a /= f32(n * n); b /= f32(n * n);
     }
+    put_luma(q, a, b);
+}
+fn put_luma(q: vec2<u32>, a: vec3<f32>, b: vec3<f32>) {
     let d = abs(a - b);
     let quiet = select(0u, 0x8000u, max(d.r, max(d.g, d.b)) <= QUIET);
     luma[q.y / p.hold * p.hwp + q.x / p.hold] =
@@ -134,6 +139,10 @@ fn pinned(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) 
         let q = clamp(o + vec2<i32>(i32(i % 20u), i32(i / 20u)), vec2<i32>(0), hi);
         let qa = textureLoad(tex_a, q, 0).rgb; let qb = textureLoad(tex_b, q, 0).rgb;
         let d = abs(qa - qb);
+        if (PIXEL_CELLS && p.alone == 0u) {
+            let c = vec2<i32>(i32(i % 20u), i32(i / 20u)) - vec2<i32>(2);
+            if (all(c >= vec2<i32>(0)) && all(c < vec2<i32>(16)) && all(q == o + c + vec2<i32>(2))) { put_luma(vec2<u32>(q), qa, qb); }
+        }
         dg[i] = vec2<f32>(dot(d, vec3<f32>(1.0 / 3.0)), dot(qa + qb, vec3<f32>(1.0 / 6.0)));
         bb[i] = pack4x8unorm(vec4<f32>(qb, select(0.0, 1.0, max(d.r, max(d.g, d.b)) >= p.thr)));
     }
@@ -155,7 +164,7 @@ fn pinned(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) 
     }
     if (gid.x < p.w && gid.y < p.h && p.alone == 0u) {
         let me = (lid.y + 2u) * 20u + lid.x + 2u;
-        hold_luma(gid.xy);
+        if (!PIXEL_CELLS) { hold_luma(gid.xy); }
         var es = 0.0; var f = 0.0;
         if (dg[me].x < 5.0 * PIN_HI) {
             var s1 = 0.0; var s2 = 0.0;

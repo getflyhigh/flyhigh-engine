@@ -873,7 +873,11 @@ impl SessionExt {
             contents: bytemuck::bytes_of(&p),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let pipe = if pinned { "keep_static_change_pin" } else { "keep_static_change_tex" };
+        let pipe = match (pinned, p.hold) {
+            (true, 1) => "keep_static_change_pin_hold",
+            (true, _) => "keep_static_change_pin",
+            _ => "keep_static_change_tex",
+        };
         let mut entries = vec![
             wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(a.1) },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(b.1) },

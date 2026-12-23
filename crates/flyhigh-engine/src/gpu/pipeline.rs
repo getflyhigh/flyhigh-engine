@@ -134,6 +134,7 @@ const BITS_NEED_THE_GUARD: &[&str] = &[
     "anchor_edges",
     "convex",
     "keep_static_change_pin",
+    "keep_static_change_pin_hold",
     "photo_stats",
     "near_d",
     "warp_cells",
@@ -151,6 +152,7 @@ const FILLS_ITS_WORKGROUP_MEMORY: &[&str] = &[
     "tex_down_sep",
     "keep_static_change_tex",
     "keep_static_change_pin",
+    "keep_static_change_pin_hold",
     "keep_static_age_bits",
     "gmatch",
     "photo_stats",
@@ -250,6 +252,7 @@ const KERNELS: &[&str] = &[
     "keep_static_change",
     "keep_static_change_tex",
     "keep_static_change_pin",
+    "keep_static_change_pin_hold",
     "keep_static_near",
     "tex_in",
     "tex_out",
@@ -396,6 +399,12 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         "keep_static_change" => plain(shader!("keep_static_change.wgsl"), "main"),
         "keep_static_change_tex" => plain(shader!("keep_static_change_tex.wgsl"), "main"),
         "keep_static_change_pin" => plain(shader!("keep_static_change_tex.wgsl"), "pinned"),
+        "keep_static_change_pin_hold" => {
+            let (off, on) = ("const PIXEL_CELLS: bool = false;", "const PIXEL_CELLS: bool = true;");
+            let src = shader!("keep_static_change_tex.wgsl");
+            assert!(src.contains(off), "keep_static_change_tex.wgsl changed: update keep_static_change_pin_hold");
+            Some((src.replace(off, on), "pinned"))
+        }
         "keep_static_near" => plain(shader!("keep_static_near.wgsl"), "main"),
         "tex_in" => plain(shader!("tex_in.wgsl"), "main"),
         "tex_out" => plain(shader!("tex_out.wgsl"), "main"),
