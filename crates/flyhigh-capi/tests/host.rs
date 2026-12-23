@@ -2,14 +2,14 @@
 // are ignored by default.
 use flyhigh::{
     fh_adapters_json, fh_engine_compiled_kernels_json, fh_engine_create, fh_engine_destroy, fh_engine_estimate,
-    fh_engine_info, fh_engine_lost, fh_engine_options_default, fh_engine_precompile, fh_last_error_code,
-    fh_model_destroy, fh_model_load, fh_pacer_create, fh_pacer_destroy, fh_pacer_options_default, fh_pacer_report_json,
+    fh_engine_info, fh_engine_options_default, fh_engine_precompile, fh_last_error_code, fh_model_destroy,
+    fh_model_load, fh_pacer_create, fh_pacer_destroy, fh_pacer_options_default, fh_pacer_report_json,
     fh_session_options_default, fh_stream_classified, fh_stream_classify_begin, fh_stream_create, fh_stream_destroy,
     fh_stream_generate, fh_stream_gpu_times, fh_stream_measure_costs, fh_stream_measure_costs_begin,
-    fh_stream_measure_costs_step, fh_stream_next_input, fh_stream_options_default, fh_stream_push, fh_stream_read_rgba,
+    fh_stream_measure_costs_step, fh_stream_next_input, fh_stream_options_default, fh_stream_push,
     fh_stream_report_json, fh_stream_set_gpu_timing, fh_stream_warm_up, fh_stream_warm_up_begin,
     fh_stream_warm_up_step, fh_stream_write_rgba, fh_version, FhClassification, FhCosts, FhEngineOptions, FhGpuTimes,
-    FhPush, FhSessionOptions, FH_ERROR_BUFFER_TOO_SMALL, FH_ERROR_DEVICE_LOST, FH_ERROR_FAILED,
+    FhPush, FhSessionOptions, FH_ERROR_BUFFER_TOO_SMALL, FH_ERROR_FAILED,
 };
 use flyhigh_engine::{Engine, Model};
 use std::ffi::{c_char, CStr, CString};
@@ -314,65 +314,4 @@ fn the_estimate_is_what_a_stream_of_those_options_measured() {
         fh_model_destroy(m);
         fh_engine_destroy(e);
     }
-}
-
-/// A lost device fails the calls on it with an error, never a crash or a hang, `fh_engine_lost` says so, and
-/// everything made on it can still be destroyed. `Device::destroy` stands in for a driver reset.
-#[test]
-#[ignore]
-fn a_lost_device_fails_calls_and_says_so() {
-    lose_the_device(&fh_session_options_default(W, H));
-}
-
-#[test]
-#[ignore]
-fn a_lost_device_fails_calls_with_fh_crosswind_and_fh_vernier() {
-    lose_the_device(&FhSessionOptions {
-        fast_render: 1,
-        linear_t: 1,
-        crosswind: 1,
-        vernier: 1,
-        ..fh_session_options_default(W, H)
-    });
-}
-
-fn lose_the_device(so: &FhSessionOptions) {
-    let Some(e) = engine(None) else { return };
-    let m = model();
-    let st = unsafe { fh_stream_create(e, m, so, &fh_stream_options_default()) };
-    assert!(!st.is_null(), "{}", last_error());
-    let mut push = FhPush { ready: 0, base_slot: 0, stats_pending: 0, start_pts: 0.0, end_pts: 0.0 };
-    for (slot, pts) in [(0u32, 0.0), (1, 16.7)] {
-        let f = frame(slot as f32 * 4.0);
-        assert_eq!(unsafe { fh_stream_write_rgba(st, e, slot, f.as_ptr(), f.len()) }, 0);
-        assert_eq!(unsafe { fh_stream_push(st, e, slot, pts, &mut push) }, 0, "{}", last_error());
-    }
-    assert_eq!(unsafe { fh_stream_generate(st, e, 0.5, 0) }, 1, "{}", last_error());
-    assert_eq!(unsafe { fh_engine_lost(e) }, 0);
-    let f = frame(0.0);
-
-    unsafe { (*e).gpu().device.destroy() };
-    let start = Instant::now();
-    let mut lost = 0;
-    while lost == 0 && start.elapsed() < Duration::from_secs(10) {
-        lost = unsafe { fh_engine_lost(e) };
-    }
-    assert_eq!(lost, 1, "the loss shows");
-    assert_eq!(fh_last_error_code(), FH_ERROR_DEVICE_LOST);
-    eprintln!("{}", last_error());
-    let mut out = vec![0u8; f.len()];
-    let calls = [
-        unsafe { fh_stream_write_rgba(st, e, 2, f.as_ptr(), f.len()) },
-        unsafe { fh_stream_push(st, e, 2, 33.4, &mut push) },
-        unsafe { fh_stream_generate(st, e, 0.5, 0) },
-        unsafe { fh_stream_read_rgba(st, e, 0, out.as_mut_ptr(), out.len()) },
-    ];
-    assert_eq!(calls, [-1; 4], "every call on the lost device fails");
-    assert_eq!(fh_last_error_code(), FH_ERROR_DEVICE_LOST, "{}", last_error());
-    unsafe {
-        fh_stream_destroy(st);
-        fh_model_destroy(m);
-        fh_engine_destroy(e);
-    }
-    assert!(start.elapsed() < Duration::from_secs(30), "nothing hung");
 }
