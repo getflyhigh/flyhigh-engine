@@ -29,7 +29,7 @@ jobs:
           if [ "${{ github.event_name }}" = pull_request ]; then
             files=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
             # docs/options.md is generated from the code and checked with it
-            echo "$files" | grep -qvE '^(LICENSE.*|docs/.*|.*\.md)$' || echo "$files" | grep -qx docs/options.md || code=false
+            echo "$files" | grep -qvE '^(LICENSE.*|docs/.*|assets/.*\.(svg|png|webp|jpg|gif)|.*\.md)$' || echo "$files" | grep -qx docs/options.md || code=false
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
