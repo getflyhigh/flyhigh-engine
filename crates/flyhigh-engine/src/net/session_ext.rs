@@ -962,8 +962,8 @@ impl SessionExt {
                     mask.map_or(&gpu.zero, |m| &m.buf),
                     &self.tile_change.borrow().as_ref().expect("age_step ran before").0,
                 ],
-                // four 8 x 8 tiles a workgroup (keep_static_raise.wgsl)
-                (age.w.div_ceil(32), age.h.div_ceil(8), 1),
+                // 8 x 8 words of 32 positions a workgroup (keep_static_raise.wgsl)
+                (age.w.div_ceil(256), age.h.div_ceil(8), 1),
             );
             let p = [sw, sh, smask.w, 0];
             let groups = (smask.w.div_ceil(64), sh, 1);

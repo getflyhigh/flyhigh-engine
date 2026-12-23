@@ -29,22 +29,24 @@ const HI: f32 = 0.25;
 const LOCK: u32 = 4u;
 const LOCK_REACH: i32 = 3;
 
-// the workgroup's positions within reach of a locked tile, as bits of a row
-var<workgroup> near_lock: atomic<u32>;
-// whether a held position is within reach of the workgroup's, and whether the density is above LO at any of them
-var<workgroup> near: atomic<u32>;
-var<workgroup> dense_here: atomic<u32>;
+// a workgroup is 8 words of 8 rows, one row of 32 tiles; a thread takes a word
+const WORDS: u32 = 64u;
+// the locked tiles of the rows within LOCK_REACH, a bit a column from LOCK_REACH before the workgroup's first
+const SIDE: i32 = 38;
+var<workgroup> locks: array<atomic<u32>, 2>;
 // the held words of the rows within reach of the workgroup (RW from its first), and those widened by `reach` cells
-const RW: u32 = 4u;
-var<workgroup> raw: array<u32, 96>;
-var<workgroup> wide: array<u32, 96>;
-// per row of the workgroup, a bit a position: the age is one short of min_age; FH_Anchor holds the position; it holds
-// it, but not what is sampled from it; the ramp gives its age. Then the row's marks
-var<workgroup> short: array<u32, 8>;
-var<workgroup> kept_row: array<atomic<u32>, 8>;
-var<workgroup> own_row: array<atomic<u32>, 8>;
-var<workgroup> ramp_row: array<atomic<u32>, 8>;
-var<workgroup> row_marks: array<vec2<u32>, 8>;
+const RW: u32 = 10u;
+var<workgroup> raw: array<u32, 240>;
+var<workgroup> wide: array<u32, 240>;
+// the words with a position to look at by itself: near a held one, or where the density is above LO
+var<workgroup> busy: array<u32, WORDS>;
+var<workgroup> busy_count: atomic<u32>;
+// per word, a bit a position: the age is one short of min_age; FH_Anchor holds the position; it holds it, but not what
+// is sampled from it; the ramp gives its age
+var<workgroup> short: array<u32, WORDS>;
+var<workgroup> kept_row: array<atomic<u32>, WORDS>;
+var<workgroup> own_row: array<atomic<u32>, WORDS>;
+var<workgroup> ramp_row: array<atomic<u32>, WORDS>;
 
 fn at(x: i32, y: i32) -> f32 {
     return f32(dense[u32(clamp(y, 0, i32(p.th) - 1)) * p.tw + u32(clamp(x, 0, i32(p.tw) - 1))]);
@@ -57,27 +59,27 @@ fn kept(x: u32, y: u32, y0: i32, w0: u32) -> u32 {
     if (((raw[j] >> (hx % 32u)) & 1u) != 0u) { return 2u; }
     if ((luma[hy * p.hwp + hx] & QUIET) == 0u) { return 0u; }
     var w = 0u;
-    for (var dy = -i32(p.reach); dy <= i32(p.reach); dy++) { w |= wide[u32(i32(j) + dy * i32(RW))]; }
+    for (var dy = -i32(p.reach); dy < i32(p.reach) + 1; dy++) { w |= wide[u32(i32(j) + dy * i32(RW))]; }
     return (w >> (hx % 32u)) & 1u;
 }
 
-// position gid of the plane, column lx of the workgroup's row r
-fn raise(gid: vec2<u32>, r: u32, lx: u32, y0: i32, w0: u32) {
+// position gid of the plane, column lx of the workgroup's word i
+fn raise(gid: vec2<u32>, i: u32, lx: u32, y0: i32, w0: u32) {
     if (gid.x >= p.w || gid.y >= p.h) { return; }
     let q = (vec2<f32>(gid.xy) + 0.5) * f32(p.scale) / p.tile - 0.5;
-    let i = vec2<i32>(floor(q)); let f = q - floor(q);
-    let d = mix(mix(at(i.x, i.y), at(i.x + 1, i.y), f.x), mix(at(i.x, i.y + 1), at(i.x + 1, i.y + 1), f.x), f.y);
+    let t = vec2<i32>(floor(q)); let f = q - floor(q);
+    let d = mix(mix(at(t.x, t.y), at(t.x + 1, t.y), f.x), mix(at(t.x, t.y + 1), at(t.x + 1, t.y + 1), f.x), f.y);
     var kp = 0u;
-    if (atomicLoad(&near) != 0u) { kp = kept(gid.x, gid.y, y0, w0); }
-    if (kp == 2u) { atomicOr(&kept_row[r], 1u << lx); }
+    if (p.hold != 0u) { kp = kept(gid.x, gid.y, y0, w0); }
+    if (kp == 2u) { atomicOr(&kept_row[i], 1u << lx); }
     // the reach takes in still background beside the contours too, where what moves past keeps its samples
-    else if (kp == 1u) { atomicOr(&own_row[r], 1u << lx); }
+    else if (kp == 1u) { atomicOr(&own_row[i], 1u << lx); }
     else if (d > LO) {
         let k = smoothstep(LO, HI, d);
-        if (k >= 1.0) { atomicOr(&kept_row[r], 1u << lx); return; }
-        let age = select(-1.0, p.min_age - 1.0, ((short[r] >> lx) & 1u) != 0u);
+        if (k >= 1.0) { atomicOr(&kept_row[i], 1u << lx); return; }
+        let age = select(-1.0, p.min_age - 1.0, ((short[i] >> lx) & 1u) != 0u);
         ages[gid.y * p.wp + gid.x] = max(f16(age), f16(p.min_age - 2.0 + 2.0 * k));
-        atomicOr(&ramp_row[r], 1u << lx);
+        atomicOr(&ramp_row[i], 1u << lx);
     }
 }
 // the word's positions whose age is n
@@ -87,105 +89,117 @@ fn counted(o: u32, plane: u32, n: u32) -> u32 {
     return v;
 }
 
-// a workgroup is four 8 x 8 tiles side by side: its rows are whole words; a thread takes four pixels of a row
-@compute @workgroup_size(64, 1, 1)
-fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+// whether any density that the positions of the word from (x, y) on are interpolated from is above LO
+fn dense_near(x: u32, y: u32) -> bool {
+    let q0 = vec2<i32>(floor((vec2<f32>(f32(x), f32(y)) + 0.5) * f32(p.scale) / p.tile - 0.5));
+    let q1 = i32(floor((f32(x + 31u) + 0.5) * f32(p.scale) / p.tile - 0.5)) + 1;
+    var most = 0.0;
+    for (var i = q0.x; i < q1 + 1; i++) { most = max(most, max(at(i, q0.y), at(i, q0.y + 1))); }
+    return most > LO;
+}
+// whether a held position is within reach of the word from (x, y) on
+fn held_near(x: u32, y: u32, y0: i32, w0: u32) -> bool {
+    let row = i32(u32(i32(y / p.hold) - y0) * RW - w0);
+    let a = row + i32(x / p.hold / 32u); let b = row + i32((x + 31u) / p.hold / 32u);
+    var w = 0u;
+    for (var dy = -i32(p.reach); dy < i32(p.reach) + 1; dy++) {
+        w |= wide[u32(a + dy * i32(RW))] | wide[u32(b + dy * i32(RW))];
+    }
+    return w != 0u;
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(workgroup_id) wid: vec3<u32>, @builtin(global_invocation_id) gid: vec3<u32>,
+        @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let mw = (p.wp + 31u) / 32u;
     let plane = p.hp * mw;
-    let row = wid.y * 8u + li;
-    let o = row * mw + wid.x;
-    if (li == 0u) { atomicStore(&near_lock, 0u); atomicStore(&near, 0u); atomicStore(&dense_here, 0u); }
-    if (li < 8u) {
-        atomicStore(&kept_row[li], 0u); atomicStore(&own_row[li], 0u); atomicStore(&ramp_row[li], 0u);
-        var v = 0u;
-        if (row < p.h) {
-            // at a min_age of 1 the ages one short of it are 0, those of the changed positions
-            if (p.min_age > 1.0) { v = counted(o, plane, u32(p.min_age) - 1u); } else { v = pix[o]; }
-        }
-        short[li] = v;
+    let o = gid.y * mw + gid.x;
+    let inside = gid.x < mw && gid.y < p.h;
+    if (li < 2u) { atomicStore(&locks[li], 0u); }
+    if (li == 0u) { atomicStore(&busy_count, 0u); }
+    atomicStore(&kept_row[li], 0u); atomicStore(&own_row[li], 0u); atomicStore(&ramp_row[li], 0u);
+    var one_short = 0u;
+    if (inside) {
+        // at a min_age of 1 the ages one short of it are 0, those of the changed positions
+        if (p.min_age > 1.0) { one_short = counted(o, plane, u32(p.min_age) - 1u); } else { one_short = pix[o]; }
     }
+    short[li] = one_short;
     workgroupBarrier();
     let ptw = (p.wp + 7u) / 8u; let pth = (p.hp + 7u) / 8u;
-    let side = 4 + 2 * LOCK_REACH;
-    for (var e = i32(li); e < side * (2 * LOCK_REACH + 1); e += 64) {
-        let c = e % side - LOCK_REACH;
-        let t = vec2<i32>(i32(wid.x) * 4 + c, i32(wid.y) + e / side - LOCK_REACH);
+    for (var e = i32(li); e < SIDE * (2 * LOCK_REACH + 1); e += 64) {
+        let c = e % SIDE;
+        let t = vec2<i32>(i32(wid.x) * 32 + c - LOCK_REACH, i32(wid.y) + e / SIDE - LOCK_REACH);
         if (all(t >= vec2<i32>(0)) && t.x < i32(ptw) && t.y < i32(pth)
             && state[(p.planes + 2u) * plane + u32(t.y) * ptw + u32(t.x)] >= LOCK) {
-            var m = 0u;
-            for (var b = 0; b < 4; b++) { if (abs(c - b) <= LOCK_REACH) { m |= 0xffu << u32(8 * b); } }
-            atomicOr(&near_lock, m);
+            atomicOr(&locks[c / 32], 1u << u32(c % 32));
         }
-    }
-    // the tiles the positions' density is interpolated from
-    let q0 = vec2<i32>(floor((vec2<f32>(wid.xy * vec2<u32>(32u, 8u)) + 0.5) * f32(p.scale) / p.tile - 0.5));
-    let q1 = vec2<i32>(floor((vec2<f32>(wid.xy * vec2<u32>(32u, 8u) + vec2<u32>(31u, 7u)) + 0.5) * f32(p.scale)
-        / p.tile - 0.5)) + 1;
-    let nq = q1 - q0 + 1;
-    for (var t = i32(li); t < nq.x * nq.y; t += 64) {
-        if (at(q0.x + t % nq.x, q0.y + t / nq.x) > LO) { atomicStore(&dense_here, 1u); }
     }
     // the words of held cells within reach of the workgroup's positions
     let r = i32(p.reach);
     let y0 = i32(wid.y * 8u / max(p.hold, 1u)) - r;
     let n = i32((wid.y * 8u + 7u) / max(p.hold, 1u)) + r - y0 + 1;
-    let w0 = max(i32(wid.x * 32u / max(p.hold, 1u)) - r, 0) / 32;
-    let nw = min(i32((wid.x * 32u + 31u) / max(p.hold, 1u)) + r, i32(p.hw) - 1) / 32 - w0 + 1;
+    let w0 = max(i32(wid.x * 256u / max(p.hold, 1u)) - r, 0) / 32;
+    let nw = min(i32((wid.x * 256u + 255u) / max(p.hold, 1u)) + r, i32(p.hw) - 1) / 32 - w0 + 1;
     if (p.hold != 0u) {
         for (var e = i32(li); e < n * nw; e += 64) {
             let yy = y0 + e / nw;
             var v = 0u;
             if (yy >= 0 && yy < i32(p.hh)) { v = held[u32(yy) * (p.hwp / 32u) + u32(w0 + e % nw)]; }
             raw[u32(e / nw) * RW + u32(e % nw)] = v;
-            if (v != 0u) { atomicStore(&near, 1u); }
         }
         workgroupBarrier();
-        if (atomicLoad(&near) != 0u) {
-            for (var e = i32(li); e < n * nw; e += 64) {
-                let j = u32(e / nw) * RW + u32(e % nw);
-                let c = raw[j];
-                var l = 0u; var rr = 0u;
-                if (e % nw > 0) { l = raw[j - 1u]; }
-                if (e % nw < nw - 1) { rr = raw[j + 1u]; }
-                var v = c;
-                for (var s = 1u; s <= p.reach; s++) {
-                    v |= (c << s) | (l >> (32u - s)) | (c >> s) | (rr << (32u - s));
-                }
-                wide[j] = v;
+        for (var e = i32(li); e < n * nw; e += 64) {
+            let j = u32(e / nw) * RW + u32(e % nw);
+            let c = raw[j];
+            var l = 0u; var rr = 0u;
+            if (e % nw > 0) { l = raw[j - 1u]; }
+            if (e % nw < nw - 1) { rr = raw[j + 1u]; }
+            var v = c;
+            for (var s = 1u; s < p.reach + 1u; s++) {
+                v |= (c << s) | (l >> (32u - s)) | (c >> s) | (rr << (32u - s));
             }
+            wide[j] = v;
         }
     }
     workgroupBarrier();
-    if (atomicLoad(&near) + atomicLoad(&dense_here) != 0u) {
-        for (var s = 0u; s < 4u; s++) {
-            let lx = (li % 8u) * 4u + s;
-            raise(vec2<u32>(wid.x * 32u + lx, wid.y * 8u + li / 8u), li / 8u, lx, y0, u32(w0));
-        }
+    let x = gid.x * 32u;
+    if (inside && x < p.w) {
+        var near = dense_near(x, gid.y);
+        if (p.hold != 0u && !near) { near = held_near(x, gid.y, y0, u32(w0)); }
+        if (near) { busy[atomicAdd(&busy_count, 1u)] = li; }
     }
     workgroupBarrier();
-    if (li < 8u && row < p.h) {
-        var live = 0u;
-        for (var b = 0u; b < p.planes; b++) { live |= state[b * plane + o]; }
-        var old = counted(o, plane, u32(p.min_age)) | (live & atomicLoad(&near_lock)) | atomicLoad(&kept_row[li]);
-        if (p.use_mask != 0u) { old |= mask[o]; }
-        let end = p.w - wid.x * 32u;
-        if (end < 32u) { old &= (1u << end) - 1u; }
-        let held_here = old | atomicLoad(&own_row[li]);
-        let ramp = atomicLoad(&ramp_row[li]);
-        let m = vec2<u32>(held_here | (short[li] & ~ramp), held_here | ramp);
-        marks[o] = old;
-        marks[plane + 2u * o] = m.x;
-        marks[plane + 2u * o + 1u] = m.y;
-        row_marks[li] = m;
+    // the threads share the positions of the busy words
+    let positions = 32u * atomicLoad(&busy_count);
+    for (var e = li; e < positions; e += 64u) {
+        let i = busy[e / 32u]; let lx = e % 32u;
+        raise(vec2<u32>((wid.x * 8u + i % 8u) * 32u + lx, wid.y * 8u + i / 8u), i, lx, y0, u32(w0));
     }
+    workgroupBarrier();
+    if (!inside) { return; }
+    // the locks within LOCK_REACH of the word's tiles: 7 columns from that of its number on
+    let first = lid.x * 4u;
+    var around = atomicLoad(&locks[0]) >> first;
+    if (first != 0u) { around |= atomicLoad(&locks[1]) << (32u - first); }
+    var near_lock = 0u;
+    for (var b = 0u; b < 4u; b++) { if (((around >> b) & 0x7fu) != 0u) { near_lock |= 0xffu << (8u * b); } }
+    var live = 0u;
+    for (var b = 0u; b < p.planes; b++) { live |= state[b * plane + o]; }
+    var old = counted(o, plane, u32(p.min_age)) | (live & near_lock) | atomicLoad(&kept_row[li]);
+    if (p.use_mask != 0u) { old |= mask[o]; }
+    let end = p.w - x;
+    if (end < 32u) { old &= (1u << end) - 1u; }
+    let held_here = old | atomicLoad(&own_row[li]);
+    let ramp = atomicLoad(&ramp_row[li]);
+    let m = vec2<u32>(held_here | (one_short & ~ramp), held_here | ramp);
+    marks[o] = old;
+    marks[plane + 2u * o] = m.x;
+    marks[plane + 2u * o + 1u] = m.y;
     if (p.every != 0u) {
-        workgroupBarrier();
-        let y = wid.y * 8u + li / 8u;
-        for (var s = 0u; s < 4u; s++) {
-            let lx = (li % 8u) * 4u + s;
-            let m = (row_marks[li / 8u] >> vec2<u32>(lx)) & vec2<u32>(1u);
-            if (y < p.h && wid.x * 32u + lx < p.w && (m.x != 0u || m.y == 0u)) {
-                ages[y * p.wp + wid.x * 32u + lx] = f16(select(-1.0, p.min_age - 1.0 + f32(m.y), m.x != 0u));
+        for (var lx = 0u; lx < 32u; lx++) {
+            let c = (m >> vec2<u32>(lx)) & vec2<u32>(1u);
+            if (x + lx < p.w && (c.x != 0u || c.y == 0u)) {
+                ages[gid.y * p.wp + x + lx] = f16(select(-1.0, p.min_age - 1.0 + f32(c.y), c.x != 0u));
             }
         }
     }

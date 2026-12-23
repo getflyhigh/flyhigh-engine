@@ -100,7 +100,6 @@ pub fn shader_f32(src: &str) -> String {
 const LOOPS_NEED_THE_GUARD: &[&str] = &[
     "render",
     "render_static",
-    "keep_static_raise",
     "anchor_hold",
     "pick_rows",
     "pick_cols",
