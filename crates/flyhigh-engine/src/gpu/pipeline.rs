@@ -66,7 +66,8 @@ fn held(gx: f32, gy: f32) -> bool {
 }
 
 /// The f32 variant of a shader: tensors are f16 everywhere in the sources, so the type is swapped as a whole word and
-/// `enable f16` dropped; chcopy moves f16 pairs as packed u32 and becomes a `vec2<f32>` copy.
+/// `enable f16` dropped; chcopy moves f16 pairs as packed u32 and becomes a `vec2<f32>` copy, fine_b writes such pairs,
+/// and nothing is rounded to f16 on the way (fine_a, fine_b).
 pub fn shader_f32(src: &str) -> String {
     let src = src.replace("enable f16;", "");
     let (b, mut out, mut i) = (src.as_bytes(), String::with_capacity(src.len()), 0);
@@ -88,6 +89,13 @@ pub fn shader_f32(src: &str) -> String {
             .replace("fn scl(v: u32, s: f32) -> u32 {", "fn scl(v: vec2<f32>, s: f32) -> vec2<f32> {")
             .replace("return pack2x16float(unpack2x16float(v) * s);", "return v * s;");
     }
+    if out.contains("unpack2x16float(pack2x16float(vec2<f32>(v * s, 0.0))).x") {
+        out = out
+            .replace("array<u32>", "array<vec2<f32>>")
+            .replace("unpack2x16float(pack2x16float(vec2<f32>(v * s, 0.0))).x", "v * s")
+            .replace("pack2x16float(", "(");
+    }
+    out = out.replace("quantizeToF16(", "(");
     out
 }
 

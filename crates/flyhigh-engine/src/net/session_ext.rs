@@ -152,7 +152,7 @@ impl SessionExt {
             net,
             resources,
         );
-        if crate::net::fuse::enabled(gpu) {
+        if crate::net::fuse::enabled() {
             crate::net::fuse::fine_input(gpu, &mut plan_pair, &plan_mid, resources.carry.as_mut().map(|c| &mut c.skip));
         }
         if std::env::var_os("FH_NO_POOL").is_none() {

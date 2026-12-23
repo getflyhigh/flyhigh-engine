@@ -961,7 +961,7 @@ fn video_holds_what_realtime_holds_with_the_motion_off_the_maps() {
 fn the_fused_fine_input_gives_the_frames_of_the_steps_it_replaces() {
     let e = engine();
     let gpu = &e.gpu;
-    if !crate::net::fuse::enabled(gpu) {
+    if !crate::net::fuse::enabled() {
         return;
     }
     // precise motion (the shifted input of the direct convolution) and the plain pair stage
