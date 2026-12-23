@@ -21,12 +21,12 @@ it there for us; a report from any such row is welcome.
 | NVIDIA RTX 20 to RTX 50, Vulkan (Linux, Windows) | works | the whole test suite on an RTX 4090 for every release; RTX 2060, 3050, 3060 and 4060 at 0.20; daily use on an RTX 4060 Ti; an RTX 5070 Ti by a contributor |
 | NVIDIA GTX 10 and GTX 16, Vulkan | works | the whole suite of 0.25.0 on a GTX 1060 6GB (no tensor cores, no shader-f16: the f32 kernels); GTX 1060 3GB, 1070, 1660 Super and 1660 Ti at 0.20. What it costs there: [performance.md](performance.md) |
 | NVIDIA on DX12 (Windows) | works | measured below; D3D11 textures shared into the engine in daily use. New in 0.25.0 and run on a software adapter only: the engine by LUID, HDR textures through the D3D11 import |
-| AMD Radeon | not verified natively | in Chrome the extension runs on an RDNA 4 card (a user's log); no native run, and no integrated Radeon (an APU) at all |
+| AMD Radeon | works on one integrated chip | a contributor's laptop with a Radeon 890M, on Vulkan and on DX12: his runs and timings stand behind several merged changes; two of the D3D11 import tests hang there, not looked at yet. In Chrome the extension runs on an RDNA 4 card (a user's log). No desktop Radeon run natively |
 | Intel Arc and integrated Intel | not verified | no run of ours |
 | Apple silicon, Metal | CI only | every GPU test passes on GitHub's macOS runner, a virtual GPU; no real Mac measured. A pair under timestamp queries is not sliced there |
 | Software Vulkan (lavapipe), software DX12 (WARP) | CI only | correct, far too slow to use |
 | Android | runs, far too slow on a TV | built for 32-bit ARM and run on a TV with a Mali-G52 (Android 11, Vulkan 1.1, no timestamp queries, 2026-12-19): it starts and makes frames, at about half a second a source frame on a 640x360 picture with the lightest stage of FlyHighFG2s. Framegen Android ([projects.md](projects.md)) runs the engine on phones; no numbers of ours there |
-| iOS | not built by us | |
+| iOS, native | not built by us | in a browser it works: the next table |
 | OpenGL | not a target | the row in the next table says why |
 
 | Browser | Status | What that rests on |
@@ -34,7 +34,8 @@ it there for us; a report from any such row is welcome.
 | Chrome and Edge on Windows | works | the extension's main target, measured on an RTX 4060 Ti at 240 Hz |
 | Chrome on Linux | works | run for every release on an RTX 4090 (Vulkan underneath) |
 | Firefox 142 and later on Windows | works | the same 240 Hz machine; the extension keeps fixed settings there (no stage search) and no HDR canvas |
-| Firefox on Linux and macOS, Safari, Chrome on macOS, Android and ChromeOS | not verified | |
+| Safari and Chrome on iPhone | works | the web demo run by hand on an iPhone (2026-12-23), in both; every browser on iOS is the same WebKit |
+| Firefox on Linux and macOS, Safari and Chrome on macOS, Chrome on Android and ChromeOS | not verified | |
 
 The tables below are the dated measurements behind the "works" rows.
 
@@ -55,7 +56,8 @@ The tables below are the dated measurements behind the "works" rows.
 | Chrome 156 (Windows, D3D12 underneath) | 2026-11-02 | `portable-f16` (shader-f16, timestamp-query, bgra8unorm-storage, subgroups) | the reference web host: 95 presents/s at Auto from 24 fps anime, no drops, no penalties; the extension's recorded session replays in the tests (`crates/flyhigh-engine/tests/traces/chrome-anime-auto.json`) | all kernels compile in 1.8 s in parallel |
 | Edge | | the same engine as Chrome | not measured separately | |
 | Firefox 159 (Windows) | 2026-11-02 | `portable-f16` (shader-f16, timestamp-query, bgra8unorm-storage; no subgroups) | the reference web host: 97 presents/s at Auto, a minute without a compositor stall (`crates/flyhigh-engine/tests/traces/firefox-refhost-auto.json`) | three host rules, all in the engine or its adapter: presents at least 7 ms apart (the compositor stalls 40 to 90 ms below that; the Pacer option `min_present_interval_ms`), kernels warmed up before playback (pipelines compile serially in the GPU process, 0.1 to 2 s each), an empty submit every millisecond while a readback is pending (mapAsync resolves only on GPU polls, 70 to 100 ms otherwise). `copyExternalImageToTexture` rejects `<video>`: the host blits through `importExternalTexture` |
-| Safari 26 | | | not measured (needs a Mac) | |
+| Safari on iPhone | 2026-12-23 | not recorded | the web demo runs and generates up to the display's 120 Hz, in Safari and in Chrome (WebKit both) | run by hand, no parity run there |
+| Safari on macOS | | | not measured (needs a Mac) | |
 
 ## Interop
 
@@ -68,8 +70,8 @@ The tables below are the dated measurements behind the "works" rows.
 ## Mobile
 
 Android (Vulkan): `cargo build --release -p flyhigh-cli --target armv7-linux-androideabi` with the NDK's clang as the
-linker builds as it is; the one run is the TV in the table above. iOS (Metal) and wasm in mobile browsers: not built by
-us, nothing measured.
+linker builds as it is; the one run is the TV in the table above. iOS (Metal): not built by us. In mobile
+browsers: an iPhone runs the web demo (the browser table above); Chrome on Android is not measured.
 
 ## Reproducing
 

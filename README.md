@@ -149,20 +149,15 @@ Then read the [integration guide](docs/integration.md): presenting and pacing, s
 
 ## Platforms
 
-| | Platform | Backend | Status |
-|---|---|---|---|
-| Browser | Chrome, Edge 120+ | WebGPU | Supported |
-| | Firefox 141+ (Windows) | WebGPU | Supported |
-| | Safari | WebGPU | Untested |
-| Native | Windows | Vulkan | Experimental |
-| | Windows | DX12 | Experimental (the DXC compiler ships in the Windows archive) |
-| | Linux | Vulkan | Experimental |
-| | macOS | Metal | Experimental (CI only) |
+<div align="center">
 
-The browser is the primary target today: Chrome and Firefox are checked by hand on the reference web host (Chrome 156
-and Firefox 159 on 2026-11-02); CI builds the browser module on every change. Native hosts work and are measured, but
-the native pacing for games is still being designed, so they stay experimental until 1.0. The verified matrix with
-dated numbers: [platforms](docs/platforms.md).
+<img src="assets/platforms-light.svg#gh-light-mode-only" alt="Where FlyHigh Engine runs. In the browser through WebGPU: Chrome, Edge and Firefox on Windows are supported, Safari on iPhone works. Native: Windows on DirectX 12 and Linux on Vulkan are supported, Windows on Vulkan and Android work, macOS on Metal passes CI only">
+<img src="assets/platforms-dark.svg#gh-dark-mode-only" alt="Where FlyHigh Engine runs. In the browser through WebGPU: Chrome, Edge and Firefox on Windows are supported, Safari on iPhone works. Native: Windows on DirectX 12 and Linux on Vulkan are supported, Windows on Vulkan and Android work, macOS on Metal passes CI only">
+
+</div>
+
+**Supported**: checked on real hardware for every release, or in daily use. **Works**: run by hand on real hardware.
+**CI only**: passes on a virtual GPU only. What each row rests on, with dates and GPUs: [platforms](docs/platforms.md).
 
 Runs the f16 kernels on GPUs with 16-bit float shaders (`shader-f16`) and the f32 kernels elsewhere; uses tensor
 cores on NVIDIA GPUs where the driver exposes them.
