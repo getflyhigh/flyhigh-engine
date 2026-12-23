@@ -160,10 +160,13 @@ fn pinned(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) 
         if (dg[me].x < 5.0 * PIN_HI) {
             var s1 = 0.0; var s2 = 0.0;
             for (var dy = 0u; dy < 5u; dy++) {
-                for (var dx = 0u; dx < 5u; dx++) {
-                    let v = dg[(lid.y + dy) * 20u + lid.x + dx];
-                    es += v.x; s1 += v.y; s2 += v.y * v.y;
-                }
+                // written out: a loop guard in here is a third of the pass
+                let i = (lid.y + dy) * 20u + lid.x;
+                let v0 = dg[i + 0u]; es += v0.x; s1 += v0.y; s2 += v0.y * v0.y;
+                let v1 = dg[i + 1u]; es += v1.x; s1 += v1.y; s2 += v1.y * v1.y;
+                let v2 = dg[i + 2u]; es += v2.x; s1 += v2.y; s2 += v2.y * v2.y;
+                let v3 = dg[i + 3u]; es += v3.x; s1 += v3.y; s2 += v3.y * v3.y;
+                let v4 = dg[i + 4u]; es += v4.x; s1 += v4.y; s2 += v4.y * v4.y;
             }
             es = es / 25.0;
             let sd = sqrt(max(s2 / 25.0 - (s1 / 25.0) * (s1 / 25.0), 0.0));
