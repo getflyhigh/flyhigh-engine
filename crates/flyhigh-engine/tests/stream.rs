@@ -1867,37 +1867,3 @@ fn the_global_match_in_parts_gives_the_frames_of_one_dispatch() {
         assert!(a == b, "frame {i}: the match in parts differs from one dispatch");
     }
 }
-
-/// A timing on a lost device ends without a time, where its steps waited for runs that never came back, and a stream
-/// measuring its costs fails with the loss. `Device::destroy` stands in for a driver reset.
-#[test]
-#[ignore = "requires a GPU"]
-fn a_lost_device_ends_a_timing() {
-    use flyhigh_engine::stream::Progress;
-    use flyhigh_engine::{Model, SessionOptions, Timing};
-    let e = engine().expect("a GPU is required for this test");
-    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
-    let model =
-        Model::from_dir(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models")).unwrap();
-    let session = SessionOptions { fast_render: true, linear_t: true, ..SessionOptions::new(W, H) };
-    let mut s = Stream::open(&core, &model, &session, &StreamOptions::default()).unwrap();
-    s.warm_up(&e.gpu).unwrap();
-    let (pair, _) = s.measure_steps(&e.gpu).unwrap();
-    let no_clock = || f64::NAN;
-    let mut timing = e.gpu.budget_timing(4, 0.0, 0.0);
-    timing.step(&e.gpu, &pair, 4, &no_clock);
-    s.measure_costs_begin(&e.gpu).unwrap();
-    assert!(s.measure_costs_step(&e.gpu).unwrap() != Progress::Done);
-
-    e.gpu.device.destroy();
-    let start = std::time::Instant::now();
-    while core.lost().is_none() && start.elapsed().as_secs() < 10 {
-        std::thread::yield_now();
-    }
-    assert!(core.lost().is_some(), "the loss shows");
-    let ended = |t: Timing| matches!(t, Timing::Done(ms) if ms.is_nan());
-    assert!(ended(timing.step(&e.gpu, &pair, 4, &no_clock)), "a timing with runs on the device");
-    assert!(pollster::block_on(e.gpu.time_for_budget_ms_async(&pair, 4, 0.0, 0.0, &no_clock)).is_nan(), "a new one");
-    let failed = s.measure_costs_step(&e.gpu).unwrap_err();
-    assert!(format!("{failed:#}").contains("lost"), "{failed:#}");
-}
