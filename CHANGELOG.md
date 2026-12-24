@@ -35,11 +35,18 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
     instead of a tensor element, and the search for change around a pixel takes 32 pixels at once from those words.
     The marks take 0.26 MB at 1080p instead of 4.1 MB (8.3 MB on the f32 path).
   - FH_Anchor's raise pass, 0.1 ms: 64 threads a workgroup, four pixels each, instead of 256.
-  - Static protection on the fast render costs less again, on top of the numbers above, and the picture is the same: the
-    two frames are read once a pair instead of twice, and the pairs a pixel stood still are counted for 32 pixels at a
-    time.
   - FlyHighFG2's global match on a device with shader-f16, 0.1 ms: the keys stay f16 in workgroup memory and a
     thread keeps its query in registers (`gmatch_f16.wgsl`). The f32 path keeps `gmatch.wgsl`.
+- The fast render's pair stage is cheaper again, on top of the numbers above, with the same output, bit for bit:
+  - Static protection reads the two frames once a pair instead of twice, and the pairs a pixel stood still are counted
+    for 32 pixels at a time. FH_Pin's sums are written out without a loop. A source frame at 1080p and x2 with these
+    two, one recorded clip: on a GTX 1060 (f32 tensors) 3.56 ms instead of 4.49 with FlyHighFG2s and 6.25 instead of
+    7.15 with FlyHighFG2, on a GTX 1650 (f16) 2.71 instead of 3.62 and 4.76 instead of 5.67.
+  - FH_Anchor's gradient is written out without a loop, 0.1 ms on the GTX 1060, and the ages that it and the host's mask
+    hold are raised for 32 pixels at a time, 0.17 ms there. Its hold takes its brightness from the pixels the change
+    pass has already read.
+  - The fine block's input is made by the two fused passes on the f32 path too, as with f16 tensors, 0.03 ms on the GTX
+    1060.
 - DX12: the kernels that fill their workgroup memory themselves no longer get wgpu's zero fill of it first
   (`zero_initialize_workgroup_memory`). wgpu's HLSL writes those zeros from one invocation of each workgroup while the
   others wait, which was about three quarters of `tex_down_sep`'s time at 1080p on a Radeon 890M. The 20 kernels are
@@ -51,7 +58,7 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   twice there: a source frame at 854x480 and x2 takes 1.30 ms instead of 1.47 with FlyHighFG2s on a GTX 1660, 2.83
   instead of 3.03 with FlyHighFG2, and with FlyHighFG2 9 MiB more memory. The output is bit-identical.
 - The kernels whose loops are all counted `for` loops are compiled without naga's loop guard (`force_loop_bounding`),
-  the counter that ends a loop that would never end. 25 kernels keep it: the 14 with a loop of any other form, and 11
+  the counter that ends a loop that would never end. 25 kernels keep it: the 13 with a loop of any other form, and 12
   whose sums a compiler rounds differently without it (both lists are in `gpu/pipeline.rs`, with a test that holds
   the first to the kernels' sources). The GPU time for 30 -> 120 fps drops by 5% on an RTX 5070 Ti under Vulkan, and
   by 4 to 5% on a Radeon 890M under Vulkan at 1920x1056 and 1408x800 (856x480 and D3D12 there stay within the noise).
