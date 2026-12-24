@@ -151,6 +151,10 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   the loss (#136).
 - A measurement of a stream's GPU costs, or of a stage for the automatic settings, keeps the best time it has when a
   later batch of runs comes back without times. It used to end with no time at all.
+- With f16 tensors, precise motion at sizes such as 1056x800, 992x800 and 1888x800 (4:3, 5:4 and 21:9 frames) takes
+  over what the network made of a frame as the next pair's first frame, as at the other sizes. There the smallest kept
+  picture holds an odd count of values, and the engine left the whole step out, so the pair stage worked every frame
+  out twice. The frames are the same.
 
 ## [0.26.0] - 2026-12-21
 

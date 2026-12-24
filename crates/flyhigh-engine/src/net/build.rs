@@ -379,7 +379,7 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
         let outlives =
             !cx.keep.is_empty() && (kept(op) || ops.get(i).is_some_and(|next| next["op"] == "add" && kept(next)));
         let _fresh =
-            outlives.then(|| FreshOutput::new(g, output_elements(op, env, cx).map(|n| n as u64 * g.esize() as u64)));
+            outlives.then(|| FreshOutput::new(g, output_elements(op, env, cx).map(|n| g.tensor_bytes(n as usize))));
         // what this op reads, captured before it runs (a carry op may rebind one of these names to its own output)
         let read: Vec<(String, Option<Tensor>)> = ins.iter().map(|n| (n.clone(), env.get(n).cloned())).collect();
         if name != "repeat"
@@ -1034,10 +1034,10 @@ pub(crate) fn build_network_with(
         let mut seen = HashSet::new();
         for (a, b) in &c.pairs {
             let (ta, tb) = (env.get(a)?, env.get(b)?);
-            let size = (ta.n() * gpu.esize()) as u64;
+            let size = gpu.tensor_bytes(ta.n());
             let same = (ta.c, ta.h, ta.w) == (tb.c, tb.h, tb.w) && ta.is_plain() && tb.is_plain();
             let written_before = gpu.reused.borrow().contains(&(Rc::as_ptr(&ta.buf) as usize));
-            if !same || !size.is_multiple_of(4) || Rc::ptr_eq(&ta.buf, &tb.buf) || written_before {
+            if !same || Rc::ptr_eq(&ta.buf, &tb.buf) || written_before {
                 return None;
             }
             if seen.insert(Rc::as_ptr(&ta.buf)) {

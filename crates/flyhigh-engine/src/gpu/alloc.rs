@@ -190,6 +190,10 @@ impl Gpu {
             self.release(b);
         }
     }
+    /// The bytes of a buffer of `n` tensor elements: whole 4-byte words, also for an odd count of f16.
+    pub(crate) fn tensor_bytes(&self, n: usize) -> u64 {
+        ((n * self.esize()) as u64).next_multiple_of(4)
+    }
     pub fn alloc_raw(&self, size: u64) -> Rc<Buffer> {
         // an odd count of f16 elements: a storage binding is a whole number of 4-byte words
         let size = size.next_multiple_of(4);
