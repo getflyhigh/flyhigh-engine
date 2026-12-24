@@ -1,6 +1,6 @@
 enable f16;
 // FH_Anchor, how dense the held contours are around each tile of 4 x 4 cells: a 5 x 5 Gaussian that, with the tiles'
-// own extent and the interpolation between them (anchor_raise.wgsl), is about 10 pixels of a 1080-line frame wide. It
+// own extent and the interpolation between them (keep_static_raise.wgsl), is about 10 pixels of a 1080-line frame wide. It
 // joins an icon's contours into the whole icon and leaves a lone speck too thin to hold.
 struct P { tw: u32, th: u32, _a: u32, _b: u32 };
 @group(0) @binding(0) var<storage, read> tiles: array<f16>;

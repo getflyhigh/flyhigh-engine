@@ -191,12 +191,13 @@ pub struct AnchorEdgesParams {
     pub cell: f32,
     pub k: f32,
 }
-/// anchor_raise.wgsl: the static plane (frame and padded), the tiles of `dense`, frame pixels a plane cell, protecting
-/// age; anchor_hold.wgsl's cells (plane positions a side, 0 without them), their grid (valid and padded), the reach of
-/// the hold into nearly unchanged cells; frame pixels a side of a tile of `dense`.
+/// keep_static_raise.wgsl: the static plane (frame and padded), the tiles of `dense`, frame pixels a plane cell, the
+/// protecting age; FH_Anchor's hold: plane positions a cell (0 without it), its cells (valid and padded) and how many of
+/// them it reaches; frame pixels a tile of `dense`, the planes of the count, whether the host's mask is read, whether
+/// every pixel's age goes out (pan_apply.wgsl reads them).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub struct AnchorRaiseParams {
+pub struct RaiseParams {
     pub w: u32,
     pub h: u32,
     pub wp: u32,
@@ -212,6 +213,10 @@ pub struct AnchorRaiseParams {
     pub hhp: u32,
     pub reach: u32,
     pub tile: f32,
+    pub planes: u32,
+    pub use_mask: u32,
+    pub every: u32,
+    pub _a: u32,
     pub _b: u32,
 }
 /// anchor_hold.wgsl: its grid of cells (valid and padded), the frame, frame pixels a cell and a static plane position,
@@ -246,10 +251,11 @@ pub struct StaticParams {
     pub thr: f32,
     pub min_age: f32,
     pub use_mask: u32,
-    /// keep_static_lock.wgsl: the state's per-pixel planes before its tile locks.
+    /// The state's planes before its tile locks (keep_static_lock.wgsl), or those of its count of unchanged pairs
+    /// (keep_static_age_bits.wgsl).
     pub planes: u32,
     /// The source frame's size and how many of its pixels a side one cell of the plane covers (1, or 2 for the
-    /// half-resolution protection of the fast path: keep_static_change_tex.wgsl, keep_static_age_tex.wgsl).
+    /// half-resolution protection of the fast path: keep_static_change_tex.wgsl, keep_static_age_bits.wgsl).
     pub fw: u32,
     pub fh: u32,
     pub scale: u32,
@@ -281,15 +287,15 @@ impl StaticParams {
     }
 }
 /// keep_static_change_tex.wgsl: `StaticParams`, and FH_Anchor's hold cells (plane positions a side, 0 without the hold)
-/// with their padded row.
+/// with their padded row; `frame`: the first word of frame B's bits; `alone`: whether only those are asked for.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct ChangeParams {
     pub s: StaticParams,
     pub hold: u32,
     pub hwp: u32,
-    pub _a: u32,
-    pub _b: u32,
+    pub frame: u32,
+    pub alone: u32,
 }
 /// near_d.wgsl / near_apply.wgsl
 #[repr(C)]

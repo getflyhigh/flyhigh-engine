@@ -1,7 +1,7 @@
 enable f16;
 // Fast render (option fast_render): render.wgsl from the source textures straight to the output, static folded in
 // sa / sb / sr: linear-t reuse of t = 0.5 maps (option linear_t), 1 / 1 / 1 = as computed; R_t is BGR
-struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, fsx: f32, fsy: f32, min_age: f32, use_static: u32, sa: f32, sb: f32, sr: f32, cubic: u32, decisive: u32, tw: u32, mw: u32, ss: u32, sw: u32, sh: u32, swp: u32, t: f32, cx: f32, cy: f32, gx: f32, gy: f32, _a: u32, _b: u32 };
+struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, fsx: f32, fsy: f32, min_age: f32, use_static: u32, sa: f32, sb: f32, sr: f32, cubic: u32, decisive: u32, levels: u32, mw: u32, ss: u32, sw: u32, sh: u32, swp: u32, t: f32, cx: f32, cy: f32, gx: f32, gy: f32, _a: u32, _b: u32 };
 @group(0) @binding(0) var tex_a: texture_2d<f32>;
 @group(0) @binding(1) var tex_b: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
@@ -11,7 +11,7 @@ struct Par { w: u32, h: u32, wp: u32, hp: u32, hq: u32, wq: u32, fsx: f32, fsy: 
 @group(0) @binding(6) var<storage, read> age: array<f16>;
 @group(0) @binding(7) var dst: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(8) var<uniform> pp: Par;
-@group(0) @binding(9) var<storage, read> tiles: array<f16>;   // age_tiles.wgsl
+@group(0) @binding(9) var<storage, read> marks: array<u32>;   // keep_static_raise.wgsl, its two bits a position from word `levels` on
 @group(0) @binding(10) var<storage, read> smask: array<u32>;   // static_mask_bits.wgsl
 @group(0) @binding(11) var<storage, read> pin: array<u32>;   // pin_stats.wgsl
 @group(0) @binding(12) var<storage, read> photo: array<f32>;   // photo_stats.wgsl
@@ -72,9 +72,16 @@ fn sample_cubic(t: texture_2d<f32>, gx: f32, gy: f32) -> vec3<f32> {
 fn inside(gx: f32, gy: f32) -> f32 {
     return clamp(min(min(gx, f32(pp.w) - 1.0 - gx), min(gy, f32(pp.h) - 1.0 - gy)) + 1.0, 0.0, 1.0);
 }
-// the largest age within a pixel of (x, y), or more: every age read around a position inside the frame is covered
-// the static plane is the frame's pixels or its 2 x 2 cells (ss = 1, the half-resolution protection): x, y in its cells
-fn oldest(x: u32, y: u32) -> f32 { return f32(tiles[(y / 8u) * pp.tw + x / 8u]); }
+// the age at (x, y) of the static plane, the frame's pixels or its 2 x 2 cells (ss = 1, the half-resolution protection):
+// what is further from min_age than the ramp counts as 0
+fn age_at(x: u32, y: u32) -> f32 {
+    let i = pp.levels + 2u * (y * pp.mw + x / 32u);
+    let short = ((marks[i] >> (x % 32u)) & 1u) != 0u;
+    let more = ((marks[i + 1u] >> (x % 32u)) & 1u) != 0u;
+    if (short) { return select(pp.min_age - 1.0, pp.min_age, more); }
+    if (more) { return f32(age[y * pp.swp + x]); }
+    return 0.0;
+}
 fn on_static(gx: f32, gy: f32) -> bool {
     let cx = i32(round(gx)); let cy = i32(round(gy));
     let sx = cx >> pp.ss; let sy = cy >> pp.ss;
@@ -82,10 +89,9 @@ fn on_static(gx: f32, gy: f32) -> bool {
     if (cx >= 0 && cx < i32(pp.w) && cy >= 0 && cy < i32(pp.h)) {
         return ((smask[u32(sy) * pp.mw + u32(sx) / 32u] >> (u32(sx) % 32u)) & 1u) != 0u;
     }
-    if (oldest(u32(clamp(sx, 0, i32(pp.sw) - 1)), u32(clamp(sy, 0, i32(pp.sh) - 1))) < pp.min_age) { return false; }
     for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
         let xx = u32(clamp(sx + dx, 0, i32(pp.sw) - 1)); let yy = u32(clamp(sy + dy, 0, i32(pp.sh) - 1));
-        if (f32(age[yy * pp.swp + xx]) >= pp.min_age) { return true; }
+        if (age_at(xx, yy) >= pp.min_age) { return true; }
     } }
     return false;
 }
@@ -193,11 +199,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             c = mix(c, 0.5 * (textureLoad(tex_a, here, 0).rgb + textureLoad(tex_b, here, 0).rgb), w);
         }
     }
-    // both weights below are zero unless a source stood on a protected pixel or this one is within two pairs of it
-    let sx = x >> pp.ss; let sy = y >> pp.ss;
-    if (pp.use_static != 0u && (raw > 0.0 || oldest(sx, sy) > pp.min_age - 2.0)) {
+    if (pp.use_static != 0u) {
         // age 0 is a pixel that changed in this pair: no share of the mean even at the shortest ramp (frames 1)
-        let ag = f32(age[sy * pp.swp + sx]);
+        let ag = age_at(x >> pp.ss, y >> pp.ss);
         let k = select(0.0, clamp((ag - pp.min_age + 2.0) / 2.0, 0.0, 1.0), ag >= 1.0);
         if (raw > 0.0 || k > 0.0) {
             // mixed by the phase: what FH_Anchor holds shows the world through, which goes on from one source to the other

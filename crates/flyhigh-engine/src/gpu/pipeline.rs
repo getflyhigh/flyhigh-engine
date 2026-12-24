@@ -66,7 +66,8 @@ fn held(gx: f32, gy: f32) -> bool {
 }
 
 /// The f32 variant of a shader: tensors are f16 everywhere in the sources, so the type is swapped as a whole word and
-/// `enable f16` dropped; chcopy moves f16 pairs as packed u32 and becomes a `vec2<f32>` copy.
+/// `enable f16` dropped; chcopy moves f16 pairs as packed u32 and becomes a `vec2<f32>` copy, fine_b writes such pairs,
+/// and nothing is rounded to f16 on the way (fine_a, fine_b).
 pub fn shader_f32(src: &str) -> String {
     let src = src.replace("enable f16;", "");
     let (b, mut out, mut i) = (src.as_bytes(), String::with_capacity(src.len()), 0);
@@ -88,6 +89,13 @@ pub fn shader_f32(src: &str) -> String {
             .replace("fn scl(v: u32, s: f32) -> u32 {", "fn scl(v: vec2<f32>, s: f32) -> vec2<f32> {")
             .replace("return pack2x16float(unpack2x16float(v) * s);", "return v * s;");
     }
+    if out.contains("unpack2x16float(pack2x16float(vec2<f32>(v * s, 0.0))).x") {
+        out = out
+            .replace("array<u32>", "array<vec2<f32>>")
+            .replace("unpack2x16float(pack2x16float(vec2<f32>(v * s, 0.0))).x", "v * s")
+            .replace("pack2x16float(", "(");
+    }
+    out = out.replace("quantizeToF16(", "(");
     out
 }
 
@@ -100,7 +108,6 @@ pub fn shader_f32(src: &str) -> String {
 const LOOPS_NEED_THE_GUARD: &[&str] = &[
     "render",
     "render_static",
-    "anchor_raise",
     "anchor_hold",
     "pick_rows",
     "pick_cols",
@@ -127,6 +134,7 @@ const BITS_NEED_THE_GUARD: &[&str] = &[
     "anchor_edges",
     "convex",
     "keep_static_change_pin",
+    "keep_static_change_pin_hold",
     "photo_stats",
     "near_d",
     "warp_cells",
@@ -142,8 +150,10 @@ const BITS_NEED_THE_GUARD: &[&str] = &[
 /// their tile size.
 const FILLS_ITS_WORKGROUP_MEMORY: &[&str] = &[
     "tex_down_sep",
+    "keep_static_change_tex",
     "keep_static_change_pin",
-    "keep_static_age_tex",
+    "keep_static_change_pin_hold",
+    "keep_static_age_bits",
     "gmatch",
     "photo_stats",
     "tconv",
@@ -226,7 +236,6 @@ const KERNELS: &[&str] = &[
     "anchor_motion",
     "anchor_edges",
     "anchor_spread",
-    "anchor_raise",
     "anchor_hold",
     "photo_stats",
     "pack_maps",
@@ -235,13 +244,15 @@ const KERNELS: &[&str] = &[
     "tex_down_v",
     "tex_down_h",
     "gmatch",
-    "keep_static_age_tex",
+    "keep_static_age_bits",
+    "keep_static_raise",
     "age_tiles",
     "keep_static_age",
     "keep_static_lock",
     "keep_static_change",
     "keep_static_change_tex",
     "keep_static_change_pin",
+    "keep_static_change_pin_hold",
     "keep_static_near",
     "tex_in",
     "tex_out",
@@ -330,23 +341,6 @@ fn kernel_name(name: &str) -> Option<&'static str> {
         .find(|k| *k == name)
 }
 
-/// Static protection's age pass on the fast path. With `ring` its 3 x 3 test reads the workgroup's pixels from workgroup
-/// memory (keep_static_age_ring.wgsl), which a native session takes: the output is the same, with fewer texture reads.
-/// A browser zeroes workgroup memory before every workgroup, and where its WGSL goes through wgpu's HLSL one invocation
-/// writes those zeros while the rest wait, so a browser keeps the test that reads the textures.
-fn age_tex_source(ring: bool) -> String {
-    let src = shader!("keep_static_age_tex.wgsl");
-    if !ring {
-        return src.to_string();
-    }
-    let from_textures = concat!(
-        "fn stage(wid: vec3<u32>, li: u32) {}\n",
-        "fn textured(gid: vec3<u32>, lid: vec3<u32>, t: vec2<i32>, hi: vec2<i32>) -> bool { return textured_at(t, hi); }\n"
-    );
-    assert!(src.contains(from_textures), "keep_static_age_tex.wgsl's test");
-    src.replace(from_textures, shader!("keep_static_age_ring.wgsl"))
-}
-
 /// `kernel_source` for a device on the f32 path (`f32`) or with shader-f16, before `shader_f32` rewrites it. The bindings
 /// are the same in both.
 fn kernel_source_for(name: &str, f32: bool) -> Option<(String, &'static str)> {
@@ -390,7 +384,6 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         "anchor_motion" => plain(shader!("anchor_motion.wgsl"), "main"),
         "anchor_edges" => plain(shader!("anchor_edges.wgsl"), "main"),
         "anchor_spread" => plain(shader!("anchor_spread.wgsl"), "main"),
-        "anchor_raise" => plain(shader!("anchor_raise.wgsl"), "main"),
         "anchor_hold" => plain(shader!("anchor_hold.wgsl"), "main"),
         "photo_stats" => plain(shader!("photo_stats.wgsl"), "main"),
         "pack_maps" => plain(shader!("pack_maps.wgsl"), "main"),
@@ -398,13 +391,20 @@ pub(crate) fn kernel_source(name: &str) -> Option<(String, &'static str)> {
         "tex_down_sep" => plain(shader!("tex_down_sep.wgsl"), "main"),
         "tex_down_h" => plain(shader!("tex_down_h.wgsl"), "main"),
         "tex_down_v" => plain(shader!("tex_down_v.wgsl"), "main"),
-        "keep_static_age_tex" => Some((age_tex_source(cfg!(not(target_arch = "wasm32"))), "main")),
+        "keep_static_age_bits" => plain(shader!("keep_static_age_bits.wgsl"), "main"),
+        "keep_static_raise" => plain(shader!("keep_static_raise.wgsl"), "main"),
         "age_tiles" => plain(shader!("age_tiles.wgsl"), "main"),
         "keep_static_age" => plain(shader!("keep_static_age.wgsl"), "age"),
         "keep_static_lock" => plain(shader!("keep_static_lock.wgsl"), "main"),
         "keep_static_change" => plain(shader!("keep_static_change.wgsl"), "main"),
         "keep_static_change_tex" => plain(shader!("keep_static_change_tex.wgsl"), "main"),
         "keep_static_change_pin" => plain(shader!("keep_static_change_tex.wgsl"), "pinned"),
+        "keep_static_change_pin_hold" => {
+            let (off, on) = ("const PIXEL_CELLS: bool = false;", "const PIXEL_CELLS: bool = true;");
+            let src = shader!("keep_static_change_tex.wgsl");
+            assert!(src.contains(off), "keep_static_change_tex.wgsl changed: update keep_static_change_pin_hold");
+            Some((src.replace(off, on), "pinned"))
+        }
         "keep_static_near" => plain(shader!("keep_static_near.wgsl"), "main"),
         "tex_in" => plain(shader!("tex_in.wgsl"), "main"),
         "tex_out" => plain(shader!("tex_out.wgsl"), "main"),
@@ -778,10 +778,6 @@ mod tests {
                 failed.extend(invalid(name, super::kernel_source_for(name, f32).unwrap(), f32));
             }
         }
-        // the browser's shape of the age pass, which no native session compiles
-        for f32 in [false, true] {
-            failed.extend(invalid("keep_static_age_tex in a browser", (super::age_tex_source(false), "main"), f32));
-        }
         assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 
@@ -792,15 +788,6 @@ mod tests {
         let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(src)));
         let shared = m.global_variables.iter().filter(|(_, g)| g.space == naga::AddressSpace::WorkGroup);
         shared.map(|(_, g)| m.types[g.ty].inner.size(m.to_ctx())).sum()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn the_age_pass_takes_its_ring_only_outside_a_browser() {
-        let (browser, native) = (super::age_tex_source(false), super::age_tex_source(true));
-        assert_eq!(super::kernel_source("keep_static_age_tex").unwrap().0, native);
-        let bytes = |src: &str| workgroup_memory("keep_static_age_tex", src);
-        assert!(bytes(&browser) < 256 && bytes(&native) > 2 * 340 * 4);
     }
 
     // f16 keys only where the device has the type, and either match within WebGPU's default 16 KiB of workgroup memory

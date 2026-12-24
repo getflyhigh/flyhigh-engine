@@ -678,16 +678,22 @@ first still pair. The pair in which the digit changes is still rendered by the n
 The cost follows what is protected rather than the frame. A first pass (`keep_static_change*.wgsl`) compares the two
 sources once and marks the changed pixels and 8 x 8 tiles; `keep_static_near.wgsl` marks the tiles within four tiles of
 a change. The age pass reads the marks instead of the sources and looks for motion around a pixel (at most 32 px, so
-within four tiles) only where a tile near it changed: on a still picture that search was most of the cost. On the fast
-render the marks are a bit a pixel and the search takes 32 pixels at once, joining the shifted words around a row; in a
-native session the flat-colour test reads its 3 x 3 from workgroup memory (`keep_static_age_ring.wgsl`), a pixel a word,
-where a browser, which zeroes that memory first, reads the textures. The lock pass looks at the tiles around once per
-tile, and every tile's largest age comes from the age and lock passes, so the render's tile maxima (`age_tiles.wgsl`)
-read 3 x 3 tiles instead of every age. The frames are the same bit for bit.
+within four tiles) only where a tile near it changed. The lock pass looks at the tiles around once per tile, and every
+tile's largest age comes from the age and lock passes, so the render's tile maxima (`age_tiles.wgsl`) read 3 x 3 tiles
+instead of every age.
+
+The fast render counts the same ages, on bits. Of these passes only the first (`keep_static_change_tex.wgsl`) reads
+the two sources there: beside the change it makes the flat-colour test, on frame B alone, as frame A was the last
+pair's frame B and its bits are still there (`StaticFrames`; where it was not, after a reset or in a pair out of order,
+the pass runs over frame A first). The age pass (`keep_static_age_bits.wgsl`) keeps the counters as planes of bits, one
+a binary digit, and takes 32 pixels of a row at once: the search for change joins the shifted words around a row, a
+count is an addition with carry over the planes, and it stops at `frames`. `keep_static_raise.wgsl` then finds the
+pixels around the locked tiles, adds the host's mask and what FH_Anchor holds, and leaves the render two bits a pixel:
+protected, one pair short of it, or a value from the ramp of FH_Anchor's density, the only ages written as numbers.
 
 On GPUs that cannot afford it per pixel, the fast render runs all of this on cells of 2 x 2 pixels
-(`StaticProtection::cell` 2, a stage `k` auto steps to): a cell changed where any of its four pixels did, the age
-pass's flat-colour test reads the cells' means (one bilinear sample at a cell's centre), its motion search reaches as
+(`StaticProtection::cell` 2, a stage `k` auto steps to): a cell changed where any of its four pixels did, the
+flat-colour test reads the cells' means (one bilinear sample at a cell's centre), its motion search reaches as
 far in pixels, and the render looks up each pixel's cell. A quarter of the positions; what a cell keeps is coarser at
 an overlay's edge, where a pixel of the moving picture next to a held one may be held with it.
 
@@ -708,7 +714,7 @@ contour is held, and then outlasts a pair or two in which the background hides i
 
 An icon is more than its contours: their density, about 10 px wide (`anchor_spread.wgsl`), is what decides, so an icon
 is held as a whole and a lone speck is not. Where it is dense the ages are raised to the protecting one
-(`anchor_raise.wgsl`), and the render does the rest as for any protected pixel: the sources stay in place, mixed by the
+(`keep_static_raise.wgsl`), and the render does the rest as for any protected pixel: the sources stay in place, mixed by the
 phase as the world behind goes on, and no pixel beside them takes its sample from them. A large overlay without contours
 of its own inside (a minimap's turning map) is held along its frame and its marks only.
 
@@ -723,8 +729,8 @@ search above). A pair in which only the value changes does not count against a c
 (under half alike) starts it over, and one in which it is also found where the world went counts two against it: a
 pattern the world moved by its own period, which a mean motion misses now and then, never gathers two pairs. From the
 second such pair a cell whose contours are still in place (70 %) is held, and with it the nearly unchanged cells within
-2 px, the inside of a glyph (8 levels or less in every channel): `anchor_raise.wgsl` raises their ages to the protecting
-one like the dense contours'. Only the held cells keep the samples of what moves past off them: the reach also takes in
+2 px, the inside of a glyph (8 levels or less in every channel): `keep_static_raise.wgsl` raises their ages to the
+protecting one like the dense contours'. Only the held cells keep the samples of what moves past off them: the reach also takes in
 still background beside the contours, through which a scrolling text or a passing object must still be drawn. What a
 moving world matches in place by coincidence it rarely matches again at the same place in the next pair, so the second
 pair keeps it out.

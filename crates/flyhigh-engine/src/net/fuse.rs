@@ -12,13 +12,13 @@ thread_local! {
     pub(crate) static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether plans are fused: the fused kernels pack f16 pairs, and FH_NO_FUSE=1 keeps the steps as built.
-pub(crate) fn enabled(gpu: &Gpu) -> bool {
+/// Whether plans are fused: FH_NO_FUSE=1 keeps the steps as built.
+pub(crate) fn enabled() -> bool {
     #[cfg(test)]
     if OFF.with(std::cell::Cell::get) {
         return false;
     }
-    !gpu.f32_mode && std::env::var_os("FH_NO_FUSE").is_none()
+    std::env::var_os("FH_NO_FUSE").is_none()
 }
 
 /// The fine block's input: four warps (features and images of both frames), two lumas, the SAD volume, the concat and,

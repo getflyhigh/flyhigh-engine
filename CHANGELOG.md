@@ -32,26 +32,32 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   static protection on seven recorded clips, where it took 4.5 to 5.3 ms, and 3.1 ms without it, where it took 3.3 ms.
   What changed, with what each takes off the pair alone on that card:
   - Static protection's age pass on the fast render, 0.1 to 0.5 ms: the change pass marks a changed pixel with a bit
-    instead of a tensor element, the search for change around a pixel takes 32 pixels at once from those words, and the
-    3 x 3 test reads the pixels from workgroup memory, packed into a word each (`keep_static_age_ring.wgsl`). Frames of
-    every format take it, as HDR ones are read through an 8-bit view. The half-resolution protection and a browser
-    session, where workgroup memory is always zeroed first, take the search and keep the test that reads the textures.
+    instead of a tensor element, and the search for change around a pixel takes 32 pixels at once from those words.
     The marks take 0.26 MB at 1080p instead of 4.1 MB (8.3 MB on the f32 path).
   - FH_Anchor's raise pass, 0.1 ms: 64 threads a workgroup, four pixels each, instead of 256.
   - FlyHighFG2's global match on a device with shader-f16, 0.1 ms: the keys stay f16 in workgroup memory and a
     thread keeps its query in registers (`gmatch_f16.wgsl`). The f32 path keeps `gmatch.wgsl`.
+- The fast render's pair stage is cheaper again, on top of the numbers above, with the same output, bit for bit
+  (compared on an RTX 4090 and a GTX 1660). A source frame at 1080p and x2 with static protection on a GTX 1660, one
+  recorded clip: 1.94 ms instead of 2.65 with FlyHighFG2s and 3.51 instead of 4.20 with FlyHighFG2 with f16 tensors,
+  2.13 instead of 2.89 and 4.07 instead of 4.81 with f32 tensors. What changed:
+  - Static protection reads the two frames once a pair instead of twice, and the pairs a pixel stood still are counted
+    for 32 pixels at a time. FH_Pin's sums are written out without a loop.
+  - FH_Anchor's gradient is written out without a loop, and the ages that it and the host's mask hold are raised for
+    32 pixels at a time. Its hold takes its brightness from the pixels the change pass has already read.
+  - The fine block's input is made by the two fused passes on the f32 path too, as with f16 tensors.
 - DX12: the kernels that fill their workgroup memory themselves no longer get wgpu's zero fill of it first
   (`zero_initialize_workgroup_memory`). wgpu's HLSL writes those zeros from one invocation of each workgroup while the
   others wait, which was about three quarters of `tex_down_sep`'s time at 1080p on a Radeon 890M. The 20 kernels are
   listed in `gpu/pipeline.rs` (`tex_down_sep`, `gmatch`, `keep_static_change_pin`, `photo_stats`, the tiled, patch and
   Winograd GEMM convs); the output is bit-identical. Vulkan zeroes natively and does not change; the browser always
-  zeroes. The age pass above fills its workgroup memory too and is on the list.
+  zeroes. Static protection's change and age passes fill theirs too and are on the list.
 - With the fast render, a network at the frame's own size, as frames up to 960 px have, takes over what it made of a
   frame as the next pair's first frame, as a network below the frame's size does. The pair stage worked every frame out
   twice there: a source frame at 854x480 and x2 takes 1.30 ms instead of 1.47 with FlyHighFG2s on a GTX 1660, 2.83
   instead of 3.03 with FlyHighFG2, and with FlyHighFG2 9 MiB more memory. The output is bit-identical.
 - The kernels whose loops are all counted `for` loops are compiled without naga's loop guard (`force_loop_bounding`),
-  the counter that ends a loop that would never end. 25 kernels keep it: the 14 with a loop of any other form, and 11
+  the counter that ends a loop that would never end. 25 kernels keep it: the 13 with a loop of any other form, and 12
   whose sums a compiler rounds differently without it (both lists are in `gpu/pipeline.rs`, with a test that holds
   the first to the kernels' sources). The GPU time for 30 -> 120 fps drops by 5% on an RTX 5070 Ti under Vulkan, and
   by 4 to 5% on a Radeon 890M under Vulkan at 1920x1056 and 1408x800 (856x480 and D3D12 there stay within the noise).
