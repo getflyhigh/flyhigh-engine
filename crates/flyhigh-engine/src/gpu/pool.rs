@@ -332,9 +332,16 @@ pub(crate) fn compact(gpu: &Gpu, pair: &mut [Step], mid: &mut [Step], skip: Opti
             Recipe::Compute { pipe, groups, key, bindings, params, params_buffer, buffers } => {
                 let r = *seen.entry(key).or_insert_with(|| {
                     let buffers: Vec<Buffer> = buffers.into_iter().map(make).collect();
-                    let bg = gpu.rebind(pipe, &bindings, &buffers, params_buffer.as_deref());
-                    rebuilt
-                        .push((bg, Rc::new(StepMeta { bindings, params, params_buffer, buffers, rebindable: true })));
+                    let meta = StepMeta {
+                        bindings,
+                        params,
+                        params_buffer,
+                        buffers,
+                        rebindable: true,
+                        textures: Vec::new(),
+                        sampler: None,
+                    };
+                    rebuilt.push((gpu.rebind(pipe, &meta), Rc::new(meta)));
                     rebuilt.len() - 1
                 });
                 let (bg, meta) = rebuilt[r].clone();

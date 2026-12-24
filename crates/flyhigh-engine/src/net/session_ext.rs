@@ -591,6 +591,36 @@ impl SessionExt {
         }
         s
     }
+    /// `steps` of a pair this session has run already, to run any number of times: what static protection and FH_Anchor
+    /// keep from pair to pair, and what the render reads of it, are copies taken now.
+    pub(crate) fn steps_on_copies(&self, gpu: &Gpu, steps: &[Step]) -> Vec<Step> {
+        let kept = [
+            "static:state",
+            "static:counted",
+            "static:age",
+            "static:tiles",
+            "fast:age",
+            "fast:marks",
+            "fast:smask",
+            "anchor:count",
+            "anchor:hold",
+            "anchor:bits",
+        ];
+        let moved: Vec<_> = kept
+            .iter()
+            .filter_map(|k| self.env.get(*k))
+            .map(|t| (t.buf.clone(), gpu.frame_state(t.buf.size() as usize / gpu.esize())))
+            .collect();
+        let copy = |(from, to): &(Rc<Buffer>, Rc<Buffer>)| Step::Copy {
+            src: from.clone(),
+            so: 0,
+            dst: to.clone(),
+            dof: 0,
+            size: from.size(),
+        };
+        gpu.replay(&moved.iter().map(copy).collect::<Vec<_>>());
+        steps.iter().map(|s| s.on(gpu, &moved)).collect()
+    }
     /// The pair stage; `carried`: frame A is the frame B of the pair this session ran last, its texture unchanged
     /// since, so what the encoder made of it then is taken over instead of computed again (the same values).
     pub fn pair_steps_from(
@@ -1082,7 +1112,8 @@ impl SessionExt {
                         bytemuck::bytes_of(&p),
                         [&*motion.buf, &*count.buf, &**tiles, &pb],
                         None,
-                    ),
+                    )
+                    .reading([a.1, b.1], samp),
                 }
             });
             s.push(clone_step(edges));
@@ -1150,7 +1181,8 @@ impl SessionExt {
                         bytemuck::bytes_of(&p),
                         [&*motion.buf, &**changed, &*held.buf, &*bits.buf, &pb, luma],
                         None,
-                    ),
+                    )
+                    .reading([a.1, b.1], samp),
                 }
             })));
         }

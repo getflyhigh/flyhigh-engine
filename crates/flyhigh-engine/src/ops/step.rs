@@ -16,6 +16,30 @@ impl Step {
         };
         allocs.iter().map(|b| &b.charge).chain(params.map(|p| &p.charge)).chain(copies.into_iter().flatten())
     }
+    /// This step with each buffer of `moved` replaced by the one beside it.
+    pub(crate) fn on(&self, gpu: &Gpu, moved: &[(Rc<Buffer>, Rc<Buffer>)]) -> Step {
+        let to = |b: &Buffer| moved.iter().find(|(from, _)| Rc::ptr_eq(&from.charge, &b.charge)).map(|(_, to)| to);
+        match self {
+            Self::Compute { pipe, groups, meta, .. } if meta.buffers.iter().any(|b| to(b).is_some()) => {
+                let buffers: Vec<Buffer> = meta.buffers.iter().map(|b| to(b).map_or(b, |t| &**t).clone()).collect();
+                let meta = StepMeta {
+                    bindings: meta.bindings.clone(),
+                    params: meta.params.clone(),
+                    params_buffer: meta.params_buffer.clone(),
+                    buffers,
+                    rebindable: meta.rebindable,
+                    textures: meta.textures.clone(),
+                    sampler: meta.sampler.clone(),
+                };
+                Self::Compute { pipe, bg: gpu.rebind(pipe, &meta), groups: *groups, meta: Rc::new(meta) }
+            }
+            Self::Copy { src, so, dst, dof, size } => {
+                let at = |b: &Rc<Buffer>| to(b).unwrap_or(b).clone();
+                Self::Copy { src: at(src), so: *so, dst: at(dst), dof: *dof, size: *size }
+            }
+            _ => clone_step(self),
+        }
+    }
 }
 pub type OpOutput = (Tensor, Vec<Step>);
 
@@ -28,6 +52,17 @@ pub struct StepMeta {
     // the bound buffers in binding order without the uniform; `Gpu::bind` steps can be rebuilt from them
     pub(crate) buffers: Vec<Buffer>,
     pub(crate) rebindable: bool,
+    // a step over the source frames that `Step::on` rebuilds: its views, its sampler
+    pub(crate) textures: Vec<wgpu::TextureView>,
+    pub(crate) sampler: Option<wgpu::Sampler>,
+}
+impl StepMeta {
+    pub(crate) fn reading(self: Rc<Self>, textures: [&wgpu::TextureView; 2], sampler: &wgpu::Sampler) -> Rc<Self> {
+        let mut m = Rc::into_inner(self).expect("just made");
+        m.textures = textures.into_iter().cloned().collect();
+        m.sampler = Some(sampler.clone());
+        Rc::new(m)
+    }
 }
 #[derive(Clone)]
 pub enum Binding {
@@ -48,6 +83,8 @@ pub(crate) fn meta<'a>(
         params_buffer,
         buffers: buffers.into_iter().cloned().collect(),
         rebindable: false,
+        textures: Vec::new(),
+        sampler: None,
     })
 }
 /// One line per step: pipeline, workgroup counts, every binding (buffer size, texture size, sampler, the parameter
@@ -144,24 +181,27 @@ impl Gpu {
                 params_buffer: Some(pb),
                 buffers: ins.iter().copied().chain([out]).chain(extra.iter().copied()).cloned().collect(),
                 rebindable: true,
+                textures: Vec::new(),
+                sampler: None,
             }),
         )
     }
-    pub(crate) fn rebind(
-        &self,
-        pipe: &'static str,
-        bindings: &[Binding],
-        buffers: &[Buffer],
-        params: Option<&Buffer>,
-    ) -> wgpu::BindGroup {
-        let mut next = buffers.iter();
-        let entries: Vec<wgpu::BindGroupEntry> = bindings
+    pub(crate) fn rebind(&self, pipe: &'static str, meta: &StepMeta) -> wgpu::BindGroup {
+        let (mut next, mut textures) = (meta.buffers.iter(), meta.textures.iter());
+        let entries: Vec<wgpu::BindGroupEntry> = meta
+            .bindings
             .iter()
             .enumerate()
             .map(|(i, b)| wgpu::BindGroupEntry {
                 binding: i as u32,
-                resource: match b {
-                    Binding::Params => params.expect("a bound uniform").binding(),
+                resource: match (b, &meta.params_buffer) {
+                    (Binding::Params, Some(p)) => p.binding(),
+                    (Binding::Texture(..), _) => {
+                        wgpu::BindingResource::TextureView(textures.next().expect("a view per texture binding"))
+                    }
+                    (Binding::Sampler, _) => {
+                        wgpu::BindingResource::Sampler(meta.sampler.as_ref().expect("a bound sampler"))
+                    }
                     _ => next.next().expect("a buffer per buffer binding").binding(),
                 },
             })

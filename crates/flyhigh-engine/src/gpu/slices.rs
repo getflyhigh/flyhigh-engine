@@ -58,14 +58,16 @@ pub(crate) fn split_step(gpu: &Gpu, step: &Step, parts: u32) -> Option<Vec<Step>
             let (x0, x1) = (groups.0 * i / n, groups.0 * (i + 1) / n);
             let params = bytemuck::bytes_of(&GmatchParams { x0, ..p }).to_vec();
             let pb = Rc::new(gpu.small(&params)?);
-            let bg = gpu.rebind(pipe, &meta.bindings, &meta.buffers, Some(&pb));
             let meta = StepMeta {
                 bindings: meta.bindings.clone(),
                 params,
                 params_buffer: Some(pb),
                 buffers: meta.buffers.clone(),
                 rebindable: true,
+                textures: Vec::new(),
+                sampler: None,
             };
+            let bg = gpu.rebind(pipe, &meta);
             Some(Step::Compute { pipe, bg, groups: (x1 - x0, groups.1, groups.2), meta: Rc::new(meta) })
         })
         .collect()
