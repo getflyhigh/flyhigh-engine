@@ -35,8 +35,8 @@ pub(crate) struct PlanResources {
     pub(crate) static_state: Option<Rc<Buffer>>,
     /// FH_Anchor's count per cell of its contours (`options::anchor_cell`), shared like `static_state`.
     pub(crate) anchor_count: Option<Rc<Buffer>>,
-    /// FH_Anchor's hold (anchor_hold.wgsl): its count per cell, its bits and its cells' luma, shared the same way.
-    pub(crate) anchor_hold: Option<(Rc<Buffer>, Rc<Buffer>, Rc<Buffer>)>,
+    /// FH_Anchor's hold (anchor_hold.wgsl): its count per cell and its bits, shared the same way.
+    pub(crate) anchor_hold: Option<(Rc<Buffer>, Rc<Buffer>)>,
     pub(crate) mask: Option<Rc<Buffer>>,
     /// The fast render's quarter-cell maps (`pack_maps.wgsl`): the texture and its array view.
     pub(crate) maps: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -1122,13 +1122,13 @@ pub(crate) fn build_network_with(
                     // the hold's cells, a row padded to whole words of bits and the rows to whole workgroups
                     let m = crate::options::hold_cell(hp, wp / swp);
                     let (hwp, hhp) = (swp.div_ceil(m).next_multiple_of(32), shp.div_ceil(m).next_multiple_of(8));
-                    let (count, bits, luma) = resources
+                    let words = |n: u32| gpu.frame_state(n as usize * 4 / gpu.esize());
+                    let (count, bits) = resources
                         .anchor_hold
-                        .get_or_insert_with(|| {
-                            let words = |n: u32| gpu.frame_state(n as usize * 4 / gpu.esize());
-                            (gpu.frame_state((hwp * hhp) as usize), words(hwp / 32 * hhp), words(hwp * hhp))
-                        })
+                        .get_or_insert_with(|| (gpu.frame_state((hwp * hhp) as usize), words(hwp / 32 * hhp)))
                         .clone();
+                    // a session's own: in video the next pair's stage writes one before this pair's is read
+                    let luma = words(hwp * hhp);
                     env.insert("anchor:hold".into(), Tensor { buf: count, c: 1, h: hhp, w: hwp, c0: 0, scale: 1.0 });
                     env.insert(
                         "anchor:bits".into(),
