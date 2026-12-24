@@ -101,6 +101,7 @@ fn dump_ext(e: &Engine, c: &Cfg) -> String {
     net.static_half = c.cell2;
     // the plans with FH_Anchor's hold, which no default asks for
     net.anchor_hold = true;
+    net.anchor_maps = c.fast && c.linear && !e.blob.pair_motion;
     if c.game {
         (net.decisive, net.coherent, net.pin, net.contrail, net.contrail_gate) = (true, true, true, true, true);
     }
@@ -128,7 +129,12 @@ fn dump_ext(e: &Engine, c: &Cfg) -> String {
     let mid = plan_dump(&mid);
     // with linear_t the t-dependent network runs once a pair; the game configs show it
     let network = if c.game && c.linear {
-        format!("# t-dependent network and a frame at t = 0.5\n{}", plan_dump(&s.mid_steps_fast(&e.gpu, a, b, o)))
+        let mut steps = s.mid_steps_fast(&e.gpu, a, b, o);
+        if s.net.anchor_maps {
+            steps = s.mid_map_steps_half(&e.gpu);
+            steps.push(s.render_tex_step(&e.gpu, a, b, o, Some(0.5)));
+        }
+        format!("# t-dependent network and a frame at t = 0.5\n{}", plan_dump(&steps))
     } else {
         String::new()
     };

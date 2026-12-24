@@ -35,8 +35,8 @@ pub(crate) struct PlanResources {
     pub(crate) static_state: Option<Rc<Buffer>>,
     /// FH_Anchor's count per cell of its contours (`options::anchor_cell`), shared like `static_state`.
     pub(crate) anchor_count: Option<Rc<Buffer>>,
-    /// FH_Anchor's hold (anchor_hold.wgsl): its count per cell, its bits and its cells' luma, shared the same way.
-    pub(crate) anchor_hold: Option<(Rc<Buffer>, Rc<Buffer>, Rc<Buffer>)>,
+    /// FH_Anchor's hold (anchor_hold.wgsl): its count per cell and its bits, shared the same way.
+    pub(crate) anchor_hold: Option<(Rc<Buffer>, Rc<Buffer>)>,
     pub(crate) mask: Option<Rc<Buffer>>,
     /// The fast render's quarter-cell maps (`pack_maps.wgsl`): the texture and its array view.
     pub(crate) maps: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -808,6 +808,22 @@ pub fn build_network(
     let (r, env, _deps) = build_network_ex(gpu, blob, ops, a, b, k, t, iw, ih, plan, None, tune, net);
     (r, env)
 }
+fn anchor_motion_step(gpu: &Gpu, f: &Tensor, motion: &Tensor, (wp, hp): (u32, u32), (iwp, ihp): (u32, u32)) -> Step {
+    let p = AnchorMotionParams {
+        h: f.h,
+        w: f.w,
+        c0: f.c0,
+        // 20 pixels of a 1080-line frame
+        step: (20.0 * crate::options::anchor_scale(hp) * f.w as f32 / wp as f32).round().max(1.0) as i32,
+        sx: f.scale * wp as f32 / iwp as f32,
+        sy: f.scale * hp as f32 / ihp as f32,
+        half: u32::from(f.w > motion.w),
+        _a: 0,
+    };
+    let groups = workgroups_2d(motion.w, motion.h, 1);
+    gpu.compute_step("anchor_motion", &[&*f.buf], bytemuck::bytes_of(&p), &motion.buf, groups)
+}
+
 // `plan_mid`: the per-frame stage, re-run per t after `set_t` rewrites the returned buffers
 #[allow(clippy::too_many_arguments)]
 pub fn build_network_ex(
@@ -1088,21 +1104,12 @@ pub(crate) fn build_network_with(
         });
         match f.filter(|f| f.c == 4) {
             Some(f) => {
-                let motion = gpu.frame_state((2 * f.h * f.w) as usize);
-                let p = AnchorMotionParams {
-                    h: f.h,
-                    w: f.w,
-                    c0: f.c0,
-                    // 20 pixels of a 1080-line frame
-                    step: (20.0 * crate::options::anchor_scale(hp) * f.w as f32 / wp as f32).round().max(1.0) as i32,
-                    sx: f.scale * wp as f32 / iwp as f32,
-                    sy: f.scale * hp as f32 / ihp as f32,
-                    _a: 0,
-                    _b: 0,
-                };
-                let groups = workgroups_2d(f.w, f.h, 1);
-                plan.push(gpu.compute_step("anchor_motion", &[&*f.buf], bytemuck::bytes_of(&p), &motion, groups));
-                env.insert("anchor:motion".into(), Tensor { buf: motion, c: 2, h: f.h, w: f.w, c0: 0, scale: 1.0 });
+                let motion =
+                    Tensor { buf: gpu.frame_state((2 * f.h * f.w) as usize), c: 2, h: f.h, w: f.w, c0: 0, scale: 1.0 };
+                if !net.anchor_maps {
+                    plan.push(anchor_motion_step(gpu, &f, &motion, (wp, hp), (iwp, ihp)));
+                }
+                env.insert("anchor:motion".into(), motion);
                 if fast {
                     // as many cells as a frame of the fewest lines these pad to has
                     let c = crate::options::anchor_cell(hp - 31);
@@ -1115,13 +1122,13 @@ pub(crate) fn build_network_with(
                     // the hold's cells, a row padded to whole words of bits and the rows to whole workgroups
                     let m = crate::options::hold_cell(hp, wp / swp);
                     let (hwp, hhp) = (swp.div_ceil(m).next_multiple_of(32), shp.div_ceil(m).next_multiple_of(8));
-                    let (count, bits, luma) = resources
+                    let words = |n: u32| gpu.frame_state(n as usize * 4 / gpu.esize());
+                    let (count, bits) = resources
                         .anchor_hold
-                        .get_or_insert_with(|| {
-                            let words = |n: u32| gpu.frame_state(n as usize * 4 / gpu.esize());
-                            (gpu.frame_state((hwp * hhp) as usize), words(hwp / 32 * hhp), words(hwp * hhp))
-                        })
+                        .get_or_insert_with(|| (gpu.frame_state((hwp * hhp) as usize), words(hwp / 32 * hhp)))
                         .clone();
+                    // a session's own: in video the next pair's stage writes one before this pair's is read
+                    let luma = words(hwp * hhp);
                     env.insert("anchor:hold".into(), Tensor { buf: count, c: 1, h: hhp, w: hwp, c0: 0, scale: 1.0 });
                     env.insert(
                         "anchor:bits".into(),
@@ -1212,6 +1219,9 @@ pub(crate) fn build_network_with(
         }
         let (ftq, vtq, rt) = (&env["fast:ftq"], &env["fast:vtq"], env.get("fast:rt").map_or(&gpu.zero, |t| &t.buf));
         let (hq, wq) = (ftq.h, ftq.w);
+        if let Some(motion) = env.get("anchor:motion").filter(|_| net.anchor_maps) {
+            tail.push(anchor_motion_step(gpu, ftq, motion, (wp, hp), (iwp, ihp)));
+        }
         let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("fh_maps"),
             size: wgpu::Extent3d { width: wq, height: hq, depth_or_array_layers: 2 + u32::from(residual) },

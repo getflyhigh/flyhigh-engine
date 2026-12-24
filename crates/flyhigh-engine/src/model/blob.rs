@@ -12,6 +12,9 @@ pub struct Blob {
     /// meta `lifted_iterations`: the most fine iterations to run on a lifted level, past which the model drifts
     /// instead of refining; 0 = the model has no lifted level (`lifts`); None = no limit
     pub lifted_iterations: Option<u32>,
+    /// meta `pair_motion`: whether the pair's `flow` is the motion between the frames; false = a start the phase head
+    /// adds most of it to, so only the finished maps say how far things moved
+    pub pair_motion: bool,
     /// meta `default_K`: the refinement passes the model is made for; `k` auto runs no more
     pub default_k: Option<u32>,
     /// meta `K_range`: the refinement passes the model accepts; a `k` outside is refused
@@ -48,6 +51,10 @@ impl Blob {
             Some(n) => anyhow::bail!("manifest: meta.vis_classes is {n}, not 3 or 4"),
         };
         let lifted_iterations = uint("lifted_iterations")?;
+        let pair_motion = match &meta["pair_motion"] {
+            Value::Null => true,
+            v => v.as_bool().context("manifest: meta.pair_motion is not true or false")?,
+        };
         let default_k = uint("default_K")?.map(|n| n.clamp(1, 3));
         let k_range = match &meta["K_range"] {
             Value::Null => None,
@@ -59,7 +66,7 @@ impl Blob {
                 }
             }
         };
-        Ok(Blob { bytes, man, render_cubic, vis4, lifted_iterations, default_k, k_range })
+        Ok(Blob { bytes, man, render_cubic, vis4, lifted_iterations, pair_motion, default_k, k_range })
     }
     /// Whether the model has a lifted level: precise motion runs its fine block a second time there.
     pub fn lifts(&self) -> bool {
@@ -98,6 +105,12 @@ mod tests {
     }
 
     #[test]
+    fn pair_motion_comes_from_the_meta() {
+        assert!(!blob(r#"{"pair_motion": false}"#).pair_motion);
+        assert!(blob("{}").pair_motion);
+    }
+
+    #[test]
     fn default_k_comes_from_the_meta() {
         assert_eq!(blob(r#"{"default_K": 1}"#).default_k, Some(1));
         assert_eq!(blob(r#"{"default_K": 7}"#).default_k, Some(3));
@@ -117,6 +130,7 @@ mod tests {
             r#"{"default_K": 1.0}"#,
             r#"{"lifted_iterations": -1}"#,
             r#"{"vis_classes": 5}"#,
+            r#"{"pair_motion": 0}"#,
             r#"{"render_sampling": 2}"#,
             r#"{"K_range": [2, 1]}"#,
             r#"{"K_range": [1, 2, 3]}"#,

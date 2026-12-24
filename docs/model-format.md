@@ -34,6 +34,8 @@ licensed CC BY-NC 4.0 (`models/WEIGHTS_LICENSE.md`).
 - `meta.lifted_iterations`: the most refinements precise motion runs on its 800-line picture with this model; a
   higher `precise_iterations` is lowered to it. 0: the model is made for one level (FlyHighFG2s): a Session, a Stream
   and a Generator leave precise motion out for it whatever the host sets.
+- `meta.pair_motion`: false = the pair's `flow` is a start the phase head adds most of the motion to (FlyHighFG2s), so
+  FH_Anchor reads the motion off the maps of the middle. Absent = `flow` is the motion between the two frames.
 - `meta.default_K`: the refinement passes the model is made for (1 to 3); `k` auto runs no more.
 - `meta.K_range`: `[lo, hi]`, the refinement passes the model accepts (1 <= lo <= hi <= 3); a session, stream or
   generator with a `k` outside is refused.
@@ -116,7 +118,7 @@ and every weight an op reads (the four FiLM weights for `film_mlp`) exists in th
 files with every one of these faults (`crates/flyhigh-engine/tests/models.rs`). The loader also refuses a format version
 other than 1 or 2, a `fill_t` whose `value` is neither `"t"` nor a number, a `render_pix` without `R_t` that does not
 say `classes: 4`, and a manifest whose `vis_classes` disagrees with the graph's `render_pix`. A `meta` key of the
-wrong type (`format_version`, `default_K`, `lifted_iterations`, `vis_classes`, `render_sampling`, `K_range`) is an
+wrong type (`format_version`, `default_K`, `lifted_iterations`, `pair_motion`, `vis_classes`, `render_sampling`, `K_range`) is an
 error, not read as absent.
 
 Attribute values have bounds: `stride` 1 or 2, `avgpool`'s `k` and a numeric `times` 1 to 64, `ch` 1 to 4096, `radius` 0 to 16,

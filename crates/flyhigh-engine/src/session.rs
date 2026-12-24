@@ -630,6 +630,7 @@ impl SessionOptions {
             static_half: s.cell == 2,
             anchor: s.anchor != Anchor::Off && crate::options::anchor_default(),
             anchor_hold: crate::options::anchor_hold_override().unwrap_or(s.anchor == Anchor::Hold),
+            anchor_maps: self.fast_render && self.linear_t && !model.blob().pair_motion,
             vis4: model.blob().vis4,
             frames: self.frames,
             motion_fix: if self.fast_render && self.linear_t {
