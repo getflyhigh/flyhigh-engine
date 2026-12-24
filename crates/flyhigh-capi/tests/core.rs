@@ -162,6 +162,8 @@ fn a_c_host_generates_an_inbetween_through_the_core_and_the_stream() {
     assert!(unsafe { fh_session_mid(s, 0.5, 9) } < 0 && last_error().contains("bad output slot"));
     let n = unsafe { fh_session_report_json(s, json.as_mut_ptr() as *mut c_char, json.len()) };
     assert!(n > 0 && std::str::from_utf8(&json[..n as usize]).unwrap().contains("\"pair_steps\""));
+    let left_out = r#""dropped":[{"option":"blend","needs":["fast_render"]}"#;
+    assert!(std::str::from_utf8(&json[..n as usize]).unwrap().contains(left_out), "the exact render names FH_V1");
     unsafe { fh_session_destroy(s) };
 
     let sto = fh_stream_options_default();

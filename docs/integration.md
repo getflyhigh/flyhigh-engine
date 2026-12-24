@@ -35,7 +35,7 @@ at the model and stage the last warm-up kept; with `EngineOptions::tune_cache` s
 Two session options correct what the network cannot see on its reduced picture, on the fast render with `linear_t`
 (both are left out elsewhere, and on frames of 128 lines or fewer; HDR frames give them the 8-bit views the network
 reads). Both are off by default: they cost GPU time on every pair, also where they change nothing. The stream's report
-says whether each runs.
+says whether each runs, and its `dropped` what is missing for one that was asked for and does not.
 
 - FH_Crosswind (`crosswind`, the same word in C, the browser and Python): rows alike that scroll by more than a row a
   frame, as a list, a document, a chat, code or credits do, come out of the network as rows sliding the wrong way in

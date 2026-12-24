@@ -168,7 +168,7 @@ impl SessionExt {
             (samp, ftq.scale * wp as f32 / iwp as f32, ftq.scale * hp as f32 / ihp as f32)
         });
         let motion_fix = match (&fast, resources.maps.is_some(), net.motion_fix) {
-            (Some((_, fsx, fsy)), true, level) if level != 0 && MotionFix::fits((w, h)) => {
+            (Some((_, fsx, fsy)), true, level) if level != 0 && crate::net::motion_fix::fits((w, h)) => {
                 let (ftq, residual) = (&env["fast:ftq"], env.contains_key("fast:rt"));
                 Some(MotionFix::new(gpu, level, (w, h), (wp, hp), (ftq.w, ftq.h), (*fsx, *fsy), residual))
             }
@@ -1139,7 +1139,7 @@ impl SessionExt {
         }
     }
 
-    /// `NetOpts::motion_fix` in effect: 0 on a frame the stage does not fit (`MotionFix::fits`).
+    /// `NetOpts::motion_fix` in effect: 0 on a frame the stage does not fit (`motion_fix::fits`).
     pub fn motion_fix(&self) -> u32 {
         self.motion_fix.as_ref().map_or(0, |o| o.level)
     }

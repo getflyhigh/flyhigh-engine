@@ -566,7 +566,8 @@ class Session:
     blend=None|"fh_v1"|"decisive"|"soft", pin=None, contrail=None|"mouse"|"on"|"off", crosswind=None, vernier=None,
     tune=None, frames=None|{"format": "rgba8"|"rgba16float"|"rgb10a2", "encoding": "srgb"|"linear"|"pq", "sdr_white",
     "headroom"}); None keeps the library's default (FH_NEAR / FH_PRECISE / FH_BLEND / FH_PIN / FH_CONTRAIL /
-    FH_CROSSWIND / FH_VERNIER in the environment). HDR frames are written and read as their texels: 8 bytes a pixel for
+    FH_CROSSWIND / FH_VERNIER in the environment). An option that needs another one is left out without it:
+    report()["dropped"] lists each with what it needs. HDR frames are written and read as their texels: 8 bytes a pixel for
     rgba16float (half floats, numpy float16), 4 for rgb10a2."""
 
     def __init__(self, engine: Engine, model: Model, width: int, height: int, **options):

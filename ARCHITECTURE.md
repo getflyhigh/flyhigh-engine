@@ -460,7 +460,8 @@ An option is declared once, as a field of its layer's options struct (`EngineOpt
 that into `OptionInfo`; a field without a doc comment does not compile. `flyhigh-dev options-doc` writes
 [docs/options.md](docs/options.md) from it and CI fails when the file is stale; rustdoc shows the same text.
 `validate()` names the field and the reason; dependencies between options (cadence needs repair at least 1, linear t
-needs the fast render, tensor cores need f16) are resolved there and the resolution is reported, not silent. Pacer
+needs the fast render, tensor cores need f16) are resolved there and the resolution is reported, not silent: `dropped` in the session's and the stream's report names each option
+that was on and is left out, with what it needs. Pacer
 options may change live (`set_options`); Session and Stream options rebuild the object.
 
 Each layer reports what it did: `engine.report()` (kernels compiled, autotune entries, memory),

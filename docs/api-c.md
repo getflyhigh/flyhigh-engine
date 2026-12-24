@@ -91,7 +91,12 @@ fh_session_read_rgba(s, out, rgba, 1920 * 1080 * 4);           // waits for the 
   of range fails `fh_session_create` with the field named in `fh_last_error`.
 - `fh_session_pair_timed` / `fh_session_mid_timed` give GPU milliseconds from timestamp queries (1 measured, 0 none
   on this device). `fh_session_warm_up` compiles every kernel before the first real frame. `fh_session_generate` is
-  `pair` and `mid` in one call. `fh_session_report_json`: sizes, plan steps, slots.
+  `pair` and `mid` in one call. `fh_session_report_json`: sizes, plan steps, slots, and
+  `dropped`: the options that were on and are left out, each with what it needs, as
+  `{"option":"vernier","needs":["linear_t"]}`. The session is created all the same. `needs` holds other options by the
+  names of [options.md](options.md) (`fast_render`; `fast_render off`, `mode realtime`), or what the frame or the model
+  must be. `blend`, `pin` and `static_protection.anchor` are on by default, so a session without `fast_render`
+  lists them; the default `contrail` is not listed. `fh_stream_report_json` has the same list; what an auto setting gave up for the budget is not in it.
 
 ## Pacer recording
 

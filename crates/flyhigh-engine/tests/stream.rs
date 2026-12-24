@@ -1612,6 +1612,51 @@ fn the_report_says_which_render_decisions_are_in_effect() {
     let model = Model::from_dir(&models.join("flyhighfg2")).unwrap();
     let session = flyhigh_engine::Session::new(&core, &model, &fast).unwrap().report();
     assert!(!session.contrail, "a Core session cannot tell which pair came before");
+    assert!(session.dropped.is_empty(), "{:?}", session.dropped);
+}
+
+/// An option that needs another one is left out with its name and what it needs in the report, by a session and a
+/// stream alike, and what the report names is what does not run.
+#[test]
+#[ignore = "requires a GPU"]
+fn the_report_names_the_options_that_are_left_out() {
+    use flyhigh_engine::{Dropped, Internal, Model, Session, SessionOptions};
+    let e = engine().expect("a GPU is required for this test");
+    let core = flyhigh_engine::Engine::from_shared(e.gpu.clone());
+    let models = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("models");
+    let model = Model::from_dir(&models.join("flyhighfg2s")).unwrap();
+    let asked = SessionOptions {
+        internal: Internal::Size(352, 160),
+        fast_render: true,
+        crosswind: true,
+        vernier: true,
+        nearest_source: true,
+        ..SessionOptions::new(704, 320)
+    };
+    let needs = |list: &[Dropped], option: &str| {
+        list.iter()
+            .find(|d| d.option == option)
+            .map(|d| d.needs.iter().map(String::as_str).collect::<Vec<_>>().join("+"))
+    };
+    let realtime = StreamOptions { inputs: 0, outputs: 0, ..Default::default() };
+    for linear_t in [false, true] {
+        let o = SessionOptions { linear_t, ..asked.clone() };
+        let s = Session::new(&core, &model, &o).unwrap().report();
+        let st = Stream::open(&core, &model, &o, &realtime).unwrap().report();
+        assert_eq!((s.crosswind, s.vernier, st.crosswind, st.vernier), (linear_t, linear_t, linear_t, linear_t));
+        for list in [&s.dropped, &st.dropped] {
+            let want = (!linear_t).then(|| "linear_t".to_string());
+            assert_eq!((needs(list, "crosswind"), needs(list, "vernier")), (want.clone(), want), "{list:?}");
+            assert_eq!(needs(list, "nearest_source").as_deref(), Some("fast_render off"));
+        }
+        assert!(!s.nearest_source);
+    }
+    let video = StreamOptions { mode: Mode::Video, ..realtime.clone() };
+    let r = Stream::open(&core, &model, &asked, &video).unwrap().report();
+    assert!(!r.pin && needs(&r.dropped, "pin").as_deref() == Some("mode realtime"), "{:?}", r.dropped);
+    let cadence = StreamOptions { cadence: true, ..realtime };
+    let r = Stream::open(&core, &model, &asked, &cadence).unwrap().report();
+    assert!(!r.cadence && needs(&r.dropped, "cadence").as_deref() == Some("mode video"), "{:?}", r.dropped);
 }
 
 /// What `gpu_times` tells a host a source frame costs, its pair and (factor - 1) in-betweens, is what the GPU spends

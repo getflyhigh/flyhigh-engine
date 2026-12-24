@@ -68,7 +68,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub use gpu::dxc::ShaderCompiler;
 pub use model::{Model, ModelInfo};
 pub use session::{
-    Anchor, Blend, Contrail, Internal, PreciseMotion, RenderSampling, Session, SessionOptions, SessionReport,
+    Anchor, Blend, Contrail, Dropped, Internal, PreciseMotion, RenderSampling, Session, SessionOptions, SessionReport,
     StaticProtection,
 };
 
