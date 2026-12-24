@@ -37,16 +37,15 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   - FH_Anchor's raise pass, 0.1 ms: 64 threads a workgroup, four pixels each, instead of 256.
   - FlyHighFG2's global match on a device with shader-f16, 0.1 ms: the keys stay f16 in workgroup memory and a
     thread keeps its query in registers (`gmatch_f16.wgsl`). The f32 path keeps `gmatch.wgsl`.
-- The fast render's pair stage is cheaper again, on top of the numbers above, with the same output, bit for bit:
+- The fast render's pair stage is cheaper again, on top of the numbers above, with the same output, bit for bit
+  (compared on an RTX 4090 and a GTX 1660). A source frame at 1080p and x2 with static protection on a GTX 1660, one
+  recorded clip: 1.94 ms instead of 2.65 with FlyHighFG2s and 3.51 instead of 4.20 with FlyHighFG2 with f16 tensors,
+  2.13 instead of 2.89 and 4.07 instead of 4.81 with f32 tensors. What changed:
   - Static protection reads the two frames once a pair instead of twice, and the pairs a pixel stood still are counted
-    for 32 pixels at a time. FH_Pin's sums are written out without a loop. A source frame at 1080p and x2 with these
-    two, one recorded clip: on a GTX 1060 (f32 tensors) 3.56 ms instead of 4.49 with FlyHighFG2s and 6.25 instead of
-    7.15 with FlyHighFG2, on a GTX 1650 (f16) 2.71 instead of 3.62 and 4.76 instead of 5.67.
-  - FH_Anchor's gradient is written out without a loop, 0.1 ms on the GTX 1060, and the ages that it and the host's mask
-    hold are raised for 32 pixels at a time, 0.17 ms there. Its hold takes its brightness from the pixels the change
-    pass has already read.
-  - The fine block's input is made by the two fused passes on the f32 path too, as with f16 tensors, 0.03 ms on the GTX
-    1060.
+    for 32 pixels at a time. FH_Pin's sums are written out without a loop.
+  - FH_Anchor's gradient is written out without a loop, and the ages that it and the host's mask hold are raised for
+    32 pixels at a time. Its hold takes its brightness from the pixels the change pass has already read.
+  - The fine block's input is made by the two fused passes on the f32 path too, as with f16 tensors.
 - DX12: the kernels that fill their workgroup memory themselves no longer get wgpu's zero fill of it first
   (`zero_initialize_workgroup_memory`). wgpu's HLSL writes those zeros from one invocation of each workgroup while the
   others wait, which was about three quarters of `tex_down_sep`'s time at 1080p on a Radeon 890M. The 20 kernels are
