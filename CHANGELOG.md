@@ -164,7 +164,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 - With f16 tensors, precise motion at sizes such as 1056x800, 992x800 and 1888x800 (4:3, 5:4 and 21:9 frames) takes
   over what the network made of a frame as the next pair's first frame, as at the other sizes. There the smallest kept
   picture holds an odd count of values, and the engine left the whole step out, so the pair stage worked every frame
-  out twice. The frames are the same.
+  out twice. The frames are the same on an RTX 4090, the card they were compared on. With `repair` on, one run of the
+  fine block fewer is fused at these sizes, and that was not compared on other cards.
 
 ## [0.26.0] - 2026-12-21
 
