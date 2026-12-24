@@ -5,6 +5,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+### Added
+
+- The session's and the stream's report have `dropped`: the options that were on and are left out because they need
+  something else, each with what it needs (`vernier` needs `linear_t`, `nearest_source` needs `fast_render` off).
+  Until now the report said that such an option does not run and not why. Nothing that was accepted is refused.
+
 ### Changed
 
 - A generated frame of the fast render is cheaper, and its picture is not bit-identical to before. The render alone,

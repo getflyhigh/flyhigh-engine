@@ -168,6 +168,8 @@ int          fh_session_import_d3d11(FhSession* session, const FhEngine* engine,
  * created with D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE; the slot, or -1. D3D11 reads it after the
  * engine wrote it: fh_vk_signal on a fence from fh_d3d11_fence_import, then ID3D11DeviceContext4::Wait. */
 int          fh_session_import_output_d3d11(FhSession* session, const FhEngine* engine, intptr_t handle, uint32_t width, uint32_t height);
+/* The report as JSON. Its "dropped" lists the options that were on and are left out, as {"option", "needs": [..]}: FH_V1
+ * without fast_render, FH_Vernier without linear_t. fh_stream_report_json has the same. */
 int          fh_session_report_json(const FhSession* session, char* buf, size_t cap);
 
 typedef struct FhStreamOptions {

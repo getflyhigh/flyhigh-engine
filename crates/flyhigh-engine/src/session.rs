@@ -541,6 +541,60 @@ impl SessionOptions {
         Ok(())
     }
 
+    /// What these options ask for and cannot have together, on this frame size and in this `host`.
+    pub(crate) fn dropped(&self, host: &Host) -> Vec<Dropped> {
+        let mut out = Vec::new();
+        let mut drop = |option: &str, needs: &[Option<&str>]| {
+            let needs: Vec<String> = needs.iter().flatten().map(|n| n.to_string()).collect();
+            if !needs.is_empty() {
+                out.push(Dropped { option: option.into(), needs });
+            }
+        };
+        let fast = match (self.fast_render, host.cadence) {
+            (false, _) => Some("fast_render"),
+            (true, true) => Some("cadence off"),
+            (true, false) => None,
+        };
+        let realtime = host.video.then_some("mode realtime");
+        if self.fast_render {
+            drop("fast_render", &[fast]);
+        }
+        if self.linear_t {
+            drop("linear_t", &[fast]);
+        }
+        match self.blend {
+            Blend::FhV1 => drop("blend", &[fast, realtime]),
+            Blend::Decisive => drop("blend", &[realtime]),
+            Blend::Soft => {}
+        }
+        if self.pin {
+            drop("pin", &[fast, realtime]);
+        }
+        if self.static_protection.is_some_and(|s| s.anchor != Anchor::Off) {
+            drop("static_protection.anchor", &[fast]);
+        }
+        if self.contrail == Contrail::On {
+            let stream = host.core.then_some("a stream");
+            drop("contrail", &[stream, realtime, (!host.bends).then_some("a model that bends the motion path")]);
+        }
+        let linear = (!self.linear_t).then_some("linear_t");
+        let lines = (!crate::net::motion_fix::fits((self.width, self.height)))
+            .then_some("a frame above 128 px on the short side");
+        for (option, on) in [("crosswind", self.crosswind), ("vernier", self.vernier)] {
+            if on {
+                drop(option, &[fast, linear, lines]);
+            }
+        }
+        if self.nearest_source {
+            drop("nearest_source", &[fast.is_none().then_some("fast_render off")]);
+        }
+        if self.precise_motion != PreciseMotion::Off {
+            let long = (!self.precise()).then_some("a frame above 960 px on the long side");
+            drop("precise_motion", &[long, (!host.lifts).then_some("a model with a lifted level")]);
+        }
+        out
+    }
+
     pub(crate) fn net_opts(&self, model: &Model) -> NetOpts {
         let s = self.static_protection.unwrap_or_default();
         let iterations = self.resolved_precise_iterations();
@@ -643,6 +697,30 @@ impl SessionOptions {
     }
 }
 
+/// An option that was asked for and does not run, with everything it lacks (`SessionReport::dropped`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dropped {
+    /// The option's name in [docs/options.md](https://github.com/getflyhigh/flyhigh-engine/blob/main/docs/options.md).
+    pub option: String,
+    /// Other options by their names ("fast_render", "linear_t"), with the value where it is not on ("mode realtime",
+    /// "cadence off"), or what the frame or the model must be.
+    pub needs: Vec<String>,
+}
+
+/// Where session options run, for `SessionOptions::dropped`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Host {
+    /// A Session on its own, no Stream around it.
+    pub core: bool,
+    pub video: bool,
+    /// Cadence re-timing in effect: it draws from the exact render.
+    pub cadence: bool,
+    /// The model has a lifted level (`Blob::lifts`).
+    pub lifts: bool,
+    /// The model has the plane of phases FH_Contrail bends.
+    pub bends: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SessionReport {
     pub width: u32,
@@ -677,6 +755,9 @@ pub struct SessionReport {
     pub crosswind: bool,
     /// FH_Vernier runs: `vernier`, as `crosswind`
     pub vernier: bool,
+    /// The options that were on and are left out, and what each needs; empty when everything asked for runs. `blend`,
+    /// `pin` and the anchor of static protection are on by default, so the exact render names them. `contrail` is named for `On` only.
+    pub dropped: Vec<Dropped>,
 }
 
 pub struct Session {
@@ -689,12 +770,15 @@ pub struct Session {
     pair: Cell<Option<(usize, usize)>>,
     /// linear_t or `SessionExt::renders_middle`: the t = 0.5 maps of the current pair are computed.
     half_done: Cell<bool>,
+    dropped: Vec<Dropped>,
     _release: Release,
 }
 
 impl Session {
     pub fn new(engine: &Engine, model: &Model, opts: &SessionOptions) -> Result<Session> {
         opts.validate()?;
+        let lifts = model.blob().lifts();
+        let dropped = opts.dropped(&Host { core: true, video: false, cadence: false, lifts, bends: true });
         let opts = &opts.for_model(model.blob());
         let gpu = engine.shared();
         let (iw, ih) = opts.internal_size();
@@ -723,6 +807,7 @@ impl Session {
             k,
             pair: Cell::new(None),
             half_done: Cell::new(false),
+            dropped,
         })
     }
 
@@ -1066,6 +1151,7 @@ impl Session {
             frames: self.ext.hdr.as_ref().map(|h| h.report()),
             crosswind: self.ext.motion_fix() & 1 != 0,
             vernier: self.ext.motion_fix() & 2 != 0,
+            dropped: self.dropped.clone(),
         }
     }
 }
@@ -1146,6 +1232,72 @@ mod tests {
             slow.tiers().iter().all(|t| !t.static_half),
             "the full-resolution render keeps its per-pixel protection"
         );
+    }
+
+    #[test]
+    fn what_is_left_out_names_what_it_needs() {
+        let core = Host { core: true, video: false, cadence: false, lifts: true, bends: true };
+        let stream = Host { core: false, ..core };
+        let names = |o: &SessionOptions, host: &Host| {
+            let list = o.dropped(host);
+            list.into_iter().map(|d| format!("{}: {}", d.option, d.needs.join(", "))).collect::<Vec<_>>()
+        };
+        let exact = SessionOptions {
+            static_protection: None,
+            blend: Blend::FhV1,
+            pin: true,
+            crosswind: false,
+            vernier: false,
+            contrail: Contrail::Mouse,
+            nearest_source: false,
+            precise_motion: PreciseMotion::Off,
+            ..SessionOptions::new(1920, 1080)
+        };
+        assert_eq!(
+            names(&exact, &core),
+            ["blend: fast_render", "pin: fast_render"],
+            "FH_V1 and FH_Pin on the exact render"
+        );
+        let fast = SessionOptions { fast_render: true, ..exact.clone() };
+        assert!(names(&fast, &core).is_empty() && names(&fast, &stream).is_empty());
+        let soft = SessionOptions { blend: Blend::Soft, pin: false, ..exact };
+        assert!(names(&soft, &core).is_empty());
+
+        let both = SessionOptions { crosswind: true, vernier: true, ..soft.clone() };
+        assert_eq!(names(&both, &core), ["crosswind: fast_render, linear_t", "vernier: fast_render, linear_t"]);
+        let one = SessionOptions { fast_render: true, ..both.clone() };
+        assert_eq!(names(&one, &core), ["crosswind: linear_t", "vernier: linear_t"]);
+        let runs = SessionOptions { linear_t: true, ..one };
+        assert!(names(&runs, &core).is_empty());
+        let small = SessionOptions { width: 640, height: 128, ..runs.clone() };
+        assert_eq!(names(&small, &core)[0], "crosswind: a frame above 128 px on the short side");
+        let cadence = Host { video: true, cadence: true, ..stream };
+        assert_eq!(
+            names(&runs, &cadence),
+            ["fast_render: cadence off", "linear_t: cadence off", "crosswind: cadence off", "vernier: cadence off"]
+        );
+
+        let near = SessionOptions { nearest_source: true, ..soft.clone() };
+        assert!(names(&near, &core).is_empty(), "the exact render has the regions");
+        let near = SessionOptions { fast_render: true, ..near };
+        assert_eq!(names(&near, &core), ["nearest_source: fast_render off"]);
+        assert!(!names(&near, &cadence).contains(&"nearest_source: fast_render off".into()), "cadence renders exactly");
+
+        let held = SessionOptions { static_protection: Some(Default::default()), ..soft.clone() };
+        assert_eq!(names(&held, &core), ["static_protection.anchor: fast_render"]);
+        let bent = SessionOptions { contrail: Contrail::On, ..soft.clone() };
+        assert_eq!(names(&bent, &core), ["contrail: a stream"]);
+        assert!(names(&bent, &stream).is_empty());
+        assert_eq!(names(&bent, &Host { bends: false, ..stream }), ["contrail: a model that bends the motion path"]);
+        let video = Host { video: true, ..stream };
+        assert_eq!(names(&bent, &video), ["contrail: mode realtime"]);
+        assert_eq!(names(&fast, &video), ["blend: mode realtime", "pin: mode realtime"]);
+
+        let precise = SessionOptions { precise_motion: PreciseMotion::On, ..soft };
+        assert!(names(&precise, &core).is_empty());
+        assert_eq!(names(&precise, &Host { lifts: false, ..core }), ["precise_motion: a model with a lifted level"]);
+        let small = SessionOptions { width: 960, height: 540, ..precise };
+        assert_eq!(names(&small, &core), ["precise_motion: a frame above 960 px on the long side"]);
     }
 
     #[test]

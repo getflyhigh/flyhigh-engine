@@ -81,7 +81,9 @@ its texels ([integration](integration.md#hdr-frames)). An extended-range `rgba16
 source)` (Firefox rejects `<video>` sources: blit through `importExternalTexture` into `inputTexture(slot)` there),
 `writeRgba(slot, bytes)`, `writeMask(bytes)` (the protection mask, one byte per pixel), `pair(a, b)`, `mid(t, out)`,
 `generate(a, b, t, out)`, `await readRgba(out)`, `warmUp()` (compile every kernel before the first real frame; await
-`device.queue.onSubmittedWorkDone()` after it), `report()`. `await pairTimed(a, b)` and `await midTimed(t, out)` run
+`device.queue.onSubmittedWorkDone()` after it), `report()`. The session's and the stream's report hold `dropped`: the
+options that were on and are left out, as `{ option: 'vernier', needs: ['linear_t'] }`, in the names of
+[options.md](options.md). `await pairTimed(a, b)` and `await midTimed(t, out)` run
 the stage and resolve with its GPU milliseconds from timestamp queries (`null` on a device without them): the numbers
 a host feeds the Pacer's `costSample`, and the way to measure the engine in a page.
 

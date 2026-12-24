@@ -59,7 +59,8 @@ let rgba = s.read_rgba(out)?.block(engine.gpu())?;            // or present s.ou
   (the protection mask of `protection_mask`, one byte per pixel), `read_rgba`
   (a `Readback<Vec<u8>>`: native `block(gpu)`, browser `finish().await`), `pair(a, b)`, `mid(t, out)`,
   `generate(a, b, t, out)`, `pair_timed` / `mid_timed` (GPU ms from timestamp queries), `warm_up` (compile every
-  kernel before the first real frame), `report()`. For a host that keeps its frames in its own ring, `pair_views` /
+  kernel before the first real frame), `report()` (its `dropped`, as the stream's, lists the options that were on and are
+  left out, with what each needs: `Dropped { option, needs }`). For a host that keeps its frames in its own ring, `pair_views` /
   `mid_views` take `(id, &TextureView)` pairs; the view behind an id must never change. `add_input_texture(texture)`
   makes a texture the host owns an input slot (the frame size, rgba8 or bgra8, sampleable; HDR frames the session's
   format); on Windows `interop::d3d11_shared_texture(&engine, handle, &SharedTexture::rgba8(w, h))` (HDR frames:

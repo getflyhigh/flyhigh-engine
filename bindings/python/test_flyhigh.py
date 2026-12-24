@@ -114,6 +114,7 @@ def main():
             assert bytes(own) == s.read(out), "read_into gives the frame read() gives"
             r = s.report()
             assert (r["width"], r["height"], r["inputs"], r["outputs"]) == (W, H, 2, 1), r
+            assert {"option": "blend", "needs": ["fast_render"]} in r["dropped"], r["dropped"]
             print("session timed: pair", s.pair_timed(a, b), "ms, mid", s.mid_timed(0.5, out), "ms")
             try:
                 s.mid(0.5, 7)

@@ -203,6 +203,7 @@ public:
         return detail::check(fh_session_mid_timed(h_.get(), t, out, &ms), "fh_session_mid_timed") == 1 ? ms : -1.0;
     }
     void warmUp() { detail::check(fh_session_warm_up(h_.get()), "fh_session_warm_up"); }
+    /// JSON; "dropped" lists the options that are left out and what each needs.
     std::string report() const {
         return detail::json([&](char* b, size_t n) { return fh_session_report_json(h_.get(), b, n); }, "fh_session_report_json");
     }
@@ -321,6 +322,7 @@ public:
                  uint64_t value = 0) const {
         detail::check(fh_stream_copy_out(h_.get(), e_, out, b, bytesPerRow, signal, value), "fh_stream_copy_out");
     }
+    /// JSON; "dropped" as in Session::report.
     std::string report() const {
         return detail::json([&](char* b, size_t n) { return fh_stream_report_json(h_.get(), b, n); }, "fh_stream_report_json");
     }

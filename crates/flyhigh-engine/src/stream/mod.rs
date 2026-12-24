@@ -254,6 +254,10 @@ pub struct StreamReport {
     /// HDR frames: their format and encoding as the stream runs them (`SessionOptions::frames`); none for rgba8
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frames: Option<crate::FramesReport>,
+    /// The options that were on and are left out, and what each needs (`SessionReport::dropped`); with `mode` and
+    /// `cadence` among them. What an auto setting gave up for `precise_budget_ms` is not here: the fields above say it.
+    #[serde(default)]
+    pub dropped: Vec<crate::Dropped>,
 }
 
 /// The GPU times `Stream::gpu_times` has back: the latest pair stage's and in-between's milliseconds (None until the
@@ -429,6 +433,8 @@ pub struct Stream {
     costs: Costs,
     /// the place of the running model in the ladder (`open_ladder`) and its name
     model: (usize, String),
+    /// the session options as the host gave them and whether the first model has a lifted level (`open_ladder`)
+    asked: Option<(SessionOptions, bool)>,
     stepping: Option<Stepping>,
     _release: Release,
 }
@@ -570,6 +576,7 @@ impl Stream {
             cost_key: String::new(),
             costs: Costs::default(),
             model: (0, String::new()),
+            asked: None,
             stepping: None,
             _release: Release::new(gpu),
         })
@@ -608,6 +615,7 @@ impl Stream {
         };
         let cost_keys: Vec<String> = models.iter().map(|model| cost_key(model, session, opts)).collect();
         stream.model = (m, models[m].info().name.clone());
+        stream.asked = Some((SessionOptions { tune: None, ..session.clone() }, models[0].blob().lifts()));
         stream.cost_key = cost_keys[m].clone();
         let fps = if session.source_fps > 0.0 { session.source_fps } else { 60.0 };
         let budget_ms = session.precise_budget_ms * 60.0 / fps;
@@ -1600,6 +1608,23 @@ impl Stream {
         &self.counters
     }
 
+    fn dropped(&self) -> Vec<crate::Dropped> {
+        let video = self.opts.mode == Mode::Video;
+        let host = |lifts| crate::session::Host {
+            core: false,
+            video,
+            cadence: self.gen.cadence(),
+            lifts,
+            // FH_Contrail runs in realtime only, so video mode cannot tell what the model has
+            bends: video || self.gen.sess[0].contrail_bends(),
+        };
+        let mut dropped = self.asked.as_ref().map_or_else(Vec::new, |(o, lifts)| o.dropped(&host(*lifts)));
+        if self.opts.cadence && !video {
+            dropped.push(crate::Dropped { option: "cadence".into(), needs: vec!["mode video".into()] });
+        }
+        dropped
+    }
+
     pub fn report(&self) -> StreamReport {
         let o = &self.gen.opts;
         StreamReport {
@@ -1643,6 +1668,7 @@ impl Stream {
             slice_costs: self.gen.step_costs_known(),
             costs: Costs { bytes: self.gen.bytes(), ..self.costs },
             frames: self.gen.frames_report(),
+            dropped: self.dropped(),
         }
     }
 }

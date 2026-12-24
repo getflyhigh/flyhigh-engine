@@ -135,12 +135,12 @@ enum R<'a> {
     Buf(&'a Buffer),
 }
 
-impl MotionFix {
-    /// Whether a frame holds the stage: its quarter grid has room for a region whose votes decide.
-    pub(crate) fn fits(frame: (u32, u32)) -> bool {
-        frame.0.min(frame.1).div_ceil(2 * scale(frame)).div_ceil(2) > 2 * REGION
-    }
+/// Whether a frame holds the stage: its quarter grid has room for a region whose votes decide.
+pub(crate) fn fits(frame: (u32, u32)) -> bool {
+    frame.0.min(frame.1).div_ceil(2 * scale(frame)).div_ceil(2) > 2 * REGION
+}
 
+impl MotionFix {
     /// `level`: bit 0 FH_Crosswind, bit 1 FH_Vernier. `frame` and `padded` in pixels, `grid` the maps'
     /// size, `fs` the maps' motion in frame pixels, `residual` whether they have that layer.
     pub(crate) fn new(

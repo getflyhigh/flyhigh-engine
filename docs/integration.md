@@ -35,7 +35,7 @@ at the model and stage the last warm-up kept; with `EngineOptions::tune_cache` s
 Two session options correct what the network cannot see on its reduced picture, on the fast render with `linear_t`
 (both are left out elsewhere, and on frames of 128 lines or fewer; HDR frames give them the 8-bit views the network
 reads). Both are off by default: they cost GPU time on every pair, also where they change nothing. The stream's report
-says whether each runs.
+says whether each runs, and its `dropped` what is missing for one that was asked for and does not.
 
 - FH_Crosswind (`crosswind`, the same word in C, the browser and Python): rows alike that scroll by more than a row a
   frame, as a list, a document, a chat, code or credits do, come out of the network as rows sliding the wrong way in
@@ -55,6 +55,29 @@ source frame at x2 from 6.0 to 7.4 ms. They are for GPUs with time to spare. The
 they keep both on and may run a cheaper stage of the network to make room for them. Memory: about 32 MB at 1080p and
 4K, 14 at 720p, and 5.2 MB a source slot (2.3 at 720p). `FH_CROSSWIND=1` and `FH_VERNIER=1` in the environment turn
 them on for a host that does not set them.
+
+## What to draw after the engine
+
+The engine gives each pixel one motion. A pattern that stands on the display while the picture moves behind it needs
+two: scan lines, a CRT or LED mask, halftone dots, dither. The engine then moves the pattern with the picture or blends
+it away, and the pattern is weaker in the generated frames than in the source frames, which shows as flicker. Film
+grain that is new on every frame has no motion at all, and a title or a menu in the way hides the picture the engine
+needs.
+
+So give the engine the picture alone, and draw these over every frame it hands back, source frames and generated ones
+alike:
+
+- scan lines, CRT and LED filters, halftone, dither, mosaic;
+- film grain and noise, new for every frame shown;
+- titles, subtitles, menus and the host's own overlays, at the output's rate.
+
+An emulator or a player with a filter chain runs the engine between the decoded picture and the filters. A filter that
+changes the size runs after it too, which also makes the engine's frames smaller and cheaper.
+
+`protection_mask` does not replace this. It keeps places: a masked pixel is not interpolated at all, so a mask over the
+whole frame would stop the picture as well. It is for an overlay that is already in the frame and whose place the host
+knows. A host that captures finished frames and cannot get the picture without the pattern has no option for it: turn
+the filter off in the source and draw it in the host.
 
 ## Realtime or video mode
 
@@ -428,4 +451,5 @@ Keep the engine on the same `GPUDevice` / `wgpu::Device` as your presentation so
 | the first build takes seconds | the autotune at a new size: persist it (`tune_cache` natively, the `tune` option in the browser) or turn `autotune` off |
 | fences or window grids wobble during camera pans | `repair` is 0 (the default); use 1, or 2 for drawn content |
 | anime characters stutter while the background pans smoothly | animation on twos: use video mode with `cadence` |
+| scan lines, a CRT mask or a dot pattern flickers, bends or fades in the generated frames | it was drawn before the engine; draw it over the engine's frames ([What to draw after the engine](#what-to-draw-after-the-engine)) |
 | a HUD or subtitles are dragged along with the motion | turn on `static_protection`, or paint the host's `protection_mask` |
