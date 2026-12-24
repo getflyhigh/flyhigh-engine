@@ -906,7 +906,8 @@ fn video_holds_what_realtime_holds_with_the_motion_off_the_maps() {
     let gpu = &e.gpu;
     for (hold, half) in [(false, false), (true, false), (true, true)] {
         let build = |mode: TexMode| {
-            let mut o = TexOptions { mode, anchor: true, anchor_hold: hold, static_half: half, ..TexOptions::new(W, H) };
+            let mut o =
+                TexOptions { mode, anchor: true, anchor_hold: hold, static_half: half, ..TexOptions::new(W, H) };
             (o.iw, o.ih, o.fast_render, o.linear_t, o.static_frames) = (128, 96, true, true, 3);
             (o.blend, o.contrail, o.pin) = (crate::Blend::Soft, crate::Contrail::Off, false);
             let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
