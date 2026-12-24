@@ -452,6 +452,14 @@ impl SessionExt {
                 .or_insert_with(|| gpu.tex_in_step(view, if is_b { &self.b } else { &self.a }, self.w, self.h)),
         )
     }
+    /// The network's picture of a frame on the fast render: scaled down, or as it is at the frame's own size.
+    fn input_steps(&self, gpu: &Gpu, (slot, view): (usize, &wgpu::TextureView), is_b: bool) -> Vec<Step> {
+        if self.env.contains_key("fast:ai") {
+            self.tex_down_cached(gpu, slot, view, is_b)
+        } else {
+            vec![self.tex_in_cached(gpu, slot, view, is_b)]
+        }
+    }
     fn tex_down_cached(&self, gpu: &Gpu, slot: usize, view: &wgpu::TextureView, is_b: bool) -> Vec<Step> {
         let mut c = self.down_steps.borrow_mut();
         let steps = c.entry((slot, is_b)).or_insert_with(|| {
@@ -597,7 +605,7 @@ impl SessionExt {
         if let Some(c) = self.carry.as_ref().filter(|_| carried) {
             // the copies go first: they read frame B's buffers before this pair writes them
             s.extend(c.copies.iter().map(clone_step));
-            s.extend(self.tex_down_cached(gpu, b.0, b.1, true));
+            s.extend(self.input_steps(gpu, b, true));
             self.age_step(gpu, a, b, true, &mut s);
             self.pin_step(gpu, a, b, &mut s);
             self.photo_step(gpu, a, b, &mut s);
@@ -607,13 +615,8 @@ impl SessionExt {
             return s;
         }
         if self.fast.is_some() {
-            if self.env.contains_key("fast:ai") {
-                s.extend(self.tex_down_cached(gpu, a.0, a.1, false));
-                s.extend(self.tex_down_cached(gpu, b.0, b.1, true));
-            } else {
-                s.push(self.tex_in_cached(gpu, a.0, a.1, false));
-                s.push(self.tex_in_cached(gpu, b.0, b.1, true));
-            }
+            s.extend(self.input_steps(gpu, a, false));
+            s.extend(self.input_steps(gpu, b, true));
             self.age_step(gpu, a, b, true, &mut s);
             self.pin_step(gpu, a, b, &mut s);
             self.photo_step(gpu, a, b, &mut s);

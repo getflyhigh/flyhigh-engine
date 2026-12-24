@@ -46,6 +46,10 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   listed in `gpu/pipeline.rs` (`tex_down_sep`, `gmatch`, `keep_static_change_pin`, `photo_stats`, the tiled, patch and
   Winograd GEMM convs); the output is bit-identical. Vulkan zeroes natively and does not change; the browser always
   zeroes. The age pass above fills its workgroup memory too and is on the list.
+- With the fast render, a network at the frame's own size, as frames up to 960 px have, takes over what it made of a
+  frame as the next pair's first frame, as a network below the frame's size does. The pair stage worked every frame out
+  twice there: a source frame at 854x480 and x2 takes 1.30 ms instead of 1.47 with FlyHighFG2s on a GTX 1660, 2.83
+  instead of 3.03 with FlyHighFG2, and with FlyHighFG2 9 MiB more memory. The output is bit-identical.
 - The kernels whose loops are all counted `for` loops are compiled without naga's loop guard (`force_loop_bounding`),
   the counter that ends a loop that would never end. 25 kernels keep it: the 14 with a loop of any other form, and 11
   whose sums a compiler rounds differently without it (both lists are in `gpu/pipeline.rs`, with a test that holds
@@ -160,7 +164,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 - With f16 tensors, precise motion at sizes such as 1056x800, 992x800 and 1888x800 (4:3, 5:4 and 21:9 frames) takes
   over what the network made of a frame as the next pair's first frame, as at the other sizes. There the smallest kept
   picture holds an odd count of values, and the engine left the whole step out, so the pair stage worked every frame
-  out twice. The frames are the same.
+  out twice. The frames are the same on an RTX 4090, the card they were compared on. With `repair` on, one run of the
+  fine block fewer is fused at these sizes, and that was not compared on other cards.
 
 ## [0.26.0] - 2026-12-21
 
