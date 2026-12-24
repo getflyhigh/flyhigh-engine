@@ -1003,8 +1003,15 @@ pub(crate) fn build_network_with(
     // frame carry needs a private arena (a shared workspace hands one buffer to several sessions)
     // and inputs the session fills itself, so that frame A's input step is its own to leave out
     let private = gpu.workspace.borrow().is_none() && std::env::var_os("FH_NO_CARRY").is_none();
-    let carry = (fast && plan_mid.is_some() && private)
-        .then(|| crate::model::graph::frame_carry(&body[..ms], body[ms..].iter().chain(rop)));
+    // at the frame's own size precise motion and the repair would then have other runs of the fine block fused, which
+    // round differently on some GPUs
+    let own_size = !internal && cascaded.is_none() && net.repair == 0;
+    let carry = (net.fast_render && (internal || own_size) && plan_mid.is_some() && private).then(|| {
+        // at the frame's own size the picture is as large as the frame, and nothing reads it: the fast render, which
+        // stands in for `rop`, reads the source textures
+        let picture = fast;
+        crate::model::graph::frame_carry(&body[..ms], body[ms..].iter().chain(rop.filter(|_| picture)), picture)
+    });
     if let Some(c) = &carry {
         cx.keep = c.pairs.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect();
         cx.fresh = c.pairs.iter().map(|(a, _)| a.clone()).collect();

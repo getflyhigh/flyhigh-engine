@@ -468,8 +468,9 @@ pub(crate) struct FrameCarry {
 }
 
 /// Frame B of one pair is frame A of the next, so what the encoder made of it can be taken over. Twins
-/// are found by structure (the same ops and attributes down to the frame), not by name.
-pub(crate) fn frame_carry<'a>(pair: &[Value], rest: impl Iterator<Item = &'a Value>) -> FrameCarry {
+/// are found by structure (the same ops and attributes down to the frame), not by name. `picture`: the picture of
+/// frame A is taken over even when no op in `pair` or `rest` reads it.
+pub(crate) fn frame_carry<'a>(pair: &[Value], rest: impl Iterator<Item = &'a Value>, picture: bool) -> FrameCarry {
     use std::collections::HashSet;
     fn all_outs(ops: &[Value], f: &mut dyn FnMut(String)) {
         for o in ops {
@@ -521,7 +522,7 @@ pub(crate) fn frame_carry<'a>(pair: &[Value], rest: impl Iterator<Item = &'a Val
         op["op"] != "repeat" && !outs.is_empty() && outs.iter().all(|o| twin(o).is_some())
     };
     let skip: HashSet<String> = pair.iter().filter(|o| own(o)).flat_map(|o| names(o, "out")).collect();
-    let mut read_elsewhere: Vec<String> = vec!["A".into()];
+    let mut read_elsewhere: Vec<String> = picture.then(|| "A".into()).into_iter().collect();
     let mut note = |op: &Value, n: String| {
         if (n == "A" || skip.contains(&n)) && !own(op) && !read_elsewhere.contains(&n) {
             read_elsewhere.push(n);

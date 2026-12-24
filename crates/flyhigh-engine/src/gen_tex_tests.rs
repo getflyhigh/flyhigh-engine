@@ -711,6 +711,48 @@ fn a_removed_slot_leaves_fh_crosswind_its_planes() {
 
 #[test]
 #[ignore = "requires a GPU"]
+fn a_network_at_the_frames_own_size_carries_frames_over() {
+    let models = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../models"));
+    // 340 lines are padded to 352
+    let cases = [("", 640, 340), ("flyhighfg2", 640, 340), ("flyhighfg2s", 640, 340)];
+    for (model, w, h) in cases {
+        let e = Engine::load(&models.join(model)).unwrap();
+        let gpu = &e.gpu;
+        let build = || {
+            // FH_Contrail starts anew with a pair that is not carried
+            let mut o = TexOptions { contrail: crate::Contrail::Off, ..TexOptions::new(w, h) };
+            (o.iw, o.ih, o.fast_render, o.linear_t, o.static_frames) = (w, h, true, true, 1);
+            let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+            for _ in 0..3 {
+                g.add_input(gpu);
+            }
+            g.add_output(gpu);
+            g
+        };
+        let (mut carried, mut fresh) = (build(), build());
+        assert!(carried.sess[0].carries(), "{model} {w}x{h}");
+        for i in 0..7 {
+            let rgba = pan_picture(w, h, 7 * (i * i) as u32);
+            for g in [&mut carried, &mut fresh] {
+                write(gpu, g, i % 3, &rgba);
+                if i == 4 {
+                    g.push_slot_idle(gpu, i % 3).unwrap();
+                } else {
+                    g.push_slot(gpu, i % 3).unwrap();
+                }
+            }
+            fresh.encoded = None;
+            if i > 0 && i != 4 {
+                assert!(carried.generate(gpu, 0.5, 0).unwrap() && fresh.generate(gpu, 0.5, 0).unwrap());
+                let same = pixels(gpu, &carried.outs[0].0) == pixels(gpu, &fresh.outs[0].0);
+                assert!(same, "{model} {w}x{h} pair {i}: the frames differ");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU"]
 fn the_timed_pair_is_a_source_frame_without_its_in_betweens() {
     let e = engine();
     let gpu = &e.gpu;
