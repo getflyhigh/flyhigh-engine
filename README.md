@@ -271,6 +271,17 @@ Which one to run where is in [models/README.md](models/README.md). The weights a
 BY-NC 4.0 (see `models/WEIGHTS_LICENSE.md`), not under the code's Apache 2.0 licence. Another checkpoint in the same
 format loads the same way ([model format](docs/model-format.md)).
 
+<div align="center">
+
+<img src="assets/divider-light.svg#gh-light-mode-only" alt="">
+<img src="assets/divider-dark.svg#gh-dark-mode-only" alt="">
+
+https://github.com/user-attachments/assets/57b95699-bbd2-462c-b1d6-9fb3504eb739
+
+<sup>Full quality intro: [1080p, 60 fps, 58 MB](https://github.com/getflyhigh/flyhigh-engine/releases/download/media/flyhigh-engine-intro-1080p60.mp4)</sup>
+
+</div>
+
 ## Acknowledgments
 
 <div align="center">
