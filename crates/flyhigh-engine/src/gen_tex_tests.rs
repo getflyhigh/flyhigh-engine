@@ -1031,6 +1031,52 @@ fn timing_a_pair_again_keeps_its_bend() {
     assert!(mae < 0.05, "the frame after the timing run differs by {mae:.3}");
 }
 
+#[test]
+#[ignore = "requires a GPU"]
+fn timing_a_pair_leaves_the_later_frames_alone() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/flyhighfg2s");
+    let e = Engine::load(&dir).unwrap();
+    let gpu = &e.gpu;
+    let frames = |mode: TexMode, fast: bool, timed: bool| {
+        let mut o = TexOptions { mode, anchor_hold: true, ..TexOptions::new(W, H) };
+        (o.iw, o.ih, o.fast_render, o.linear_t, o.static_frames) = (128, 96, fast, fast, 5);
+        let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+        for _ in 0..4 {
+            g.add_input(gpu);
+        }
+        g.add_output(gpu);
+        g.add_output(gpu);
+        let mut made = Vec::new();
+        for i in 0..7u32 {
+            let slot = (i % 4) as usize;
+            write(gpu, &g, slot, &overlay_pan(14 + i));
+            let ready = g.push_slot(gpu, slot).unwrap().ready;
+            // before a pair's frames in either session of video, and between them
+            if timed && (i == 3 || i == 4) {
+                gpu.replay(&g.last_pair_steps(gpu).unwrap());
+            }
+            for t in [0.5, 0.25].into_iter().filter(|_| ready) {
+                assert!(g.generate(gpu, t, 0).unwrap());
+                made.push(fingerprint(gpu, &g.outs[0].0));
+                if timed && i == 4 {
+                    gpu.replay(&g.last_pair_steps(gpu).unwrap());
+                    gpu.replay(&g.last_mid_steps(gpu, 1).unwrap());
+                }
+            }
+        }
+        made
+    };
+    let mut differ = Vec::new();
+    for mode in [TexMode::Realtime, TexMode::Video] {
+        for fast in [true, false] {
+            if frames(mode, fast, true) != frames(mode, fast, false) {
+                differ.push(format!("{mode:?}, fast render {fast}"));
+            }
+        }
+    }
+    assert!(differ.is_empty(), "the frames differ: {differ:?}");
+}
+
 /// The middle of the last pair of a pan whose source frames stand at `pans` px, on FlyHighFG2s.
 fn fg2s_middle(e: &Engine, contrail: crate::Contrail, pans: &[u32]) -> Vec<u8> {
     let gpu = &e.gpu;

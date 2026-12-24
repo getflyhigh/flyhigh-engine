@@ -620,8 +620,16 @@ impl GenTex {
         }
         steps
     }
-    /// The last pair's stage again, for its GPU time (`SessionExt::pair_rerun_steps`).
-    fn last_pair_rerun(&self, gpu: &Gpu) -> Option<Vec<Step>> {
+    /// The session that ran the newest pair.
+    fn newest(&self) -> usize {
+        match self.opts.mode {
+            TexMode::Realtime => 0,
+            TexMode::Video => self.order[2],
+        }
+    }
+    /// The last pair's stage again, for its GPU time (`SessionExt::pair_rerun_steps`), with `maps` the work once a pair
+    /// before its first in-between. The frames made after it has run are those made without it.
+    fn last_pair_rerun(&self, gpu: &Gpu, maps: bool) -> Option<Vec<Step>> {
         self.flush_slices();
         let n = self.slots.len();
         if n < 2 {
@@ -629,11 +637,16 @@ impl GenTex {
         }
         let (a, b) = (self.slots[n - 2], self.slots[n - 1]);
         let (a, b) = ((a, &self.ins[a].1), (b, &self.ins[b].1));
-        let mut steps = self.sess[0].pair_rerun_steps(gpu, a, b);
+        let sn = self.newest();
+        let s = &self.sess[sn];
+        let mut steps = s.pair_rerun_steps(gpu, a, b);
         if let Some(pan) = &self.pan {
-            pan.borrow_mut().search(gpu, 0, a, b, &mut steps);
+            pan.borrow_mut().search(gpu, sn, a, b, &mut steps);
         }
-        Some(steps)
+        if maps && ((s.is_fast() && self.opts.linear_t) || (!s.is_fast() && s.renders_middle())) {
+            steps.extend(s.mid_map_steps_half(gpu));
+        }
+        Some(s.steps_on_copies(gpu, &steps))
     }
 
     fn repair_pan(&self, gpu: &Gpu, steps: &mut Vec<Step>, pair: usize, slots: (usize, usize), out: usize, t: f32) {
@@ -937,7 +950,8 @@ impl GenTex {
             return None;
         }
         self.flush_slices();
-        let s = &self.sess[0];
+        let sn = self.newest();
+        let s = &self.sess[sn];
         let (sa, sb) = (self.slots[self.slots.len() - 2], self.slots[self.slots.len() - 1]);
         let (a, b, o) = ((sa, &self.ins[sa].1), (sb, &self.ins[sb].1), (out, &self.outs[out].1));
         let mut steps = if s.is_fast() && self.opts.linear_t {
@@ -947,7 +961,7 @@ impl GenTex {
         } else {
             s.mid_steps(gpu, out, o.1)
         };
-        self.repair_pan(gpu, &mut steps, 0, (sa, sb), out, 0.5);
+        self.repair_pan(gpu, &mut steps, sn, (sa, sb), out, 0.5);
         Some(steps)
     }
     /// The input and output slots of `other`, a generator of the same frame size: a rebuilt generator keeps the
@@ -994,12 +1008,7 @@ impl GenTex {
     /// t-dependent network at the middle with linear_t or `SessionExt::renders_middle`, with the stage of
     /// `NetOpts::motion_fix`), to run again for its GPU time; None before two pushes.
     pub fn last_pair_steps(&self, gpu: &Gpu) -> Option<Vec<Step>> {
-        let mut steps = self.last_pair_rerun(gpu)?;
-        let s = &self.sess[0];
-        if (s.is_fast() && self.opts.linear_t) || (!s.is_fast() && s.renders_middle()) {
-            steps.extend(s.mid_map_steps_half(gpu));
-        }
-        Some(steps)
+        self.last_pair_rerun(gpu, true)
     }
 
     /// What a source frame costs over the last two frames pushed, to run again for its GPU time: the pair stage, the
@@ -1011,13 +1020,10 @@ impl GenTex {
             return None;
         }
         let (sa, sb) = (self.slots[n - 2], self.slots[n - 1]);
-        let mut steps = self.last_pair_rerun(gpu)?;
+        let mut steps = self.last_pair_rerun(gpu, true)?;
         let s = &self.sess[0];
         let (a, b, o) = ((sa, &self.ins[sa].1), (sb, &self.ins[sb].1), (out, &self.outs[out].1));
         let linear = s.is_fast() && self.opts.linear_t;
-        if linear || (!s.is_fast() && s.renders_middle()) {
-            steps.extend(s.mid_map_steps_half(gpu));
-        }
         if !linear {
             s.set_t(gpu, 0.5);
         }
@@ -1040,7 +1046,7 @@ impl GenTex {
         if self.opts.mode != TexMode::Realtime || self.slots.len() < 2 {
             return None;
         }
-        Some(gpu.gpu_time_ms_n(&self.last_pair_rerun(gpu)?, 3))
+        Some(gpu.gpu_time_ms_n(&self.last_pair_rerun(gpu, false)?, 3))
     }
     /// The fast render's camera correction of the frames generated from now on: the shift to the camera of the
     /// frame's moment (x, y) and the camera's image motion from A to B (frame pixels); zeros for none.

@@ -74,6 +74,11 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - FlyHighFG2s with static protection on the fast render with `linear_t`: half-transparent parts of a HUD (icons, text)
   were seldom recognised and moved with the world in the generated frames. They now mostly stay in place.
+- Timing a pair while frames are made (`GenTex::last_pair_steps`, `Stream::pair_cost_ms`, `Stream::precise_probe`)
+  changed the generated frames after it. With static protection the timed run counted the pair again, so parts of the
+  picture were held as still too early. In video mode, with any settings, it could also run over the pair whose frames
+  were still to be made. The frames are now the same with and without the call, however often its steps run. The timed
+  run works on copies of what static protection remembers, made once a call and outside the measured time.
 - Windows: a host that freed `flyhigh.dll` after a call that reaches the GPU crashed, most easily with
   `LoadLibrary`, `fh_adapters_json`, `FreeLibrary` at start-up. wgpu's GL backend destroys its hidden window on a
   thread of its own after the instance is dropped, so the window procedure ran in a library already unloaded
