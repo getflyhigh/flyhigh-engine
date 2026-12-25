@@ -133,7 +133,7 @@ host's choice, `uneven_source`:
 - `Even` puts such a source on an even grid, in Auto and in the exact modes alike, and sizes the delay for the wait
   for a pair's second frame, all but the longest of them: the motion keeps the game's own pace and the screen seldom
   stands, for about half a source interval to a whole one more delay. Auto takes the grid where its own factors
-  generate, and goes back to them after some five seconds of even frames.
+  generate, and goes back to them after ten to twenty seconds of even frames.
 
 On that grid the delay never passes `delay_max_ms`. A pair whose second frame comes too late for it gets the
 in-betweens there is still time for, or none: its second frame is then shown as it comes. The Pacer stays on the grid; a
@@ -177,8 +177,7 @@ host cannot tell whether a game holds a limiter, so it passes the capture times 
 while the frame times wander the Pacer takes the arrival of the frame before as each frame's moment, while they are even
 (a limiter, vsync) the timestamp itself, moving between the two over ten frames. After frames the host missed
 (`skipped`) the frame before is not known: `Even` takes the gap's average interval in its place, `Fast` the timestamp
-itself. With `Even` the picture then steps with
-the screen, for more delay: in the synthetic game above (`arrival_timestamps_show_an_uneven_game_at_its_own_moments`)
+itself. With `Even` the picture then steps with the screen, for more delay: in the synthetic game above (`arrival_timestamps_show_an_uneven_game_at_its_own_moments`)
 its step strays from the game's own by 0.1 ms instead of 1.5 on 240 Hz, 0.0 with the host passing the arrival of the
 frame before itself. With `Fast` the steps stray less as well, but the frames come about an
 interval later against those times, and the delay grows by that much or the screen stands more often. Frames that come
@@ -235,6 +234,9 @@ measured GPU costs; present what it says and generate what it asks for ([ARCHITE
 - A host that can present between ticks (tearing, or a variable refresh rate) calls `pacer.poll(now)` after each
   `generated` and at `pacer.next_due_ms()`, presents what it returns and generates what it asks for, and keeps
   calling `display_tick` on every tick: the ticks measure the display. Polled frames stay half a tick apart or more.
+- Ticks from a timer faster than the display are taken for a faster display, and frames are made for it that nobody
+  sees. A host that has to change what it ticks on (fullscreen past the compositor and back) calls
+  `pacer.mode_change(now)` at each change.
 
 A host that paces itself follows the same rules:
 

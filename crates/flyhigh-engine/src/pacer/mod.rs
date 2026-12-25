@@ -432,9 +432,10 @@ const PROBE_MAX_MS: f64 = 20_000.0;
 const LATE_SHARE: f64 = 0.5;
 /// How much each in-between weighs in that share: some eleven late ones in a row, a few of which any start has.
 const LATE_WEIGHT: f64 = 1.0 / 16.0;
-/// `UnevenSource::Even`: the grid is left after this many even frames in a row (some five seconds of a game): each
-/// switch restarts the output and moves the delay, and a game's pace turns even and uneven with the scene.
-const UNEVEN_GRID_LEAVE_VOTES: u32 = 240;
+/// `UnevenSource::Even`: the grid is left after this many even frames in a row (ten to twenty seconds of a game): each
+/// switch restarts the output and moves the delay, a game's pace turns even and uneven with the scene, and an even
+/// source on the grid costs a few milliseconds of delay.
+const UNEVEN_GRID_LEAVE_VOTES: u32 = 960;
 /// A rate that turns back within this is a burst; one that takes longer is a rate the grid follows.
 const BURST_TURN_MS: f64 = 3000.0;
 /// A source counts as one of bursts until this long after the last of them.
@@ -662,6 +663,8 @@ pub struct Pacer {
     recording: Option<Trace>,
     grid_next_at: f64,
     grid_phase_ms: f64,
+    /// The display's rate the penalty was taken at.
+    penalty_hz: f64,
     /// Video mode on the grid: the frame the last interval's final tick landed on, and when; the next plan re-times it.
     grid_end_anchor: Option<(u32, f64)>,
     bridge: bool,
@@ -759,6 +762,7 @@ impl Pacer {
             seeds_for_ms: 0.0,
             recording: None,
             grid_next_at: 0.0,
+            penalty_hz: 0.0,
             grid_phase_ms: 0.0,
             grid_end_anchor: None,
             bridge: false,
@@ -1310,6 +1314,7 @@ impl Pacer {
         let (present, dropped) = self.present_due(now, Trigger::Tick);
 
         let generate = self.drive_job(now);
+        self.forget_other_rate(now);
         if self.opts.mode == RateMode::Auto && self.control.settled(now) {
             if let Some(d) = sample {
                 if self.display.floor_ms() < 90.0 {
@@ -1319,6 +1324,26 @@ impl Pacer {
             self.control.step(now, &self.control_opts);
         }
         Tick { present, generate, factor: self.factor(), dropped }
+    }
+
+    /// `UnevenSource::Even`: frames dropped at one tick rate say nothing about another, as when a host leaves the
+    /// compositor for a moment and ticks on a timer. Nor do those a grid drops that has not yet followed the display
+    /// down, or that are still queued from it.
+    fn forget_other_rate(&mut self, now: f64) {
+        if !(self.stamped() && self.display.ready()) {
+            return;
+        }
+        let hz = self.display.measure().display_hz;
+        let too_fast = self.presentation_target_hz() > 1.05 * hz;
+        if too_fast {
+            self.control.exempt_drops(now + self.delay_ms + 2.0 * self.source.wall_pair_ms());
+        }
+        if too_fast || self.control.durable_penalty() > 0 && (hz / self.penalty_hz - 1.0).abs() > 0.1 {
+            self.control.forgive();
+        }
+        if self.control.durable_penalty() == 0 {
+            self.penalty_hz = hz;
+        }
     }
 
     /// Between ticks, for a host that can present at any moment (tearing, variable refresh): what is due now. Call it
@@ -2391,10 +2416,12 @@ impl Pacer {
             // each slot shows the moment the delay before it, on the grid's ticks: a grid left behind a rising delay
             // would show a pair's first slots before its second frame can be in
             let step = 1000.0 / output_hz;
-            if self.grid_next_at < start {
-                self.grid_next_at += ((start - self.grid_next_at) / step).ceil() * step;
+            // a source captured on the display's ticks has its frames on the slots: a rounding error is no slot missed
+            let behind = start - self.grid_next_at;
+            if behind > step * 1e-3 {
+                self.grid_next_at += (behind / step - 1e-3).ceil() * step;
             }
-            self.grid_phase_ms = self.grid_next_at - start;
+            self.grid_phase_ms = (self.grid_next_at - start).max(0.0);
         } else if interpolate {
             self.keep_on_frames(output_hz, start, span, iv.wall_pair);
         }
@@ -2409,6 +2436,10 @@ impl Pacer {
             let ready = now + self.pair_span_ms(self.wanted_slices()) + self.mid_cost() + self.present_cost.value();
             grid.slots.retain(|s| s.at >= if s.kind == Kind::Interpolate { ready } else { now });
             too_late = planned && grid.slots.is_empty();
+            // what is dropped while the delay is still short of the pairs says nothing about the GPU
+            if too_late && self.delay_target(true, iv.wall_pair).is_some_and(|(ms, ..)| ms > self.delay_ms + 1.0) {
+                self.control.exempt_drops(now + self.delay_ms + 2.0 * iv.wall_pair);
+            }
         }
         // a delay short of every pair would leave the picture standing, and a host that keeps each frame until it is
         // shown out of frames

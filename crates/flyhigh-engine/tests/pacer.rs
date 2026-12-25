@@ -3443,3 +3443,99 @@ fn even_shows_the_source_frames_until_its_delay_covers_the_pairs() {
         }
     }
 }
+
+/// A game `wander` off its pace, captured on the display's ticks, and a host that ticks 1 ms after them, but for the span
+/// `free`, where it ticks every millisecond: (when each frame was shown, how often the grid started, the share of the
+/// time it was on).
+fn on_ticks(
+    fps: f64,
+    hz: f64,
+    wander: f64,
+    seed: u64,
+    seconds: f64,
+    free: std::ops::Range<f64>,
+) -> (Vec<f64>, u32, f64) {
+    let mut seed = seed;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut p = Pacer::new(&PacerOptions { max_factor: 8, ..even_on_arrivals() }).unwrap();
+    let (mut now, mut at, mut id, mut out) = ((0.02 * hz).ceil() * 1000.0 / hz + 1.0, 20.0, 0u32, 0u32);
+    let (mut shown, mut starts, mut on, mut on_ms) = (Vec::new(), 0, false, 0.0);
+    // one frame after the other: (done at, request)
+    let (mut gpu, mut free_at) = (std::collections::VecDeque::<(f64, u64)>::new(), 0.0f64);
+    while now < seconds * 1000.0 {
+        let mut ask = |at: f64, reqs: Vec<Request>, gpu: &mut std::collections::VecDeque<(f64, u64)>| {
+            for r in reqs {
+                free_at = free_at.max(at) + 0.25;
+                gpu.push_back((free_at, r.id));
+            }
+        };
+        let captured = (at * hz / 1000.0).ceil() * 1000.0 / hz;
+        if captured + 1.0 <= now {
+            let arrived = captured + 1.0;
+            id += 1;
+            let f = SourceFrame { id, pts_ms: captured, kind: IntervalKind::Motion, motion: Some(5.0), skipped: 0 };
+            let mut reqs = p.source_frame(arrived, f);
+            reqs.extend(p.pair_ready(arrived + 0.5));
+            ask(arrived + 2.8, reqs, &mut gpu);
+            p.cost_sample(arrived, Stage::Pair, 2.8);
+            p.cost_sample(arrived, Stage::Mid, 0.25);
+            p.cost_sample(arrived, Stage::Present, 0.25);
+            at += 1000.0 / fps * (1.0 - wander + 2.0 * wander * rnd());
+        }
+        while gpu.front().is_some_and(|(done, _)| *done <= now) {
+            let (done, r) = gpu.pop_front().unwrap();
+            out += 1;
+            p.generated(done, r, Frame::Output(out));
+        }
+        let t = p.display_tick(now);
+        ask(now, t.generate, &mut gpu);
+        if t.present.is_some() {
+            shown.push(now);
+        }
+        let grid = p.report().plan.is_some_and(|plan| plan.output_hz.is_some());
+        starts += u32::from(grid && !on);
+        on = grid;
+        let next = now + if free.contains(&now) { 1.0 } else { 1000.0 / hz };
+        on_ms += if on { next - now } else { 0.0 };
+        now = next;
+    }
+    (shown, starts, on_ms / now)
+}
+
+#[test]
+fn even_stays_on_its_grid_through_an_even_stretch() {
+    for seed in 1..=6 {
+        let (_, starts, on) = on_ticks(90.0, 240.0, 0.33, seed, 60.0, 0.0..0.0);
+        eprintln!("seed {seed}: {starts} starts, on {:.0} %", on * 100.0);
+        assert!(starts <= 2, "seed {seed}: the grid started {starts} times in a minute");
+        assert!(on > 0.7, "seed {seed}: on the grid {:.0} % of the time", on * 100.0);
+    }
+}
+
+#[test]
+fn even_forgets_the_drops_of_another_tick_rate() {
+    // the host leaves the compositor for 0.6 s and ticks on a 1 ms timer: what was dropped then is no limit of 240 Hz
+    for seed in 1..=6 {
+        let after = |away: bool| {
+            let free = if away { 12_000.0..12_600.0 } else { 0.0..0.0 };
+            let (shown, ..) = on_ticks(64.0, 240.0, 0.6, seed, 16.0, free);
+            shown.iter().filter(|t| **t >= 13_000.0).count() / 3
+        };
+        let (stayed, away) = (after(false), after(true));
+        eprintln!("seed {seed}: {away} a second after it, {stayed} without it");
+        assert!(away * 10 >= stayed * 9, "seed {seed}: {away} frames a second after it, {stayed} without it");
+    }
+}
+
+#[test]
+fn even_does_not_take_a_short_delay_for_a_slow_gpu() {
+    for seed in 1..=8 {
+        let (shown, ..) = on_ticks(40.0, 240.0, 0.6, seed, 8.0, 0.0..0.0);
+        let first = shown.iter().filter(|t| (2_000.0..8_000.0).contains(*t)).count() / 6;
+        eprintln!("seed {seed}: {first} a second at the start");
+        assert!(first > 220, "seed {seed}: {first} frames a second at the start");
+    }
+}
