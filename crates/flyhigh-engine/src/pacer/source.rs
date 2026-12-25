@@ -490,13 +490,13 @@ impl SourceEstimator {
 
     /// The decoded cadence at the playback rate, once eight samples are in.
     pub fn source_hz(&self) -> Option<f64> {
-        self.ready().then(|| self.playback_rate * 1000.0 / self.decoded_ms)
+        self.ready().then_some(self.playback_rate * 1000.0 / self.decoded_ms)
     }
 
     /// `source_hz` through rate changes, for the exact grid: the newer half of the window measured the new rate, and a
     /// grid that waited for eight more frames would show their pairs without in-betweens.
     pub fn measured_hz(&self) -> Option<f64> {
-        self.measured.then(|| self.playback_rate * 1000.0 / self.decoded_ms)
+        self.measured.then_some(self.playback_rate * 1000.0 / self.decoded_ms)
     }
 
     pub fn auto_source_hz(&self) -> f64 {
