@@ -3241,3 +3241,205 @@ fn a_spike_does_not_stop_a_limited_auto_for_good() {
     assert!(asked <= 100, "a GPU too slow for x2: {asked} asked for after the first second");
     assert!(pictures >= 97.0, "a GPU too slow for x2: {pictures:.0} pictures a second");
 }
+
+/// Uneven frames as (captured, handed over): each interval 0.35 to 1.65 of `1000 / fps`, handed over 1.3 to 14 ms later.
+fn late_game(seed: u64, fps: f64, seconds: f64) -> Vec<(f64, f64)> {
+    let mut seed = seed;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let (mut t, mut handed, mut frames) = (20.0, 0.0f64, Vec::new());
+    while t < seconds * 1000.0 {
+        handed = (t + 1.3 + 12.7 * rnd().powi(2)).max(handed + 0.3);
+        frames.push((t, handed));
+        t += 1000.0 / fps * (0.35 + 1.3 * rnd());
+    }
+    frames
+}
+
+struct TextureRun {
+    /// (handed over, the Pacer's delay after it)
+    delays: Vec<(f64, f64)>,
+    /// (when, the pair's frames)
+    shown: Vec<(f64, u32, u32)>,
+    missed: usize,
+}
+
+impl TextureRun {
+    fn most_delay(&self) -> f64 {
+        self.delays.iter().fold(0.0, |most, d| most.max(d.1))
+    }
+
+    fn longest_stand(&self, end: f64) -> f64 {
+        let times = self.shown.iter().map(|s| s.0).chain([end]);
+        times.fold((0.0, 0.0f64), |(last, most), t| (t, most.max(t - last))).1
+    }
+}
+
+/// Rules: `textures` in all; a capture with none free is missed, as is one `missed` names; a texture is free once a later
+/// frame is shown.
+fn texture_host(
+    opts: &PacerOptions,
+    hz: f64,
+    frames: &[(f64, f64)],
+    textures: usize,
+    missed: impl Fn(usize) -> bool,
+) -> TextureRun {
+    let mut p = Pacer::new(opts).unwrap();
+    let mut run = TextureRun { delays: Vec::new(), shown: Vec::new(), missed: 0 };
+    let mut made: std::collections::HashMap<u32, Request> = std::collections::HashMap::new();
+    let (mut busy, mut taken) = (Vec::<u32>::new(), std::collections::VecDeque::<(usize, u32)>::new());
+    let (mut next, mut gap) = (0, 0);
+    let give = |p: &mut Pacer, now: f64, reqs: Vec<Request>, made: &mut std::collections::HashMap<u32, Request>| {
+        for r in reqs {
+            let out = made.len() as u32;
+            made.insert(out, r);
+            p.generated(now, r.id, Frame::Output(out));
+        }
+    };
+    let tick = 1000.0 / hz;
+    for i in 0..(frames.last().unwrap().0 / tick) as i64 {
+        let now = i as f64 * tick;
+        loop {
+            let captured = frames.get(next).map_or(f64::INFINITY, |f| f.0);
+            let handed = taken.front().map_or(f64::INFINITY, |t| frames[t.0].1);
+            if captured.min(handed) > now {
+                break;
+            }
+            if captured <= handed {
+                if missed(next) || busy.len() >= textures {
+                    gap += 1;
+                    run.missed += 1;
+                } else {
+                    busy.push(next as u32);
+                    taken.push_back((next, std::mem::take(&mut gap)));
+                }
+                next += 1;
+                continue;
+            }
+            let (k, skipped) = taken.pop_front().unwrap();
+            let f = SourceFrame {
+                id: k as u32,
+                pts_ms: frames[k].0,
+                kind: IntervalKind::Motion,
+                motion: Some(5.0),
+                skipped,
+            };
+            let flush = p.source_frame(handed, f);
+            give(&mut p, handed, flush, &mut made);
+            let soon = p.pair_ready(handed);
+            give(&mut p, handed, soon, &mut made);
+            p.cost_sample(handed, Stage::Pair, 5.0);
+            p.cost_sample(handed, Stage::Mid, 0.7);
+            run.delays.push((handed, p.delay_ms()));
+        }
+        let t = p.display_tick(now);
+        give(&mut p, now, t.generate, &mut made);
+        if let Some(present) = t.present {
+            let (a, b) = match present.frame {
+                Frame::Source(id) => (id, id),
+                Frame::Output(o) => (made[&o].previous, made[&o].current),
+            };
+            busy.retain(|id| *id >= a);
+            run.shown.push((now, a, b));
+        }
+    }
+    run
+}
+
+fn even_on_arrivals() -> PacerOptions {
+    use flyhigh_engine::pacer::{Timestamps, UnevenSource};
+    PacerOptions {
+        low_latency: true,
+        uneven_source: UnevenSource::Even,
+        timestamps: Timestamps::Arrival,
+        delay_floor_ms: 10.0,
+        mid_cost_seed_ms: 1.0,
+        pair_cost_seed_ms: 2.0,
+        ..PacerOptions::default()
+    }
+}
+
+#[test]
+fn even_does_not_run_away_with_a_host_short_of_textures() {
+    // six textures hold 150 ms of a 40 fps game: a delay that grew with the gaps would keep more of them busy and make
+    // more gaps
+    for seed in 1..=6 {
+        let frames = late_game(seed, 40.0, 40.0);
+        // every eighth frame is missed for a while whatever the textures, which sets the circle going
+        let hiccup = |k: usize| (200..500).contains(&k) && k % 8 == 0;
+        let run = texture_host(&even_on_arrivals(), 180.0, &frames, 6, hiccup);
+        let end = frames.last().unwrap().0;
+        let most = run.most_delay();
+        eprintln!("seed {seed}: {most:.0} ms at the most, stood {:.0}, {} missed", run.longest_stand(end), run.missed);
+        assert!(most < 80.0, "seed {seed}: {most:.0} ms");
+        assert!(run.longest_stand(end) < 170.0, "seed {seed}: stood {:.0} ms", run.longest_stand(end));
+        assert!(run.missed <= 45, "seed {seed}: {} frames missed", run.missed);
+    }
+}
+
+#[test]
+fn even_keeps_its_delay_within_delay_max() {
+    use flyhigh_engine::pacer::Timestamps;
+    let mut seed = 11u64;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for run in 0..200 {
+        let mut frames = Vec::new();
+        let (mut t, mut handed) = (20.0, 0.0f64);
+        while t < 15_000.0 {
+            let stall = if rnd() < 0.02 { 300.0 * rnd() } else { 0.0 };
+            handed = (t + 1.0 + 20.0 * rnd() + stall).max(handed + 0.3);
+            frames.push((t, handed));
+            t += if rnd() < 0.01 { 900.0 * rnd() } else { 5.0 + 50.0 * rnd() };
+        }
+        let gaps: Vec<bool> = (0..frames.len()).map(|_| rnd() < 0.1).collect();
+        let max = 40.0 + 140.0 * rnd();
+        let timestamps = if run % 2 == 0 { Timestamps::Arrival } else { Timestamps::Content };
+        let mode = if run % 4 < 2 { RateMode::Auto } else { RateMode::DisplayHz };
+        let opts = PacerOptions { delay_max_ms: max, timestamps, mode, ..even_on_arrivals() };
+        let most = texture_host(&opts, 180.0, &frames, 4 + run % 9, |k| gaps[k]).most_delay();
+        assert!(most <= max, "run {run}: {most:.1} ms, {max:.1} allowed");
+    }
+}
+
+#[test]
+fn even_comes_out_of_a_pause_at_the_delay_it_had() {
+    for pause in [600.0, 3000.0] {
+        for seed in 1..=4 {
+            let frames = late_game(seed, 40.0, 26.0);
+            let missed = |k: usize| {
+                let t = frames[k].0;
+                k % 9 == 8 || [12_000.0, 17_000.0].iter().any(|from| (*from..from + pause).contains(&t))
+            };
+            let run = texture_host(&even_on_arrivals(), 180.0, &frames, 64, missed);
+            for from in [12_000.0, 17_000.0] {
+                let back = from + pause;
+                let before = run.delays.iter().rfind(|d| d.0 < from).unwrap().1;
+                let after = run.delays.iter().filter(|d| (back..back + 2000.0).contains(&d.0));
+                let after = after.fold(0.0f64, |most, d| most.max(d.1));
+                let first = (0..frames.len()).find(|k| frames[*k].0 >= back).unwrap() as u32;
+                let between = run.shown.iter().find(|s| s.1 >= first && s.1 != s.2).unwrap().2;
+                eprintln!("{pause} ms, seed {seed}: {before:.0} ms before, {after:.0} after, at {}", between - first);
+                assert!(after < before + 15.0, "{pause} ms, seed {seed}: {before:.0} ms before, {after:.0} after");
+                assert!(between <= first + 3, "{pause} ms, seed {seed}: in-betweens from frame {}", between - first);
+            }
+        }
+    }
+}
+
+#[test]
+fn even_shows_the_source_frames_until_its_delay_covers_the_pairs() {
+    for fps in [30.0, 40.0, 60.0] {
+        for seed in 1..=6 {
+            let frames = late_game(seed, fps, 8.0);
+            let run = texture_host(&even_on_arrivals(), 180.0, &frames, 6, |_| false);
+            let stand = run.longest_stand(frames.last().unwrap().0);
+            eprintln!("{fps} fps, seed {seed}: stood {stand:.0} ms, {} missed", run.missed);
+            assert!(stand < 100.0, "{fps} fps, seed {seed}: stood {stand:.0} ms");
+        }
+    }
+}

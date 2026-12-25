@@ -135,6 +135,15 @@ host's choice, `uneven_source`:
   stands, for about half a source interval to a whole one more delay. Auto takes the grid where its own factors
   generate, and goes back to them after some five seconds of even frames.
 
+On that grid the delay never passes `delay_max_ms`. A pair whose second frame comes too late for it gets the
+in-betweens there is still time for, or none: its second frame is then shown as it comes. The Pacer stays on the grid; a
+host that would rather have `Fast` there sets it with `set_options`.
+
+The delay is also how many source frames wait to be shown. A host with a fixed set of textures keeps the report's
+`history_frames` of them, or sets `delay_max_ms` to what its set holds, (textures - 3) source intervals: with fewer it
+runs out and has to miss frames. It tells the Pacer how many it missed, in `skipped` of the next frame it hands over.
+Nothing is generated across the gap, the picture stands there, and the gap does not count towards the delay.
+
 A source that is even, or one whose frames merely land on the display's ticks (60 fps on 144 Hz comes two ticks and
 three apart), is shown the same either way. The synthetic game above on 240 Hz, every frame shown and generated at
 once (`uneven_source_even_shows_an_uneven_game_at_an_even_pace` in `crates/flyhigh-engine/tests/pacer.rs`): with
@@ -166,7 +175,9 @@ as the one before is shown, so frame k shows the world as it was when frame k - 
 with its intervals uneven, a capture time puts the picture off its moment by the difference of two of them. A capture
 host cannot tell whether a game holds a limiter, so it passes the capture times and sets `timestamps` to `Arrival`:
 while the frame times wander the Pacer takes the arrival of the frame before as each frame's moment, while they are even
-(a limiter, vsync) the timestamp itself, moving between the two over ten frames. With `Even` the picture then steps with
+(a limiter, vsync) the timestamp itself, moving between the two over ten frames. After frames the host missed
+(`skipped`) the frame before is not known: `Even` takes the gap's average interval in its place, `Fast` the timestamp
+itself. With `Even` the picture then steps with
 the screen, for more delay: in the synthetic game above (`arrival_timestamps_show_an_uneven_game_at_its_own_moments`)
 its step strays from the game's own by 0.1 ms instead of 1.5 on 240 Hz, 0.0 with the host passing the arrival of the
 frame before itself. With `Fast` the steps stray less as well, but the frames come about an

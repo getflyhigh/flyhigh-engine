@@ -179,6 +179,13 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
   picture holds an odd count of values, and the engine left the whole step out, so the pair stage worked every frame
   out twice. The frames are the same on an RTX 4090, the card they were compared on. With `repair` on, one run of the
   fine block fewer is fused at these sizes, and that was not compared on other cards.
+- `uneven_source` `Even` could fall further and further behind the game when the host missed frames: the delay went from
+  50 ms to over 700 in half a minute, past `delay_max_ms`, and the picture stood still in between. Each gap added to the
+  delay how late its frame had come, and a longer delay keeps more of the host's textures busy, so it missed still more
+  frames. A gap no longer adds to the delay, and the delay stays within `delay_max_ms`.
+- `uneven_source` `Even` could leave the picture standing for up to half a second as it started (a 30 fps game), while
+  its delay was still too short for any in-between. The source frames are now shown as they come until it is long
+  enough.
 
 ## [0.26.0] - 2026-12-21
 
