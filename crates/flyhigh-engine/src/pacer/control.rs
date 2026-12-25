@@ -41,6 +41,7 @@ pub struct AutoController {
     stall_t: f64,
     stall_load: f64,
     settle_until: f64,
+    drops_exempt_until: f64,
     probes: u32,
     probe_next_at: f64,
     /// The stall load when the penalty last rose, and until when stalls count as the host's own (see `step`).
@@ -61,6 +62,7 @@ impl AutoController {
             stall_t: f64::NEG_INFINITY,
             stall_load: 0.0,
             settle_until: f64::NEG_INFINITY,
+            drops_exempt_until: f64::NEG_INFINITY,
             probes: 0,
             probe_next_at: now + o.probe_initial_ms,
             stall_load_at_penalty: 0.0,
@@ -76,6 +78,11 @@ impl AutoController {
 
     pub fn settle(&mut self, now: f64, ms: f64) {
         self.settle_until = now + ms;
+    }
+
+    /// Drops until then are not the GPU's; unlike `settle`, all else goes on being measured.
+    pub fn exempt_drops(&mut self, until: f64) {
+        self.drops_exempt_until = self.drops_exempt_until.max(until);
     }
 
     pub fn settled(&self, now: f64) -> bool {
@@ -101,7 +108,7 @@ impl AutoController {
     /// `due` frames were skipped to show the newest one. Several frames due in one tick are one event: charging
     /// each would pin Auto at x1.
     pub fn charge_drops(&mut self, now: f64, due: usize, o: &ControlOptions) -> DropCharge {
-        if !self.settled(now) {
+        if !self.settled(now) || now < self.drops_exempt_until {
             return DropCharge::SettleExempt;
         }
         let after_stall = now - self.stall_t < o.stall_window_ms;
@@ -153,6 +160,11 @@ impl AutoController {
             self.penalty -= 1;
             self.penalty_t = now;
         }
+    }
+
+    pub fn forgive(&mut self) {
+        self.penalty = 0;
+        self.pressure = 0.0;
     }
 
     pub fn penalty(&self) -> u32 {

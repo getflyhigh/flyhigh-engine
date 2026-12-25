@@ -354,6 +354,7 @@ impl SourceEstimator {
     /// drifts across the ticks.
     pub fn advance_clock(&mut self, now: f64, step_ms: Option<f64>, tick_ms: f64) -> f64 {
         self.pair_waits.clear();
+        self.stamped_late_ms = 0.0;
         let step = step_ms.filter(|d| plausible_frame_step(*d));
         match step {
             Some(d) => {
@@ -405,29 +406,28 @@ impl SourceEstimator {
     /// the source's own pace however unevenly the frames come, and how late each comes against it is the delay's to
     /// cover (`pair_wait_ms`). It runs through the frame that came soonest against its timestamp: one that comes
     /// sooner moves it back, by the returned milliseconds, which the caller adds to the delay so nothing due moves.
-    pub fn advance_clock_stamped(&mut self, now: f64, step_ms: Option<f64>) -> f64 {
+    /// Where the timestamp does not fit the arrival it starts anew as far before the frame as frames come late on
+    /// average: started at the frame itself, it would leave that lateness to be added to the delay once more.
+    /// `is_pair`: in-betweens can be made up to this frame, so its wait counts.
+    pub fn advance_clock_stamped(&mut self, now: f64, step_ms: Option<f64>, is_pair: bool) -> f64 {
         let stepped = self
             .sched_t
-            .zip(step_ms.filter(|d| plausible_frame_step(*d)))
+            .zip(step_ms.filter(|d| *d > 0.5))
             .map(|(s, d)| s + d)
             .filter(|t| (-STAMPED_AHEAD_MS..STAMPED_BEHIND_MS).contains(&(now - t)));
         let back = stepped.map_or(0.0, |t| (t - now).max(0.0));
-        match (self.sched_t, stepped) {
-            (Some(s), Some(_)) => {
-                for wait in self.pair_waits.iter_mut() {
-                    *wait += back;
-                }
-                self.pair_waits.push_back(now - s + back);
-                if self.pair_waits.len() > PAIR_WAIT_WINDOW {
-                    self.pair_waits.pop_front();
-                }
-            }
-            _ => {
-                self.pair_waits.clear();
-                self.stamped_late_ms = 0.0;
+        for wait in self.pair_waits.iter_mut() {
+            *wait += back;
+        }
+        if let (Some(s), Some(_), true) = (self.sched_t, stepped, is_pair && step_ms.is_some_and(plausible_frame_step))
+        {
+            self.pair_waits.push_back(now - s + back);
+            if self.pair_waits.len() > PAIR_WAIT_WINDOW {
+                self.pair_waits.pop_front();
             }
         }
-        let t = stepped.map_or(now, |t| t - back);
+        let anew = (now - self.stamped_late_ms).max(self.sched_t.unwrap_or(f64::NEG_INFINITY));
+        let t = stepped.map_or(anew, |t| t - back);
         self.stamped_late_ms = (self.stamped_late_ms + back) * 0.95 + (now - t) * 0.05;
         self.sched_step_ms = step_ms.filter(|_| stepped.is_some());
         self.sched_t = Some(t);
@@ -490,13 +490,13 @@ impl SourceEstimator {
 
     /// The decoded cadence at the playback rate, once eight samples are in.
     pub fn source_hz(&self) -> Option<f64> {
-        self.ready().then(|| self.playback_rate * 1000.0 / self.decoded_ms)
+        self.ready().then_some(self.playback_rate * 1000.0 / self.decoded_ms)
     }
 
     /// `source_hz` through rate changes, for the exact grid: the newer half of the window measured the new rate, and a
     /// grid that waited for eight more frames would show their pairs without in-betweens.
     pub fn measured_hz(&self) -> Option<f64> {
-        self.measured.then(|| self.playback_rate * 1000.0 / self.decoded_ms)
+        self.measured.then_some(self.playback_rate * 1000.0 / self.decoded_ms)
     }
 
     pub fn auto_source_hz(&self) -> f64 {
