@@ -650,6 +650,7 @@ pub fn build(ops: &[Value], env: &mut HashMap<String, Tensor>, plan: &mut Vec<St
                 let x = mat(t(env, 0), plan);
                 g.luma(&x, true)
             }
+            "settle" => g.settle(&t(env, 0), &t(env, 1), &t(env, 2)),
             "sad_volume" => {
                 let (a, b) = (mat(t(env, 0), plan), mat(t(env, 1), plan));
                 g.sad(&a, &b, op["radius"].as_u64().expect("graph::validate checked the attribute") as u32)

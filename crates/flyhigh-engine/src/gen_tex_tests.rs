@@ -1521,3 +1521,91 @@ fn lines_moving_along_themselves_are_not_frozen() {
     );
     assert!(off(&with) < off(&without) + 0.01, "off by {:.4}, without FH_Anchor {:.4}", off(&with), off(&without));
 }
+
+/// The middle of the last two of `frames` pictures `grey(t, x, y)`, with precise motion and no protection.
+fn precise_middle(e: &Engine, w: u32, h: u32, frames: usize, grey: impl Fn(f32, f32, f32) -> f32) -> Vec<u8> {
+    let gpu = &e.gpu;
+    let set = TexOptions {
+        precise: true,
+        iw: w,
+        ih: h,
+        fast_render: true,
+        linear_t: true,
+        keep_static: false,
+        ..TexOptions::new(w, h)
+    };
+    let mut g = GenTex::new(gpu, &e.blob, &e.ops, set, None).unwrap();
+    g.add_input(gpu);
+    g.add_input(gpu);
+    g.add_output(gpu);
+    for i in 0..frames {
+        write(gpu, &g, i % 2, &grey_picture(w, h, |x, y| grey(i as f32, x, y)));
+        g.push_slot(gpu, i % 2).unwrap();
+    }
+    assert!(g.generate(gpu, 0.5, 0).unwrap());
+    pixels(gpu, &g.outs[0].0)
+}
+
+fn grey_picture(w: u32, h: u32, grey: impl Fn(f32, f32) -> f32) -> Vec<u8> {
+    (0..w * h)
+        .flat_map(|i| {
+            let v = grey((i % w) as f32, (i / w) as f32).round() as u8;
+            [v, v, v, 255]
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn a_still_pattern_stays_where_a_bar_moves_over_it() {
+    let (e, w, h) = (engine(), 1024, 576);
+    // squares of 18 px, 40 levels apart, and a bar of 90 px that goes 56 px a frame
+    let grey = |t: f32, x: f32, y: f32| {
+        let left = 150.0 + 56.0 * t;
+        if (left..left + 90.0).contains(&x) {
+            return 235.0;
+        }
+        40.0 + 40.0 * (((x / 18.0).floor() + (y / 18.0).floor()) % 2.0)
+    };
+    let out = precise_middle(&e, w, h, 6, grey);
+    // within 110 px of the bar, not where it was, is or will be
+    let (from, to) = (150.0 + 56.0 * 4.0, 150.0 + 56.0 * 5.0 + 90.0);
+    let mut wrong = [0usize; 2];
+    for (i, p) in out.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
+        let gap = (from - x).max(x - to);
+        if (6.0..110.0).contains(&gap) {
+            wrong[0] += usize::from((f32::from(p[1]) - grey(4.5, x, y)).abs() > 12.0);
+            wrong[1] += 1;
+        }
+    }
+    let share = wrong[0] as f64 / wrong[1] as f64;
+    eprintln!("a still pattern beside a moving bar: {:.1} % of it wrong", 100.0 * share);
+    assert!(share < 0.02, "{:.1} % of the still pattern wrong", 100.0 * share);
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn a_fence_carried_by_its_period_is_drawn_no_worse() {
+    let (e, w, h) = (engine(), 1024, 576);
+    // posts of 4 px every 18, carried by 18 px a frame, over ground that goes half as far
+    let ground = |x: f32, y: f32| {
+        150.0 + 28.0 * (x * 0.061 + y * 0.023).sin() + 22.0 * (x * 0.107 - y * 0.041).cos() + 12.0 * (y * 0.09).sin()
+    };
+    let grey = |t: f32, x: f32, y: f32| {
+        let post = (2.5 - ((x + 18.0 * t).rem_euclid(18.0) - 9.0).abs()).clamp(0.0, 1.0);
+        let over = if (60.0..420.0).contains(&y) { post } else { 0.0 };
+        ground(x + if y < 420.0 { 9.0 } else { 18.0 } * t, y) * (1.0 - over) + 35.0 * over
+    };
+    let out = precise_middle(&e, w, h, 6, grey);
+    let mut sum = 0.0;
+    for (i, p) in out.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = ((i as u32 % w) as f32, (i as u32 / w) as f32);
+        if (60.0..960.0).contains(&x) && (60.0..420.0).contains(&y) {
+            sum += f64::from(f32::from(p[1]) - grey(4.5, x, y)).powi(2);
+        }
+    }
+    let off = sum / (900.0 * 360.0);
+    eprintln!("a fence carried by its period: squared error {off:.1}");
+    assert!(off < 4600.0, "squared error {off:.1}");
+}

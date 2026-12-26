@@ -573,6 +573,12 @@ still, a gradual speed-up and a cadence that alternates keep the bend. The manif
 the fine iterations on the lifted level of precise motion, and `default_K` the refinement passes `k` auto runs: past
 them the model drifts instead of refining.
 
+On the lifted level the fine iterations start from the coarse level's motion, but for the cells `settle.wgsl` sets to
+zero: there the frames are nearly equal in place (within 5 % of the patch's own contrast, or one level) and clearly less
+so along that motion. The coarse level blurs a small repeating pattern and pulls it along with what moves nearby, and the
+fine iterations would slide the motion to the nearest fit, a whole period away. On a tie the motion found stays, so that
+a fence the camera carries by its own period keeps moving: the ground in its gaps is not equal in place.
+
 **Internal size.** Steps 1 to 6 run on the frames downscaled to the internal size; only the render runs at the frame
 size, with the flow rescaled. The cost of the network is then nearly independent of the output resolution.
 

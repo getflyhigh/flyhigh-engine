@@ -72,6 +72,9 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- Precise motion no longer slides a still, small repeating pattern (a checker, stripes, a grille) by whole periods beside
+  something that moves over it. A whole picture that moves by exactly its own period between two frames looks the same in
+  both and is drawn standing. Costs about 0.015 ms more a pair at 1080p on an RTX 4090.
 - FlyHighFG2s with static protection on the fast render with `linear_t`: half-transparent parts of a HUD (icons, text)
   were seldom recognised and moved with the world in the generated frames. They now mostly stay in place.
 - Timing a pair while frames are made (`GenTex::last_pair_steps`, `Stream::pair_cost_ms`, `Stream::precise_probe`)
