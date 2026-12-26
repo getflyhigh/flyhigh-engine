@@ -45,6 +45,29 @@ impl Gpu {
         );
         (Tensor { buf: out, c: cout, h: la.h, w: la.w, c0: 0, scale: 1.0 }, vec![s])
     }
+    /// `flow` (middle to A and to B, in pixels of its level) with zero where the frames agree clearly better in place;
+    /// `a`, `b` are the level's quarter pictures, twice the flow's grid.
+    pub fn settle(&self, flow: &Tensor, a: &Tensor, b: &Tensor) -> OpOutput {
+        let out = self.alloc((4 * flow.h * flow.w) as usize);
+        let p = crate::ops::params::SettleParams {
+            h: flow.h,
+            w: flow.w,
+            qh: a.h,
+            qw: a.w,
+            f0: flow.c0,
+            fs: flow.scale,
+            a0: a.c0,
+            b0: b.c0,
+        };
+        let s = self.compute_step(
+            "settle",
+            &[&a.buf, &b.buf, &flow.buf],
+            bytemuck::bytes_of(&p),
+            &out,
+            workgroups_2d(flow.w, flow.h, 1),
+        );
+        (Tensor { buf: out, c: 4, h: flow.h, w: flow.w, c0: 0, scale: 1.0 }, vec![s])
+    }
     /// FlyHighFG2's global matching of two feature maps of the same size (plain, at most 64 channels, a multiple of 4),
     /// `s` the scale of the cosine similarity: six channels, the expected displacement in cells A to B and B to A and
     /// both peak probabilities.

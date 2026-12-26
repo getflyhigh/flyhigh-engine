@@ -383,7 +383,8 @@ fn renamed(op: &Value, suffix: &str) -> Value {
 /// The cascade form of a graph: the pair stage runs whole at the coarsest of `levels` pyramid levels (each half the
 /// size of the one before), then at every finer level the encoders run again and the fine block (the graph's repeat
 /// body) continues from the flow, visibility and hidden state of the level below, upsampled: `fine_iters[i]` times
-/// at the i-th level above the coarsest (the last entry repeats).
+/// at the i-th level above the coarsest (the last entry repeats). What stands in both frames starts there from no
+/// motion (`settle`).
 /// The coarse level keeps the motion range of a low internal size; the fine levels give the flow the precision of the
 /// frame's own resolution, which a low internal size alone lacks.
 /// The mid stage is unchanged and reads the finest level under the graph's own names. `None` when the graph has no
@@ -422,6 +423,8 @@ pub fn cascade(ops: &[Value], levels: u32, fine_iters: &[u32]) -> Option<Vec<Val
             tail_reads.extend(names(o, "in"));
         }
     }
+    // settle.wgsl compares the quarter pictures the encoders start from
+    let settles = ["aq", "bq"].iter().all(|n| produced_before.contains(*n));
     let sfx = |l: u32| if l == 0 { String::new() } else { format!("#{l}") };
     let up = |src: String, dst: String| serde_json::json!({"op": "interpolate", "in": [src], "out": [dst], "scale": 2, "mode": "bilinear", "align_corners": false});
     let mut out = Vec::new();
@@ -441,9 +444,14 @@ pub fn cascade(ops: &[Value], levels: u32, fine_iters: &[u32]) -> Option<Vec<Val
             if n == "flow" {
                 // flow is in pixels of its own level: twice the grid, twice the value
                 out.push(up(below, format!("{here}:up")));
+                let found = if settles { format!("{here}:found") } else { here.clone() };
                 out.push(
-                    serde_json::json!({"op": "scale", "in": [format!("{here}:up")], "out": [here], "factor": 2.0}),
+                    serde_json::json!({"op": "scale", "in": [format!("{here}:up")], "out": [found.clone()], "factor": 2.0}),
                 );
+                if settles {
+                    let of = [found, format!("aq{}", sfx(l)), format!("bq{}", sfx(l))];
+                    out.push(serde_json::json!({"op": "settle", "in": of, "out": [here]}));
+                }
             } else {
                 out.push(up(below, here));
             }

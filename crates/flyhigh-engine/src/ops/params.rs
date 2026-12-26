@@ -150,6 +150,19 @@ pub struct Shape3Params {
     pub w: u32,
     pub _a: u32,
 }
+/// `settle.wgsl`: the flow grid `h` x `w`, the quarter picture `qh` x `qw`, first channels and the flow's scale.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct SettleParams {
+    pub h: u32,
+    pub w: u32,
+    pub qh: u32,
+    pub qw: u32,
+    pub f0: u32,
+    pub fs: f32,
+    pub a0: u32,
+    pub b0: u32,
+}
 /// `splitk_reduce.wgsl`: sum the split-K partials `[splits][n][m]`, bias, PReLU, optional residual.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
