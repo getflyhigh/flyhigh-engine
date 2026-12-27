@@ -197,6 +197,7 @@ pub struct GenTex {
     half_done: bool,           // linear_t or renders_middle: the t = 0.5 maps of the current pair are computed
     encoded: Option<usize>,    // realtime: the slot whose frame the session last took as frame B
     idle: bool,
+    times: PairTimes,
     /// The pair stage of the last push while its slices go out (`slice`); anything else that runs flushes it first.
     slices: RefCell<Option<Slices>>,
     /// What each step of the pair stage costs, by kernel and grid, for cutting it into slices; measured on the first
@@ -209,6 +210,26 @@ pub struct GenTex {
     plan_bytes: u64,
     /// HDR frames: the input slots' analysis views and pictures (`crate::hdr`)
     hdr: Option<Rc<crate::hdr::HdrIn>>,
+}
+
+/// The times of the pushed frames, for the time of a pair against the last one's.
+#[derive(Default)]
+struct PairTimes {
+    next: Option<f64>,
+    last: Option<f64>,
+    step: Option<f64>,
+}
+
+impl PairTimes {
+    /// Takes the time of the frame pushed now: its pair's time over the last pair's, 1 when a time is missing or does
+    /// not go up.
+    fn pushed(&mut self) -> f32 {
+        let time = self.next.take();
+        let step = self.last.zip(time).map(|(a, b)| b - a).filter(|s| s.is_finite() && *s > 0.0);
+        self.last = time;
+        let before = std::mem::replace(&mut self.step, step);
+        before.zip(step).map_or(1.0, |(before, step)| (step / before) as f32)
+    }
 }
 
 struct PairKey {
@@ -486,6 +507,7 @@ impl GenTex {
             hist: VecDeque::new(),
             half_done: false,
             encoded: None,
+            times: PairTimes::default(),
             idle: false,
             slices: RefCell::new(None),
             step_costs: RefCell::new(HashMap::new()),
@@ -596,6 +618,7 @@ impl GenTex {
         self.generation = Rc::new(());
         self.hist.clear();
         self.encoded = None;
+        self.times = PairTimes::default();
         self.sess[0].forget_static_frames();
         self.idle = false;
         if let Some(h) = &self.hdr {
@@ -661,6 +684,12 @@ impl GenTex {
                 t,
             ));
         }
+    }
+
+    /// The time of the next pushed frame, on any clock that runs evenly: FH_Contrail compares the motion of two pairs
+    /// per unit of time. Without it, or with one that does not go up, the two count as equally long.
+    pub fn set_time(&mut self, time: f64) {
+        self.times.next = Some(time);
     }
 
     /// The host wrote the newest source frame into input slot `slot`: run its pair. Video + cadence: the pair's
@@ -800,6 +829,7 @@ impl GenTex {
         anyhow::ensure!(self.has_input(slot), "bad input slot {slot}");
         self.flush_slices();
         let mut steps = self.converted(gpu, slot);
+        self.times.pushed();
         let prev = self.slots.last().copied();
         self.slots.push(slot);
         if self.slots.len() > 3 {
@@ -830,6 +860,7 @@ impl GenTex {
         anyhow::ensure!(self.has_input(slot), "bad input slot {slot}");
         self.flush_slices();
         let mut steps = self.converted(gpu, slot);
+        let ratio = self.times.pushed();
         let prev = self.slots.last().copied();
         self.slots.push(slot);
         if self.slots.len() > 3 {
@@ -846,6 +877,7 @@ impl GenTex {
             TexMode::Realtime => {
                 // a slot pushed twice in a row was rewritten in between: what was made of it is of the old frame
                 let carried = self.encoded == Some(prev) && prev != slot;
+                self.sess[0].set_contrail_ratio(gpu, ratio);
                 steps.extend(self.pair_steps_from(gpu, 0, prev, slot, carried));
                 self.encoded = Some(slot);
                 let run =

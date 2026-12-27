@@ -72,6 +72,9 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- With source frames unevenly apart (a game without a frame cap, a dropped frame) FH_Contrail took a longer step for a
+  change of speed and bent the path of the in-betweens. A Stream now counts the time between the frames; a `Generator`
+  host can tell it with the new `set_time` (C `fh_generator_set_time`, ABI 1.16). Evenly spaced frames do not change.
 - Precise motion no longer slides a still, small repeating pattern (a checker, stripes, a grille) by whole periods beside
   something that moves over it. A whole picture that moves by exactly its own period between two frames looks the same in
   both and is drawn standing. Costs about 0.015 ms more a pair at 1080p on an RTX 4090.

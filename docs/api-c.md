@@ -418,8 +418,10 @@ fh_generator_destroy(g);
 queues the frames to display in order (realtime: the in-betweens of (previous, this), then this frame; video: the
 interval two frames back after the third push, `fh_generator_warmup` says how many). In realtime
 `fh_generator_push_at(g, rgba, len, phases, n)` (ABI 1.11) generates the in-betweens at the given phases in (0, 1)
-instead of evenly spaced ones, for a host that places frames on its own clock; video mode refuses it. It uploads and
-reads back every frame; GPU hosts use the Core and the Stream instead.
+instead of evenly spaced ones, for a host that places frames on its own clock; video mode refuses it. With source
+frames unevenly apart, `fh_generator_set_time(g, time)` (ABI 1.16) before each push says when the frame is from, and
+FH_Contrail compares the motion of two pairs per unit of time. A generator uploads and reads back every frame; GPU
+hosts use the Core and the Stream instead.
 
 ## Zero-filled structs
 

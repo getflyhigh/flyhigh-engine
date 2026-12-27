@@ -37,7 +37,7 @@ class FlyHighError(RuntimeError):
 
 
 # The C ABI this module is written for (FH_ABI_MAJOR / FH_ABI_MINOR in flyhigh.h).
-ABI_MAJOR, ABI_MINOR = 1, 15
+ABI_MAJOR, ABI_MINOR = 1, 16
 
 # The C structs, field for field as in flyhigh.h.
 
@@ -202,6 +202,7 @@ def _load():
     f("fh_generator_warmup", c_int, c_void_p)
     f("fh_generator_push", c_int, c_void_p, POINTER(c_uint8), c_size_t, c_uint32)
     f("fh_generator_push_at", c_int, c_void_p, POINTER(c_uint8), c_size_t, POINTER(c_float), c_size_t)
+    f("fh_generator_set_time", c_int, c_void_p, c_double)
     f("fh_generator_pop", c_int, c_void_p, POINTER(c_uint8), c_size_t, POINTER(c_float), POINTER(c_int))
     f("fh_stream_options_init", c_int, POINTER(StreamOptions), c_size_t)
     f("fh_warp_options_init", c_int, POINTER(WarpOptions), c_size_t)
@@ -707,6 +708,10 @@ class Generator:
         arr, n = _bytes(rgba)
         _check(_load().fh_generator_push(self._h, arr, n, factor))
         return self._pop_all()
+
+    def set_time(self, time: float):
+        """The time of the next frame pushed, in any unit, for source frames unevenly apart."""
+        _check(_load().fh_generator_set_time(self._h, time))
 
     def push_at(self, rgba, phases: Sequence[float]) -> list:
         """Realtime: one source frame and the in-betweens at the given phases in (0, 1), in that order."""

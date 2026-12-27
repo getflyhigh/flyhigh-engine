@@ -876,7 +876,7 @@ impl Stream {
     }
 
     /// The host wrote the newest source frame into `slot` with timestamp `pts` (its own units, usually media
-    /// milliseconds): runs the pair stage.
+    /// milliseconds): runs the pair stage. FH_Contrail reads how long the frames were apart from it.
     pub fn push(&mut self, gpu: &Gpu, slot: usize, pts: f64) -> Result<Push> {
         self.push_ex(gpu, slot, pts, false).map(|(p, _)| p)
     }
@@ -889,6 +889,7 @@ impl Stream {
 
     fn push_ex(&mut self, gpu: &Gpu, slot: usize, pts: f64, timed: bool) -> Result<(Push, Option<TimedRun>)> {
         self.not_stepping()?;
+        self.gen.set_time(pts);
         let (info, run) = self.gen.push_slot_sliced(gpu, slot, self.pair_slices, timed || self.timing.is_some())?;
         let run = self.keep_timed(true, run, timed);
         if self.pushed.back().is_some() {
@@ -933,6 +934,7 @@ impl Stream {
         if self.opts.mode == Mode::Video {
             return self.push(gpu, slot, pts);
         }
+        self.gen.set_time(pts);
         self.gen.push_slot_idle(gpu, slot)?;
         if self.pushed.back().is_some() {
             self.counters.pairs_idle += 1;

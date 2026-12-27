@@ -259,9 +259,11 @@ pub struct SessionOptions {
     /// seen across the previous pair instead of the straight path from one frame to the next. `mouse`: while a
     /// Stream's camera warp is on, a learned bend fades out where a pair moves 12 to 24 px of an 800-line picture, as
     /// a mouse flick does not keep the acceleration of the pair before it. The pair after a held or repeated frame or a
-    /// doubled step that stands out of steps alike (a video's cadence) is not bent. A Stream in video mode and a Core
-    /// session leave it out. FlyHighFG2 bends the middle of a pair; its other phases lie on straight lines from it. The
-    /// environment variable `FH_CONTRAIL` (off, on, mouse) sets the default.
+    /// doubled step that stands out of steps alike (a video's cadence) is not bent. A Stream compares the two pairs per
+    /// unit of time, by the timestamps of its pushes, and does not bend a pair under 0.6 or over 2.5 times as long as
+    /// the last. A Stream in video mode and a Core session leave it out. FlyHighFG2 bends the middle of a pair; its
+    /// other phases lie on straight lines from it. The environment variable `FH_CONTRAIL` (off, on, mouse) sets the
+    /// default.
     #[option(default = "mouse", values = "off, on, mouse", c = "contrail (0 mouse, 1 on, 2 off)")]
     pub contrail: Contrail,
     /// FH_Crosswind, with `fast_render` and `linear_t`: the pair is searched for shifts of the whole picture that the

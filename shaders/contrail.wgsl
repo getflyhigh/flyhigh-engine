@@ -2,32 +2,37 @@ enable f16;
 // FH_Contrail: where on its path a point is at phase t when it moves with the acceleration seen across the previous
 // pair, not on the straight A->B segment. The pair's motion is anchored at the middle of A and B, so at t = 0.5 its
 // 1/8 grid is the output grid. save, run before the pair writes its motion: the last pair's motion becomes this
-// pair's previous one (element 4n: 1 when this pair's A is the last pair's B, else 0). tau: the plane of path
-// positions from the curvature k (at plane c0, times scale), boxed 3 x 3, times gain.
+// pair's previous one (element 4n: 1 when it leads into this pair, else 0), times gain, this pair's time over the last
+// one's, so that both are motion in the same time. valid: 0 no pair before, 1 the last pair leads in, 2 its step took a
+// time too unlike this one's: only the steps are kept. tau: the plane of path positions from the curvature k (at plane
+// c0, times scale), boxed 3 x 3, times gain.
 struct Par { h: u32, w: u32, c0: u32, valid: u32, scale: f32, thr: f32, t: f32, gain: f32 };
 @group(0) @binding(0) var<storage, read> src: array<f16>;
 @group(0) @binding(1) var<storage, read_write> dst: array<f16>;
 @group(0) @binding(2) var<uniform> pp: Par;
 
+// a step of a pair before; -1, no pair, stays
+fn in_time(step: f32) -> f16 { return f16(select(min(step * pp.gain, 65504.0), step, step < 0.0)); }
+
 @compute @workgroup_size(8, 8, 1)
 fn save(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = pp.h * pp.w;
     if (gid.x == 0u && gid.y == 0u) {
-        dst[4u * n] = f16(f32(pp.valid));
-        if (pp.valid == 1u) {
-            dst[4u * n + 4u] = dst[4u * n + 3u];
-            dst[4u * n + 3u] = dst[4u * n + 2u];
-            dst[4u * n + 2u] = dst[4u * n + 1u];
+        dst[4u * n] = f16(select(0.0, 1.0, pp.valid == 1u));
+        if (pp.valid != 0u) {
+            dst[4u * n + 4u] = in_time(f32(dst[4u * n + 3u]));
+            dst[4u * n + 3u] = in_time(f32(dst[4u * n + 2u]));
+            dst[4u * n + 2u] = in_time(f32(dst[4u * n + 1u]));
         } else {
             dst[4u * n + 2u] = f16(-1.0);
             dst[4u * n + 3u] = f16(-1.0);
             dst[4u * n + 4u] = f16(-1.0);
         }
     }
-    if (pp.valid == 0u || gid.x >= pp.w || gid.y >= pp.h) { return; }
+    if (pp.valid != 1u || gid.x >= pp.w || gid.y >= pp.h) { return; }
     let i = gid.y * pp.w + gid.x;
     for (var c = 0u; c < 4u; c++) {
-        dst[c * n + i] = f16(f32(src[(pp.c0 + c) * n + i]) * pp.scale);
+        dst[c * n + i] = f16(f32(src[(pp.c0 + c) * n + i]) * pp.scale * pp.gain);
     }
 }
 

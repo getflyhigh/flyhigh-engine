@@ -1609,3 +1609,165 @@ fn a_fence_carried_by_its_period_is_drawn_no_worse() {
     eprintln!("a fence carried by its period: squared error {off:.1}");
     assert!(off < 4600.0, "squared error {off:.1}");
 }
+
+#[test]
+fn the_time_of_a_pair_over_the_last_ones() {
+    let mut times = PairTimes::default();
+    let mut push = |t: Option<f64>| {
+        times.next = t;
+        times.pushed()
+    };
+    // steps as long as each other are exactly 1, however far the clock has run
+    for start in [0.0, 1e9] {
+        push(None);
+        for i in 0..200_000 {
+            assert_eq!(push(Some(start + f64::from(i) * 1001.0 / 60.0)), 1.0, "frame {i} from {start}");
+        }
+    }
+    push(None);
+    assert_eq!(
+        [Some(10.0), Some(20.0), Some(33.0), Some(40.0)].map(&mut push),
+        [1.0, 1.0, 1.3, (7.0f64 / 13.0) as f32]
+    );
+    // no time, one that stands still or goes back, and the pair after each
+    assert_eq!([None, Some(60.0), Some(70.0), Some(90.0)].map(&mut push), [1.0, 1.0, 1.0, 2.0]);
+    assert_eq!([Some(90.0), Some(100.0), Some(5.0), Some(15.0), Some(25.0)].map(&mut push), [1.0; 5]);
+    assert_eq!(push(Some(f64::NAN)), 1.0);
+}
+
+/// Plan level: the plane at the middle of the last pair, and the motion kept for it, after pairs that step `steps` px
+/// in `times`; `told` whether the pairs know their times.
+fn last_plane(gpu: &Gpu, steps: &[f32], times: &[f32], told: bool) -> (f32, f32) {
+    let (h, w) = (12u32, 20u32);
+    let n = (h * w) as usize;
+    let motions: Vec<crate::Tensor> = steps
+        .iter()
+        .map(|d| {
+            let mut v = vec![0f32; 4 * n];
+            v[..n].fill(-d / 2.0);
+            v[2 * n..3 * n].fill(d / 2.0);
+            crate::Tensor { buf: gpu.buf(&v), c: 4, h, w, c0: 0, scale: 1.0 }
+        })
+        .collect();
+    let last = motions.last().unwrap();
+    let state = gpu.contrail_state(last);
+    let mut plan = vec![gpu.contrail_save(&motions[0], &state, false), gpu.contrail_cadence(&motions[0], &state, 1.0)];
+    for i in 1..steps.len() {
+        let save = gpu.contrail_save(&motions[i - 1], &state, true);
+        if told {
+            crate::ops::contrail::set_ratio(gpu, &save, times[i] / times[i - 1]);
+        }
+        plan.push(save);
+        plan.push(gpu.contrail_cadence(&motions[i], &state, 1.0));
+    }
+    let (tau, tau_steps, _) = gpu.contrail_tau(last, &state, 1.0, 0.5);
+    gpu.replay(&plan);
+    gpu.replay(&tau_steps);
+    gpu.wait();
+    let at = (h / 2 * w + w / 2) as usize;
+    let kept = gpu.readback(&state, 4 * n);
+    (gpu.readback(&tau.buf, n)[at], kept[2 * n + at] - kept[at])
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn a_steady_speed_over_uneven_times_is_no_change_of_speed() {
+    let e = engine();
+    let gpu = &e.gpu;
+    let even = last_plane(gpu, &[8.0; 5], &[1.0; 5], true);
+    assert_eq!(even, last_plane(gpu, &[8.0; 5], &[1.0; 5], false));
+    for r in [1.3f32, 0.7] {
+        // the steps go up and down in turn, the last one r times the one before
+        let times = [r, 1.0, r, 1.0, r];
+        let steps = times.map(|t| 8.0 * t);
+        let (tau, kept) = last_plane(gpu, &steps, &times, true);
+        let blind = last_plane(gpu, &steps, &times, false).0;
+        eprintln!("{r}: tau {tau:.4}, {blind:.4} without times, kept {:.3} px a unit of time", kept / r);
+        assert!((kept / r - even.1).abs() < 0.02, "the kept motion is {} px a unit of time", kept / r);
+        assert!((tau - 0.5).abs() < 0.001 && (blind - 0.5).abs() > 0.02, "{r}: {tau}, {blind} without times");
+        // a real change of speed on uneven times bends as on even ones
+        let faster = last_plane(gpu, &[6.0 * r, 6.0, 6.0 * r, 6.0, 8.0 * r], &times, true).0;
+        assert!((faster - last_plane(gpu, &[6.0, 6.0, 6.0, 6.0, 8.0], &[1.0; 5], true).0).abs() < 0.001, "{faster}");
+    }
+    // a step past the limits: the pair's path stays straight, and the next pair's is told by the steps before it
+    for r in [3.0f32, 0.5] {
+        let (tau, _) = last_plane(gpu, &[4.0, 4.0, 4.0, 8.0 * r], &[1.0, 1.0, 1.0, r], true);
+        assert!((tau - 0.5).abs() < 1e-3, "after a step of {r}: {tau}");
+        let held = last_plane(gpu, &[8.0 * r, 8.0, 8.0, 0.0, 8.0], &[r, 1.0, 1.0, 1.0, 1.0], true).0;
+        assert!((held - 0.5).abs() < 1e-3, "a held frame after a step of {r}: {held}");
+    }
+}
+
+/// Every quarter of every pair of a pan that steps to `pans`, pushed at `times`; a reset before frame `reset`.
+fn quarters(
+    e: &Engine,
+    contrail: crate::Contrail,
+    pans: &[u32],
+    times: Option<&[f64]>,
+    reset: Option<usize>,
+) -> Vec<Vec<u8>> {
+    let gpu = &e.gpu;
+    let mut o = TexOptions { contrail, ..TexOptions::new(W, H) };
+    (o.fast_render, o.linear_t, o.iw, o.ih) = (true, true, 128, 96);
+    let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+    for _ in 0..3 {
+        g.add_input(gpu);
+    }
+    g.add_output(gpu);
+    let mut made = Vec::new();
+    for (i, &pan) in pans.iter().enumerate() {
+        if reset == Some(i) {
+            g.reset_history();
+        }
+        write(gpu, &g, i % 3, &pan_picture(W, H, pan));
+        if let Some(t) = times {
+            g.set_time(t[i]);
+        }
+        if g.push_slot(gpu, i % 3).unwrap().ready {
+            for t in [0.25, 0.5, 0.75] {
+                assert!(g.generate(gpu, t, 0).unwrap());
+                made.push(pixels(gpu, &g.outs[0].0));
+            }
+        }
+    }
+    made
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn the_bend_follows_the_times_of_the_frames() {
+    use crate::Contrail::{Off, On};
+    for model in ["flyhighfg2s", "flyhighfg2"] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models").join(model);
+        let e = Engine::load_with(&dir, &crate::EngineOptions::from_env()).expect("the model and a native GPU");
+        let faster = [0, 0, 0, 6, 16, 30, 48];
+        let even: Vec<f64> = (0..7).map(|i| 1000.0 + f64::from(i) * 1001.0 / 60.0).collect();
+        let untold = quarters(&e, On, &faster, None, None);
+        assert!(untold == quarters(&e, On, &faster, Some(&even), None), "{model}: even times change the frames");
+        assert!(untold != quarters(&e, Off, &faster, None, None), "{model}: no bend to compare");
+        // after a reset the times before it count for nothing
+        let hitch = [0.0, 90.0, 100.0, 110.0, 120.0, 130.0, 140.0];
+        let (cut, whole) =
+            (quarters(&e, On, &faster, Some(&hitch), Some(2)), quarters(&e, On, &faster[2..], None, None));
+        assert!(cut[3..] == whole[..], "{model}: a reset keeps a time from before it");
+
+        // a steady 2 px a unit of time, seen at steps of 5 and 9 units
+        let times = [0.0, 5.0, 14.0, 19.0, 28.0, 33.0, 42.0];
+        let pans = times.map(|t| 2 * t as u32);
+        let straight = quarters(&e, Off, &pans, None, None);
+        let off_by = |made: Vec<Vec<u8>>| -> f64 {
+            let (mut sum, mut n) = (0.0, 0);
+            for (p, q) in made.iter().zip(&straight).skip(3) {
+                sum += p.iter().zip(q).map(|(p, q)| f64::from(p.abs_diff(*q))).sum::<f64>();
+                n += p.len();
+            }
+            sum / n as f64
+        };
+        let (told, untold) =
+            (off_by(quarters(&e, On, &pans, Some(&times), None)), off_by(quarters(&e, On, &pans, None, None)));
+        eprintln!(
+            "{model}: a steady pan on uneven times, {told:.3} off the straight path, {untold:.3} without the times"
+        );
+        assert!(told < 0.5 * untold, "{model}: {told:.3} with the times, {untold:.3} without");
+    }
+}

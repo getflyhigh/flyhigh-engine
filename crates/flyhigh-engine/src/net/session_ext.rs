@@ -50,6 +50,7 @@ pub struct SessionExt {
     carry: Option<CarriedPair>,
     middle: Option<usize>, // `renders_middle`: plan_mid's first step of the frame's render
     contrail: Option<(Step, Step)>,
+    contrail_ratio: std::cell::Cell<f32>,
     contrail_gate: Option<Rc<std::cell::Cell<bool>>>,
     maps: Option<(wgpu::Texture, wgpu::TextureView)>,
     anchor_steps: std::cell::RefCell<HashMap<(usize, usize), Step>>, // the same -> anchor_edges
@@ -210,6 +211,7 @@ impl SessionExt {
             carry: resources.carry.take(),
             middle: resources.middle.take(),
             contrail: resources.contrail.take(),
+            contrail_ratio: std::cell::Cell::new(1.0),
             contrail_gate: resources.contrail_gate.take(),
             maps: resources.maps.take(),
             anchor_steps: Default::default(),
@@ -1221,6 +1223,14 @@ impl SessionExt {
     /// FH_Contrail bends the path of the in-betweens.
     pub fn contrail_bends(&self) -> bool {
         self.contrail.is_some()
+    }
+
+    /// FH_Contrail: the next pair takes `ratio` times the last pair's time (1: as long, or not known).
+    pub(crate) fn set_contrail_ratio(&self, gpu: &Gpu, ratio: f32) {
+        let Some((save, _)) = &self.contrail else { return };
+        if self.contrail_ratio.replace(ratio) != ratio {
+            crate::ops::contrail::set_ratio(gpu, save, ratio);
+        }
     }
 
     /// FH_Contrail learned under `Contrail::Mouse`: `on` while the host's mouse drives the camera, which fades the bend
