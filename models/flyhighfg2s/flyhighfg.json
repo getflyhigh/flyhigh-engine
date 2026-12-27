@@ -36,7 +36,8 @@
   "render_sampling": "bicubic",
   "vis_classes": 4,
   "lifted_iterations": 0,
-  "pair_motion": false
+  "pair_motion": false,
+  "contrail": false
  },
  "tensors": {
   "enc.e1.0.weight": {

@@ -13,6 +13,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Changed
 
+- FlyHighFG2s no longer bends the path of its in-betweens by default: it made that model's frames worse. `contrail` is
+  `auto` now, and `on`, `off` and `mouse` still do what they say (in C 0 is `auto` and `mouse` is 3, ABI 1.16).
 - A generated frame of the fast render is cheaper, and its picture is not bit-identical to before. The render alone,
   FlyHighFG2 with `linear_t` at 1080p and x4, on seven recorded clips on a GTX 1650: 0.53 to 0.62 ms with static
   protection, where it took 0.64 to 0.74 ms, and 0.45 to 0.49 ms without it, where it took 0.57 to 0.62 ms. On an

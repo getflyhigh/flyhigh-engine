@@ -354,12 +354,13 @@ pub fn blend_default() -> crate::Blend {
         _ => crate::Blend::FhV1,
     }
 }
-/// The default of `SessionOptions::contrail`: mouse; FH_CONTRAIL=off or on for comparisons.
+/// The default of `SessionOptions::contrail`: auto; FH_CONTRAIL=off, on or mouse for comparisons.
 pub fn contrail_default() -> crate::Contrail {
     match std::env::var("FH_CONTRAIL").as_deref().map(str::trim) {
         Ok("off") => crate::Contrail::Off,
         Ok("on") => crate::Contrail::On,
-        _ => crate::Contrail::Mouse,
+        Ok("mouse") => crate::Contrail::Mouse,
+        _ => crate::Contrail::Auto,
     }
 }
 /// The default of `SessionOptions::nearest_source`: off, FH_NEAR=1 turns it on. The regions help on flicks the network

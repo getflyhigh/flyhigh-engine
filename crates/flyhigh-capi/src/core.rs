@@ -71,12 +71,13 @@ impl FhEngineOptions {
 /// `precise_iterations` 1..3 refinements of precise motion, where auto starts (0 = three); `skip_refine` 1 leaves the
 /// residual head of the t-dependent network out (0 runs it); `static_cell` 2 = static protection on 2 x 2 cells (fast
 /// render only, 0 or 1 = each pixel); `blend` 0 = FH_V1 (with fast_render, else soft), 1 decisive, 2 soft; `skip_pin`
-/// 1 = no FH_Pin (fast_render only); `contrail` (FH_Contrail) 0 = mouse (a learned bend fades out on large moves while
-/// the camera warp is on), 1 on, 2 off. A stream in video mode leaves the last three out. `source_fps` and `factor`:
-/// the source's frame rate and the frames shown per source frame the budget of `precise_motion` 2 and `k` 0 is for (0,
-/// 0 = 60 fps and x2). `static_anchor` (FH_Anchor, with static protection and fast_render) 0 = auto: all of it where
-/// `precise_motion` 2 or `k` 0 time it (the stage search gives it up before a smaller network), else the dense contours
-/// of overlays the world shows through; 1 = all of it, never given up; 2 = the dense contours; 3 = off.
+/// 1 = no FH_Pin (fast_render only); `contrail` (FH_Contrail) 0 = auto (3, or 2 with a model whose meta says so), 1 on,
+/// 2 off, 3 = mouse (a learned bend fades out on large moves while the camera warp is on). A stream in video mode
+/// leaves the last three out. `source_fps` and `factor`: the source's frame rate and the frames shown per source frame
+/// the budget of `precise_motion` 2 and `k` 0 is for (0, 0 = 60 fps and x2). `static_anchor` (FH_Anchor, with static
+/// protection and fast_render) 0 = auto: all of it where `precise_motion` 2 or `k` 0 time it (the stage search gives it
+/// up before a smaller network), else the dense contours of overlays the world shows through; 1 = all of it, never
+/// given up; 2 = the dense contours; 3 = off.
 /// `frame_format` 0 = rgba8, 1 = rgba16float, 2 = rgb10a2unorm, the texels of the frames in and
 /// out; `encoding` 0 = sRGB, 1 = linear (scRGB), 2 = PQ BT.2020; `sdr_white` where SDR white sits (a linear value, PQ
 /// nits; 0 = 1.0 and 203); `headroom` how far the content goes above SDR white (0 = 16; 1 = SDR content, treated

@@ -338,10 +338,11 @@ impl SessionOptionsJs {
         }
         o.contrail = match self.contrail.as_deref() {
             None => o.contrail,
+            Some("auto") => Contrail::Auto,
             Some("mouse") => Contrail::Mouse,
             Some("on") => Contrail::On,
             Some("off") => Contrail::Off,
-            Some(c) => return Err(JsValue::from_str(&format!("contrail '{c}' is not mouse, on or off"))),
+            Some(c) => return Err(JsValue::from_str(&format!("contrail '{c}' is not auto, mouse, on or off"))),
         };
         if let Some(p) = self.crosswind {
             o.crosswind = p;

@@ -54,8 +54,8 @@ for the engine's lifetime.
 Session options: `{ width, height, internal: 'auto' | 'frame' | [w, h], k, repair, render: 'model' | 'bilinear' |
 'bicubic', staticProtection: false | true | { frames, tolerance, cell, anchor: 'auto' | 'hold' | 'contours' | 'off' },
 fastRender, linearT, keepMaps, protectionMask, nearestSource, preciseMotion: false | true | 'auto', preciseBudgetMs,
-sourceFps, factor, preciseIterations, refine, blend: 'fh_v1' | 'decisive' | 'soft', pin, contrail: 'mouse' | 'on' |
-'off', crosswind, vernier, tune }`. Only `width` and `height` are required; the defaults are those of
+sourceFps, factor, preciseIterations, refine, blend: 'fh_v1' | 'decisive' | 'soft', pin, contrail: 'auto' | 'mouse' |
+'on' | 'off', crosswind, vernier, tune }`. Only `width` and `height` are required; the defaults are those of
 [options.md](options.md) (`internal` auto = the 480-line rung above 960 px, lines on the short side, `k` 0 = auto,
 `repair` 0). `blend`, `pin` and `contrail` act in realtime only; FH_V1 and FH_Pin need `fastRender`. FH_Contrail needs a
 stream, since a Core session cannot tell which pair came before, and FlyHighFG ignores it. FH_Crosswind

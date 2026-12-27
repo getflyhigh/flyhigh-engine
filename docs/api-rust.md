@@ -48,13 +48,13 @@ let rgba = s.read_rgba(out)?.block(engine.gpu())?;            // or present s.ou
   FH_Anchor under the auto settings, given up before a smaller network; the dense contours with fixed settings), `Hold`,
   `Contours`, `Off`), `fast_render`, `linear_t`, `keep_maps`, `protection_mask`, `nearest_source`, `precise_motion`
   (`Off`, `On`, `Auto`) with `precise_budget_ms` / `source_fps` / `factor` / `precise_iterations`, `refine`, `tune`, and
-  for realtime `blend` (`Blend::FhV1`, `Decisive`, `Soft`), `pin` and `contrail` (`Contrail::Mouse`, `On`, `Off`;
-  FlyHighFG and a Core `Session` ignore it, a `Stream` or a `Generator` runs it). FH_V1 and FH_Pin need `fast_render`;
-  FH_Crosswind (`crosswind`) and FH_Vernier (`vernier`), off by default, need `fast_render` and `linear_t`. `frames`
-  (`Frames { format, encoding, sdr_white, headroom }`; `FrameFormat::Rgba8`, `Rgba16Float`, `Rgb10a2`;
-  `Encoding::Srgb`, `Linear`, `Pq`) takes HDR frames in and gives them out ([integration](integration.md#hdr-frames));
-  slots, `write_rgba` and `read_rgba` then carry the format's texels, `report().frames` says what runs.
-  `validate()` names the field and the reason; `Session::new` validates.
+  for realtime `blend` (`Blend::FhV1`, `Decisive`, `Soft`), `pin` and `contrail` (`Contrail::Auto`, `Mouse`, `On`,
+  `Off`; FlyHighFG and a Core `Session` ignore it, a `Stream` or a `Generator` runs it). FH_V1 and FH_Pin need
+  `fast_render`; FH_Crosswind (`crosswind`) and FH_Vernier (`vernier`), off by default, need `fast_render` and
+  `linear_t`. `frames` (`Frames { format, encoding, sdr_white, headroom }`; `FrameFormat::Rgba8`, `Rgba16Float`,
+  `Rgb10a2`; `Encoding::Srgb`, `Linear`, `Pq`) takes HDR frames in and gives them out
+  ([integration](integration.md#hdr-frames)); slots, `write_rgba` and `read_rgba` then carry the format's texels,
+  `report().frames` says what runs. `validate()` names the field and the reason; `Session::new` validates.
 - `Session`: `add_input` / `add_output`, `input_texture` / `output_texture` (and views), `write_rgba`, `write_mask`
   (the protection mask of `protection_mask`, one byte per pixel), `read_rgba`
   (a `Readback<Vec<u8>>`: native `block(gpu)`, browser `finish().await`), `pair(a, b)`, `mid(t, out)`,

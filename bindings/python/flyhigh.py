@@ -366,7 +366,7 @@ _BACKENDS = {"auto": 0, "vulkan": 1, "dx12": 2, "metal": 3, "gl": 4}
 _PRECISION = {"auto": 0, "f16": 1, "f32": 2}
 _RENDER = {"model": 0, "bilinear": 1, "bicubic": 2}
 _BLEND = {"fh_v1": 0, "decisive": 1, "soft": 2}
-_CONTRAIL = {"mouse": 0, "on": 1, "off": 2}
+_CONTRAIL = {"auto": 0, "on": 1, "off": 2, "mouse": 3}
 _ANCHOR = {"auto": 0, "hold": 1, "contours": 2, "off": 3}
 _FRAME_FORMAT = {"rgba8": 0, "rgba16float": 1, "rgb10a2": 2}
 _ENCODING = {"srgb": 0, "linear": 1, "pq": 2}
@@ -564,12 +564,12 @@ class Session:
     static_protection=None|True|False|{"frames", "tolerance", "cell", "anchor": "auto"|"hold"|"contours"|"off"},
     fast_render=False, linear_t=False, keep_maps=False, protection_mask=False, nearest_source=None,
     precise_motion=None|True|False|"auto", precise_budget_ms=None, precise_iterations=None, refine=None,
-    blend=None|"fh_v1"|"decisive"|"soft", pin=None, contrail=None|"mouse"|"on"|"off", crosswind=None, vernier=None,
-    tune=None, frames=None|{"format": "rgba8"|"rgba16float"|"rgb10a2", "encoding": "srgb"|"linear"|"pq", "sdr_white",
-    "headroom"}); None keeps the library's default (FH_NEAR / FH_PRECISE / FH_BLEND / FH_PIN / FH_CONTRAIL /
-    FH_CROSSWIND / FH_VERNIER in the environment). An option that needs another one is left out without it:
-    report()["dropped"] lists each with what it needs. HDR frames are written and read as their texels: 8 bytes a pixel for
-    rgba16float (half floats, numpy float16), 4 for rgb10a2."""
+    blend=None|"fh_v1"|"decisive"|"soft", pin=None, contrail=None|"auto"|"mouse"|"on"|"off", crosswind=None,
+    vernier=None, tune=None, frames=None|{"format": "rgba8"|"rgba16float"|"rgb10a2", "encoding": "srgb"|"linear"|"pq",
+    "sdr_white", "headroom"}); None keeps the library's default (FH_NEAR / FH_PRECISE / FH_BLEND / FH_PIN / FH_CONTRAIL
+    / FH_CROSSWIND / FH_VERNIER in the environment). An option that needs another one is left out without it:
+    report()["dropped"] lists each with what it needs. HDR frames are written and read as their texels: 8 bytes a pixel
+    for rgba16float (half floats, numpy float16), 4 for rgb10a2."""
 
     def __init__(self, engine: Engine, model: Model, width: int, height: int, **options):
         self._o = _session_options(width, height, **options)
@@ -650,7 +650,7 @@ class Generator:
     the Stream. Generator(engine, model, width, height, mode="realtime"|"video", cadence=False,
     internal="auto"|"frame"|(w, h), k=None (0 = auto), repair=None, render="model"|"bilinear"|"bicubic",
     static_protection=None|True|False|{"frames", "tolerance"}, fast_render=False, linear_t=False,
-    blend=None|"fh_v1"|"decisive"|"soft", pin=None, contrail=None|"mouse"|"on"|"off"); None keeps the library's
+    blend=None|"fh_v1"|"decisive"|"soft", pin=None, contrail=None|"auto"|"mouse"|"on"|"off"); None keeps the library's
     default. push and push_at return the frames they queued as (rgba, phase, real) tuples."""
 
     def __init__(self, engine: Engine, model: Model, width: int, height: int, mode: str = "realtime",

@@ -111,9 +111,11 @@ typedef struct FhSessionOptions {
     uint32_t skip_pin;          /* 1 = no FH_Pin: with fast_render, pixels that stand on the screen while the world
                                    behind them moves keep the sources' mean (ABI 1.11; 0 keeps it, the default; a
                                    stream in video mode leaves it out) */
-    uint32_t contrail;          /* FH_Contrail, models that bend the motion path (ABI 1.11): 0 = the bend, a learned one
-                                   faded out on large moves while the camera warp is on (the default); 1 = always;
-                                   2 = off (a stream in video mode leaves it out) */
+    uint32_t contrail;          /* FH_Contrail, models that bend the motion path (ABI 1.11): 0 = auto (the default),
+                                   the bend with the models it helps (3) and none with FlyHighFG2s (2), whose frames
+                                   it makes worse; 1 = always; 2 = off; 3 = a learned bend fades out on large moves
+                                   while the camera warp is on (ABI 1.16; before it 0 was this) (a stream in video
+                                   mode leaves it out) */
     uint32_t factor;            /* precise_motion 2 or k 0: the frames shown per source frame; a stage's cost counts its
                                    factor - 1 in-betweens (ABI 1.14; 0 = 2, the default) */
     uint32_t static_anchor;     /* FH_Anchor, with keep_static and fast_render (ABI 1.15, in the place of 1.14's reserved
@@ -401,8 +403,8 @@ typedef struct FhOptions {
     uint32_t linear_t;          /* 1 = with fast_render: the t-dependent network once per pair, phases scaled linearly */
     uint32_t blend;             /* realtime (ABI 1.11): as FhSessionOptions.blend; 0 = FH_V1 (the default) */
     uint32_t skip_pin;          /* realtime (ABI 1.11): as FhSessionOptions.skip_pin; 0 keeps FH_Pin (the default) */
-    uint32_t contrail;          /* realtime (ABI 1.11): as FhSessionOptions.contrail; a generator has no camera warp,
-                                   so 0 (the default) bends as 1 does */
+    uint32_t contrail;          /* realtime (ABI 1.11): as FhSessionOptions.contrail; 0 = auto (the default);
+                                   a generator has no camera warp, so 3 bends as 1 does */
 } FhOptions;
 
 int          fh_options_init(FhOptions* out, size_t size, uint32_t width, uint32_t height);

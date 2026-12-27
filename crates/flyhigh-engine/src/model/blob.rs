@@ -15,6 +15,8 @@ pub struct Blob {
     /// meta `pair_motion`: whether the pair's `flow` is the motion between the frames; false = a start the phase head
     /// adds most of it to, so only the finished maps say how far things moved
     pub pair_motion: bool,
+    /// meta `contrail`: whether FH_Contrail's bend is on for the model unless the host says otherwise
+    pub contrail: bool,
     /// meta `default_K`: the refinement passes the model is made for; `k` auto runs no more
     pub default_k: Option<u32>,
     /// meta `K_range`: the refinement passes the model accepts; a `k` outside is refused
@@ -51,10 +53,12 @@ impl Blob {
             Some(n) => anyhow::bail!("manifest: meta.vis_classes is {n}, not 3 or 4"),
         };
         let lifted_iterations = uint("lifted_iterations")?;
-        let pair_motion = match &meta["pair_motion"] {
-            Value::Null => true,
-            v => v.as_bool().context("manifest: meta.pair_motion is not true or false")?,
+        let on_unless_told = |key: &str| match &meta[key] {
+            Value::Null => Ok(true),
+            v => v.as_bool().with_context(|| format!("manifest: meta.{key} is not true or false")),
         };
+        let pair_motion = on_unless_told("pair_motion")?;
+        let contrail = on_unless_told("contrail")?;
         let default_k = uint("default_K")?.map(|n| n.clamp(1, 3));
         let k_range = match &meta["K_range"] {
             Value::Null => None,
@@ -66,7 +70,7 @@ impl Blob {
                 }
             }
         };
-        Ok(Blob { bytes, man, render_cubic, vis4, lifted_iterations, pair_motion, default_k, k_range })
+        Ok(Blob { bytes, man, render_cubic, vis4, lifted_iterations, pair_motion, contrail, default_k, k_range })
     }
     /// Whether the model has a lifted level: precise motion runs its fine block a second time there.
     pub fn lifts(&self) -> bool {
@@ -102,6 +106,12 @@ mod tests {
         assert_eq!(blob(r#"{"lifted_iterations": 0}"#).lifted_iterations, Some(0));
         assert!(!blob(r#"{"lifted_iterations": 0}"#).lifts() && blob("{}").lifts());
         assert_eq!(blob("{}").lifted_iterations, None);
+    }
+
+    #[test]
+    fn contrail_comes_from_the_meta() {
+        assert!(!blob(r#"{"contrail": false}"#).contrail);
+        assert!(blob("{}").contrail && blob(r#"{"contrail": true}"#).contrail);
     }
 
     #[test]

@@ -211,7 +211,7 @@ pub(crate) unsafe fn options_size_wh(host: *const u32) -> Result<(u32, u32), Str
 /// default 8); `static_tolerance` levels still counted as unchanged (default 4); `fast_render` 1 = texture-sampled
 /// render (same quality, cheaper per generated frame); `linear_t` 1 = the t-dependent network once per pair (with
 /// fast_render); `blend`, `skip_pin` and `contrail` (ABI 1.11) as in `FhSessionOptions`, realtime only (a generator
-/// has no camera warp, so `contrail` 0 bends as 1 does).
+/// has no camera warp, so `contrail` 3 bends as 1 does).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct FhOptions {
@@ -254,18 +254,20 @@ pub(crate) fn blend_from(code: u32) -> Result<Blend, String> {
 
 pub(crate) fn contrail_code(c: Contrail) -> u32 {
     match c {
-        Contrail::Mouse => 0,
+        Contrail::Auto => 0,
         Contrail::On => 1,
         Contrail::Off => 2,
+        Contrail::Mouse => 3,
     }
 }
 
 pub(crate) fn contrail_from(code: u32) -> Result<Contrail, String> {
     match code {
-        0 => Ok(Contrail::Mouse),
+        0 => Ok(Contrail::Auto),
         1 => Ok(Contrail::On),
         2 => Ok(Contrail::Off),
-        c => Err(format!("unknown contrail {c} (0 mouse, 1 on, 2 off)")),
+        3 => Ok(Contrail::Mouse),
+        c => Err(format!("unknown contrail {c} (0 auto, 1 on, 2 off, 3 mouse)")),
     }
 }
 
