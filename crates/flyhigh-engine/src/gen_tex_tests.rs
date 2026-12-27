@@ -1771,3 +1771,34 @@ fn the_bend_follows_the_times_of_the_frames() {
         assert!(told < 0.5 * untold, "{model}: {told:.3} with the times, {untold:.3} without");
     }
 }
+
+/// The middle of the last of three pairs on a speed-up, under `contrail`.
+fn sped_up(e: &Engine, contrail: crate::Contrail) -> Vec<u8> {
+    let gpu = &e.gpu;
+    let mut o = TexOptions { fast_render: true, linear_t: true, contrail, ..TexOptions::new(W, H) };
+    (o.iw, o.ih) = (128, 96);
+    let mut g = GenTex::new(gpu, &e.blob, &e.ops, o, None).unwrap();
+    for _ in 0..4 {
+        g.add_input(gpu);
+    }
+    g.add_output(gpu);
+    for (i, pan) in [0, 3, 9, 18].into_iter().enumerate() {
+        write(gpu, &g, i, &pan_picture(W, H, pan));
+        g.push_slot(gpu, i).unwrap();
+    }
+    assert!(g.generate(gpu, 0.5, 0).unwrap());
+    pixels(gpu, &g.outs[0].0)
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn the_bend_is_on_by_default_only_with_the_models_it_helps() {
+    use crate::Contrail::{Auto, Mouse, Off, On};
+    let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models");
+    for (model, default) in [("flyhighfg2s", Off), ("flyhighfg2", Mouse)] {
+        let e = Engine::load(&models.join(model)).expect("the model and a native GPU");
+        let made = |c| sped_up(&e, c);
+        assert!(made(Auto) == made(default), "{model}: auto is not {default:?}");
+        assert!(made(On) != made(Off) && made(Mouse) != made(Off), "{model}: asked for, the bend runs");
+    }
+}

@@ -406,8 +406,8 @@ impl GenTex {
             decisive: opts.mode == TexMode::Realtime
                 && (opts.blend == crate::Blend::Decisive || (opts.blend == crate::Blend::FhV1 && opts.fast_render)),
             coherent: opts.blend == crate::Blend::FhV1,
-            contrail: opts.contrail != crate::Contrail::Off && opts.mode == TexMode::Realtime,
-            contrail_gate: opts.contrail == crate::Contrail::Mouse,
+            contrail: opts.contrail.with(blob) != crate::Contrail::Off && opts.mode == TexMode::Realtime,
+            contrail_gate: opts.contrail.with(blob) == crate::Contrail::Mouse,
             // only behind static protection's three-pair gate (render_static_src); render_tex has none
             still: crate::options::still_default()
                 && opts.keep_static

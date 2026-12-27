@@ -82,13 +82,14 @@ fh_session_read_rgba(s, out, rgba, 1920 * 1080 * 4);           // waits for the 
   mask comes through `fh_session_write_mask` / `fh_stream_write_mask`, one byte per pixel), `nearest_source`,
   `precise_motion` with `precise_budget_ms` / `precise_iterations` / `source_fps` / `factor` (below), `skip_refine`,
   `tune` (the autotune table text). ABI 1.11 adds three realtime fields, 0 being the default of each: `blend` (0 FH_V1,
-  1 decisive, 2 soft), `skip_pin` (1 turns FH_Pin off) and `contrail` (0 mouse, 1 on, 2 off; a stream runs it, a Core
-  session and FlyHighFG ignore it). FH_V1 and FH_Pin need `fast_render`. ABI 1.15 adds `static_anchor` in the place of
-  1.14's reserved field (0 auto, the default: all of FH_Anchor where `precise_motion` 2 or `k` 0 time it, else only the
-  dense contours of overlays the world shows through, as before its hold; 1 all of it, never given up; 2 the dense
-  contours; 3 off). It appends `crosswind` (FH_Crosswind) and `vernier` (FH_Vernier) (1 on, 0 off, the default;
-  with `fast_render` and `linear_t`, [integration.md](integration.md#scrolling-text-and-fine-detail)). An option out
-  of range fails `fh_session_create` with the field named in `fh_last_error`.
+  1 decisive, 2 soft), `skip_pin` (1 turns FH_Pin off) and `contrail` (0 auto, 1 on, 2 off, and from ABI 1.16 3 mouse; a
+  stream runs it, a Core session and FlyHighFG ignore it). FH_V1 and FH_Pin need `fast_render`. ABI 1.15 adds
+  `static_anchor` in the place of 1.14's reserved field (0 auto, the default: all of FH_Anchor where `precise_motion` 2
+  or `k` 0 time it, else only the dense contours of overlays the world shows through, as before its hold; 1 all of it,
+  never given up; 2 the dense contours; 3 off). It appends `crosswind` (FH_Crosswind) and `vernier` (FH_Vernier) (1 on,
+  0 off, the default; with `fast_render` and `linear_t`,
+  [integration.md](integration.md#scrolling-text-and-fine-detail)). An option out of range fails `fh_session_create`
+  with the field named in `fh_last_error`.
 - `fh_session_pair_timed` / `fh_session_mid_timed` give GPU milliseconds from timestamp queries (1 measured, 0 none
   on this device). `fh_session_warm_up` compiles every kernel before the first real frame. `fh_session_generate` is
   `pair` and `mid` in one call. `fh_session_report_json`: sizes, plan steps, slots, and

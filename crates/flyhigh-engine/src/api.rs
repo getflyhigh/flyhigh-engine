@@ -113,7 +113,7 @@ pub struct Options {
     pub blend: crate::Blend,
     /// realtime with fast_render: `SessionOptions::pin` (default on)
     pub pin: bool,
-    /// realtime: `SessionOptions::contrail` (default mouse, here the same as on: a Generator has no camera warp)
+    /// realtime: `SessionOptions::contrail` (default auto; mouse bends as on does here: a Generator has no camera warp)
     pub contrail: crate::Contrail,
     /// persisted autotune table for this frame size ("" = default kernel routing)
     pub tune: String,

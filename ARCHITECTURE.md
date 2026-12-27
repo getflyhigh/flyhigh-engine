@@ -560,7 +560,8 @@ motion is scaled to the phase after it (`phase`: `middle` in the graph). The vis
 render takes from the two frames in place mixed by the phase. The plane of phases is t everywhere, or with `contrail` in
 realtime FH_Contrail's phase of each point on a path that keeps the acceleration seen across the previous pair:
 FlyHighFG2 computes the bend with a small network of its own (`contrail_feats`, `contrail_plane`), FlyHighFG2s from the
-two pairs' motion alone (`contrail_k.wgsl`). Under `contrail` `mouse`, the default, the learned bend fades out where a
+two pairs' motion alone (`contrail_k.wgsl`), and only when the host asks for it: its manifest says `contrail` false.
+Under `contrail` `mouse`, what the default `auto` is for the others, the learned bend fades out where a
 pair moves 12 to 24 px of an 800-line picture while the camera warp is on: a mouse flick does not keep the acceleration
 of the pair before it. A pair whose source frames do not follow on from the last pair's (the first, one after a pair
 the host pushed idle such as a cut or a held frame the Stream's classifier found, one after a reset) has no previous

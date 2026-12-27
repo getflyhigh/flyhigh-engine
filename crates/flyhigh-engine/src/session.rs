@@ -49,10 +49,23 @@ pub enum Blend {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Contrail {
+    /// `Mouse`, or `Off` with a model whose meta says `contrail` false (FlyHighFG2s).
+    Auto,
     Off,
     On,
     /// A learned bend fades out on large moves while a Stream's camera warp is on.
     Mouse,
+}
+
+impl Contrail {
+    /// What runs with `blob`: `Auto` as its meta has it, any other as asked.
+    pub(crate) fn with(self, blob: &crate::Blob) -> Contrail {
+        match self {
+            Contrail::Auto if blob.contrail => Contrail::Mouse,
+            Contrail::Auto => Contrail::Off,
+            asked => asked,
+        }
+    }
 }
 
 /// Whether the pair stage refines the motion on a larger picture (`SessionOptions::precise_motion`).
@@ -256,7 +269,8 @@ pub struct SessionOptions {
     #[option(default = "on", values = "on, off", c = "skip_pin (0 runs it, 1 leaves it out)")]
     pub pin: bool,
     /// FH_Contrail, with a model that bends the motion path (others ignore it): an in-between follows the acceleration
-    /// seen across the previous pair instead of the straight path from one frame to the next. `mouse`: while a
+    /// seen across the previous pair instead of the straight path from one frame to the next. `auto`: `mouse`, and
+    /// `off` with FlyHighFG2s, whose frames it makes worse (the model's meta `contrail` says which). `mouse`: while a
     /// Stream's camera warp is on, a learned bend fades out where a pair moves 12 to 24 px of an 800-line picture, as
     /// a mouse flick does not keep the acceleration of the pair before it. The pair after a held or repeated frame or a
     /// doubled step that stands out of steps alike (a video's cadence) is not bent. A Stream compares the two pairs per
@@ -264,7 +278,7 @@ pub struct SessionOptions {
     /// the last. A Stream in video mode and a Core session leave it out. FlyHighFG2 bends the middle of a pair; its
     /// other phases lie on straight lines from it. The environment variable `FH_CONTRAIL` (off, on, mouse) sets the
     /// default.
-    #[option(default = "mouse", values = "off, on, mouse", c = "contrail (0 mouse, 1 on, 2 off)")]
+    #[option(default = "auto", values = "auto, off, on, mouse", c = "contrail (0 auto, 1 on, 2 off, 3 mouse)")]
     pub contrail: Contrail,
     /// FH_Crosswind, with `fast_render` and `linear_t`: the pair is searched for shifts of the whole picture that the
     /// network's reduced picture cannot tell apart, rows alike (a list, a page of text, a chat) scrolled by more than a
