@@ -191,6 +191,35 @@ fn sdr_content_in_the_hdr_forms_gives_the_sdr_result() {
 
 #[test]
 #[ignore]
+fn a_still_panel_of_sdr_content_is_held_alike_in_hdr_forms() {
+    let Some(e) = engine() else { return };
+    let m = Model::from_dir(&model_dir()).unwrap();
+    // white and black strokes that stand while the ground moves: the cubic read goes past both, and FH_Pin holds them
+    let scene = |t: f32| -> Picture {
+        let mut p = sdr_scene(2.0 * t);
+        for (i, l) in p.iter_mut().enumerate() {
+            let (x, y) = (i as u32 % W, i as u32 / W);
+            if (40..200).contains(&x) && (30..100).contains(&y) {
+                *l = if (x / 2 + y / 5) % 3 == 0 { 1.0 } else { 0.0 };
+            }
+        }
+        p
+    };
+    let (a, b) = (scene(0.0), scene(1.0));
+    let sdr = levels(&inbetween(&e, &m, Frames::default(), &a, &b));
+    for encoding in [Encoding::Srgb, Encoding::Linear] {
+        let got = levels(&inbetween(&e, &m, hdr(FrameFormat::Rgba16Float, encoding, 1.0), &a, &b));
+        let far = got.iter().zip(&sdr).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+        eprintln!("{encoding:?}: largest difference {far:.0} levels");
+        // 40 = 255 * 0.4 / 2.55: FH_Pin goes from none to all over 2.55 levels between the sources, and half floats
+        // move that by up to 0.4 (1/16 a code, 1.6 with the linear form's second rounding, both sources, 1.9 for the
+        // cubic weights)
+        assert!(far <= 40.0, "{encoding:?}: {far} levels from the SDR in-between");
+    }
+}
+
+#[test]
+#[ignore]
 fn highlights_survive_an_in_between() {
     let Some(e) = engine() else { return };
     let m = Model::from_dir(&model_dir()).unwrap();
@@ -219,6 +248,40 @@ fn highlights_survive_an_in_between() {
         let halo = (0..got.len()).filter(|&i| got[i] > 1.0 && !near(i)).count();
         eprintln!("{frames:?}: {clipped} pixels held at SDR white, {halo} bright pixels off the highlights");
         assert_eq!((clipped, halo), (0, 0), "{frames:?}");
+    }
+}
+
+/// Hard-edged boxes of 1 to 40 px at `peak` times SDR white on a dark ground, moving 5 px right and 3 px down a frame:
+/// the middle reads them between texels, where the cubic weights go past an edge.
+fn boxes(t: f32, peak: f32) -> Picture {
+    let (dx, dy) = ((5.0 * t) as i32, (3.0 * t) as i32);
+    let inside = |x: i32, y: i32| {
+        [1, 2, 3, 6, 12, 40].iter().enumerate().any(|(i, s)| {
+            let (x0, y0) = (12 + 36 * i as i32 + dx, 40 + 12 * (i as i32 % 2) + dy);
+            (x0..x0 + s).contains(&x) && (y0..y0 + s).contains(&y)
+        })
+    };
+    (0..W * H).map(|i| if inside((i % W) as i32, (i / W) as i32) { peak } else { 0.02 }).collect()
+}
+
+#[test]
+#[ignore]
+fn an_in_between_is_no_brighter_than_its_sources() {
+    let Some(e) = engine() else { return };
+    let m = Model::from_dir(&model_dir()).unwrap();
+    for (format, encoding, headroom, peak) in [
+        (FrameFormat::Rgba16Float, Encoding::Linear, 0.0, 10.0),
+        (FrameFormat::Rgb10a2, Encoding::Pq, 0.0, 10.0),
+        (FrameFormat::Rgba16Float, Encoding::Srgb, 1.0, 1.0),
+        (FrameFormat::Rgba16Float, Encoding::Linear, 1.0, 1.0),
+    ] {
+        let frames = hdr(format, encoding, headroom);
+        let got = inbetween(&e, &m, frames, &boxes(0.0, peak), &boxes(1.0, peak));
+        let most = got.iter().cloned().fold(0.0, f32::max);
+        let over = got.iter().filter(|&&l| l > 1.02 * peak).count();
+        eprintln!("{frames:?}: brightest {most:.3} of boxes at {peak}, {over} pixels over");
+        assert!(over == 0, "{frames:?}: {over} pixels over the sources, the brightest {most}");
+        assert!(most > 0.98 * peak, "{frames:?}: the boxes fall to {most}");
     }
 }
 

@@ -1,7 +1,8 @@
 // HDR frames (SessionOptions::frames): the encodings' transfer functions and the analysis view, appended to
 // hdr_in.wgsl and to render_tex.wgsl's HDR variants. Linear values are relative to SDR white.
-// enc / white: the frames' encoding and SDR white; wdom / wwhite: the render's; rt: the render's is not the frames'
-struct HdrPar { enc: u32, wdom: u32, rt: u32, _a: u32, white: f32, wwhite: f32, head: f32, _b: f32 };
+// enc / white: the frames' encoding and SDR white; wdom / wwhite: the render's; rt: the render's is not the frames';
+// wcode: SDR white in the render's encoding
+struct HdrPar { enc: u32, wdom: u32, rt: u32, _a: u32, white: f32, wwhite: f32, head: f32, wcode: f32 };
 @group(0) @binding(13) var<uniform> hp: HdrPar;
 
 const BT2020_TO_709: mat3x3<f32> = mat3x3<f32>(
@@ -53,8 +54,6 @@ fn tone(l: vec3<f32>) -> vec3<f32> {
     let y = x * (1.0 + x / (w * w)) / (1.0 + x);
     return min(select(l, KNEE + (1.0 - KNEE) * y, l > vec3<f32>(KNEE)), vec3<f32>(1.0));
 }
+fn to_709(l: vec3<f32>) -> vec3<f32> { return select(l, BT2020_TO_709 * l, hp.enc == 2u); }
 // linear in the frame's primaries -> the analysis view's sRGB code
-fn view(l: vec3<f32>) -> vec3<f32> {
-    let m = select(l, BT2020_TO_709 * l, hp.enc == 2u);
-    return lin_srgb(clamp(tone(m), vec3<f32>(0.0), vec3<f32>(1.0)));
-}
+fn view(l: vec3<f32>) -> vec3<f32> { return lin_srgb(clamp(tone(to_709(l)), vec3<f32>(0.0), vec3<f32>(1.0))); }

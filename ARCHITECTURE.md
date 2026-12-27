@@ -593,8 +593,9 @@ frames themselves: `render_tex.wgsl`'s hooks (`ana`, `lim`, `add_res`, `pix`) ar
 its HDR variants (`hdr_render.wgsl`, output `rgba16float` or `rgb10a2unorm`), compare colours on the analysis view's
 values and write the frames' encoding. It blends in PQ codes, so a frame not in PQ is also converted once into an
 `rgba16float` copy in PQ (mirrored below 0); at `headroom` 1, SDR content, the view is the picture and the render
-blends in sRGB codes as for rgba8. The exact render builds the picture from the network's 8-bit tensors and its
-residual head, and refuses HDR frames.
+blends in sRGB codes as for rgba8. Above SDR white, where an rgba8 frame clamps, a pixel is held to the brightest sample
+it is made of (`bound`): the cubic weights go past an edge, and in PQ codes that would be several times the light. The
+exact render builds the picture from the network's 8-bit tensors and its residual head, and refuses HDR frames.
 
 ## Static plans
 
