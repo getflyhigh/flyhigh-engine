@@ -206,7 +206,7 @@ struct HdrPar {
     white: f32,
     wwhite: f32,
     head: f32,
-    _b: f32,
+    wcode: f32,
 }
 
 fn enc_index(e: Encoding) -> u32 {
@@ -215,6 +215,12 @@ fn enc_index(e: Encoding) -> u32 {
         Encoding::Linear => 1,
         Encoding::Pq => 2,
     }
+}
+
+/// The PQ code of `nits`.
+fn pq_code(nits: f32) -> f32 {
+    let p = (f64::from(nits) / 10000.0).clamp(0.0, 1.0).powf(0.1593017578125);
+    ((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p)).powf(78.84375) as f32
 }
 
 /// An input slot's analysis view and, where the render does not work in the frame's encoding, its frame in the
@@ -247,22 +253,21 @@ impl HdrIn {
         // the motion misses leaves a dimmer ghost than in sRGB codes or in light
         let wdom = if frames.head() == 1.0 { 0 } else { 2 };
         let copy = wdom != enc;
+        // the reference white of PQ video where the render converts into PQ
+        let wwhite = match (copy, wdom) {
+            (false, _) => white,
+            (true, 2) => 203.0,
+            _ => 1.0,
+        };
         let p = HdrPar {
             enc,
             wdom,
             rt: copy as u32,
             _a: 0,
             white,
-            // the reference white of PQ video
-            wwhite: if !copy {
-                white
-            } else if wdom == 2 {
-                203.0
-            } else {
-                1.0
-            },
+            wwhite,
             head: frames.head(),
-            _b: 0.0,
+            wcode: if wdom == 2 { pq_code(wwhite) } else { 1.0 },
         };
         let par = gpu.buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fh_hdr_params"),

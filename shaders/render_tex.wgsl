@@ -23,6 +23,8 @@ fn lim(c: vec3<f32>) -> vec3<f32> { return clamp(c, vec3<f32>(0.0), vec3<f32>(1.
 fn add_res(c: vec3<f32>, r: vec3<f32>) -> vec3<f32> { return c + r; }
 fn pix(c: vec3<f32>) -> vec4<f32> { return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0); }
 fn relit(c: vec3<f32>, a: vec3<f32>) -> vec3<f32> { return a; }
+fn seen(s: vec3<f32>) {}
+fn bound(c: vec3<f32>) -> vec3<f32> { return c; }
 
 // motion and visibility are read this many quarter cells in from the border, where the network's own are unreliable
 const EDGE_Q: f32 = 4.0;
@@ -37,7 +39,14 @@ fn mq(layer: i32, x: f32, y: f32) -> vec4<f32> {
 }
 // = grid_sample bilinear, align_corners=True, border padding, at pixel indices (x, y)
 fn bi(t: texture_2d<f32>, x: f32, y: f32) -> vec3<f32> {
-    return textureSampleLevel(t, samp, vec2<f32>((x + 0.5) / f32(pp.w), (y + 0.5) / f32(pp.h)), 0.0).rgb;
+    let s = textureSampleLevel(t, samp, vec2<f32>((x + 0.5) / f32(pp.w), (y + 0.5) / f32(pp.h)), 0.0).rgb;
+    seen(s);
+    return s;
+}
+fn held(t: texture_2d<f32>, at: vec2<i32>) -> vec3<f32> {
+    let s = textureLoad(t, at, 0).rgb;
+    seen(s);
+    return s;
 }
 fn sample(t: texture_2d<f32>, gx: f32, gy: f32) -> vec3<f32> {
     if (pp.cubic != 0u) { return sample_cubic(t, gx, gy); }
@@ -186,9 +195,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var c = ca * wa + cb * wb;
     if ((pp.decisive & 512u) != 0u) { c = add_res(c, mq(2, at.x, at.y).zyx * r_k); }   // BGR -> RGB
+    c = bound(c);
     // bit 4: the fourth class, in place: its share goes from the warped blend to the unwarped sources mixed by t
     if ((pp.decisive & 16u) != 0u && kind.y > 0.0) {
-        c = mix(c, mix(textureLoad(tex_a, here, 0).rgb, textureLoad(tex_b, here, 0).rgb, pp.t), kind.y);
+        c = mix(c, mix(held(tex_a, here), held(tex_b, here), pp.t), kind.y);
     }
     // bit 7: FH_Pin (options.rs); the patch's statistics come from the pair stage (pin_stats.wgsl). Most pixels leave at
     // the first test, where the warped sources agree, or at the second: the patch is no place for a pin
@@ -196,7 +206,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let s = unpack2x16unorm(pin[y * pp.w + x]);
         if (s.y > 0.0) {
             let w = clamp((ef - 3.0 * s.x / 16.0 - PIN_M) / PIN_M, 0.0, 1.0) * s.y;
-            c = mix(c, 0.5 * (textureLoad(tex_a, here, 0).rgb + textureLoad(tex_b, here, 0).rgb), w);
+            c = mix(c, 0.5 * (held(tex_a, here) + held(tex_b, here)), w);
         }
     }
     if (pp.use_static != 0u) {
@@ -205,7 +215,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let k = select(0.0, clamp((ag - pp.min_age + 2.0) / 2.0, 0.0, 1.0), ag >= 1.0);
         if (raw > 0.0 || k > 0.0) {
             // mixed by the phase: what FH_Anchor holds shows the world through, which goes on from one source to the other
-            let own = mix(textureLoad(tex_a, here, 0).rgb, textureLoad(tex_b, here, 0).rgb, pp.t);
+            let own = mix(held(tex_a, here), held(tex_b, here), pp.t);
             c = mix(c, own, raw);
             c = mix(c, own, k);
         }

@@ -74,6 +74,11 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- HDR: bright edges in a generated frame could come out two to three times brighter than anything in the source, as
+  small sparks. A pixel above SDR white is now no brighter than the parts of the source it is made of. SDR frames do
+  not change.
+- SDR content in an HDR frame format (`headroom` 1): some pixels of still text and icons moved with the world where the
+  same frames in `rgba8` keep them in place. In `rgba16float` both are now drawn alike.
 - With source frames unevenly apart (a game without a frame cap, a dropped frame) FH_Contrail took a longer step for a
   change of speed and bent the path of the in-betweens. A Stream now counts the time between the frames; a `Generator`
   host can tell it with the new `set_time` (C `fh_generator_set_time`, ABI 1.16). Evenly spaced frames do not change.

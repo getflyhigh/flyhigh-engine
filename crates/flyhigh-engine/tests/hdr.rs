@@ -189,6 +189,112 @@ fn sdr_content_in_the_hdr_forms_gives_the_sdr_result() {
     assert!(far.is_empty(), "{far:?}");
 }
 
+/// Whether the device's sampler keeps fractions of a level between two rgba8 texels: halfway from 0 to 255 lies 127.5,
+/// which lavapipe gives as a whole level.
+fn filters_rgba8_below_a_level(e: &Engine) -> bool {
+    let (d, q) = (&e.gpu().device, &e.gpu().queue);
+    let code = "@group(0) @binding(0) var t: texture_2d<f32>;
+        @group(0) @binding(1) var s: sampler;
+        @group(0) @binding(2) var<storage, read_write> o: array<f32>;
+        @compute @workgroup_size(1) fn main() { o[0] = textureSampleLevel(t, s, vec2<f32>(0.5), 0.0).r; }";
+    let source = wgpu::ShaderSource::Wgsl(code.into());
+    let module = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source });
+    let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let size = wgpu::Extent3d { width: 2, height: 1, depth_or_array_layers: 1 };
+    let tex = d.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let rows = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8), rows_per_image: None };
+    q.write_texture(tex.as_image_copy(), &[0, 0, 0, 255, 255, 255, 255, 255], rows, size);
+    let linear = wgpu::FilterMode::Linear;
+    let sampler =
+        d.create_sampler(&wgpu::SamplerDescriptor { mag_filter: linear, min_filter: linear, ..Default::default() });
+    let buffer =
+        |usage| d.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4, usage, mapped_at_creation: false });
+    let out = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let read = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipe.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&tex.create_view(&Default::default())),
+            },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+            wgpu::BindGroupEntry { binding: 2, resource: out.as_entire_binding() },
+        ],
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    {
+        let mut pass = enc.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipe);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    enc.copy_buffer_to_buffer(&out, 0, &read, 0, 4);
+    q.submit([enc.finish()]);
+    read.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let bytes = read.slice(..).get_mapped_range().unwrap().to_vec();
+    let half = f32::from_le_bytes(bytes.try_into().unwrap()) * 255.0;
+    eprintln!("halfway from 0 to 255 the sampler gives {half:.3}");
+    (half - 127.5).abs() < 1.0 / 16.0
+}
+
+#[test]
+#[ignore]
+fn a_still_panel_of_sdr_content_is_held_alike_in_hdr_forms() {
+    let Some(e) = engine() else { return };
+    let m = Model::from_dir(&model_dir()).unwrap();
+    // white and black strokes that stand while the ground moves: the cubic read goes past both, and FH_Pin holds them
+    let scene = |t: f32| -> Picture {
+        let mut p = sdr_scene(2.0 * t);
+        for (i, l) in p.iter_mut().enumerate() {
+            let (x, y) = (i as u32 % W, i as u32 / W);
+            if (40..200).contains(&x) && (30..100).contains(&y) {
+                *l = if (x / 2 + y / 5) % 3 == 0 { 1.0 } else { 0.0 };
+            }
+        }
+        p
+    };
+    let (a, b) = (scene(0.0), scene(1.0));
+    let sdr = levels(&inbetween(&e, &m, Frames::default(), &a, &b));
+    // where the sampler rounds rgba8 to whole levels the SDR in-between is the inexact one: that moves the difference
+    // of its sources by more than FH_Pin's whole range (below) and flips the pin on single pixels, never on a panel
+    let exact = filters_rgba8_below_a_level(&e);
+    let mut bad = Vec::new();
+    for encoding in [Encoding::Srgb, Encoding::Linear] {
+        let got = levels(&inbetween(&e, &m, hdr(FrameFormat::Rgba16Float, encoding, 1.0), &a, &b));
+        let d: Vec<f32> = got.iter().zip(&sdr).map(|(x, y)| (x - y).abs()).collect();
+        let far = d.iter().cloned().fold(0.0, f32::max);
+        // 40 = 255 * 0.4 / 2.55: FH_Pin goes from none to all over 2.55 levels between the sources, and half floats
+        // move that by up to 0.4 (1/16 a code, 1.6 with the linear form's second rounding, both sources, 1.9 for the
+        // cubic weights)
+        let over = d.iter().filter(|&&x| x > 40.0).count();
+        eprintln!("{encoding:?}: largest difference {far:.0} levels, {over} pixels over 40");
+        // a hundredth of the panel's 160 x 70 pixels
+        if over > if exact { 0 } else { 112 } {
+            bad.push(format!("{encoding:?}: {over} pixels over 40 levels from the SDR in-between, the largest {far}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
 #[test]
 #[ignore]
 fn highlights_survive_an_in_between() {
@@ -219,6 +325,40 @@ fn highlights_survive_an_in_between() {
         let halo = (0..got.len()).filter(|&i| got[i] > 1.0 && !near(i)).count();
         eprintln!("{frames:?}: {clipped} pixels held at SDR white, {halo} bright pixels off the highlights");
         assert_eq!((clipped, halo), (0, 0), "{frames:?}");
+    }
+}
+
+/// Hard-edged boxes of 1 to 40 px at `peak` times SDR white on a dark ground, moving 5 px right and 3 px down a frame:
+/// the middle reads them between texels, where the cubic weights go past an edge.
+fn boxes(t: f32, peak: f32) -> Picture {
+    let (dx, dy) = ((5.0 * t) as i32, (3.0 * t) as i32);
+    let inside = |x: i32, y: i32| {
+        [1, 2, 3, 6, 12, 40].iter().enumerate().any(|(i, s)| {
+            let (x0, y0) = (12 + 36 * i as i32 + dx, 40 + 12 * (i as i32 % 2) + dy);
+            (x0..x0 + s).contains(&x) && (y0..y0 + s).contains(&y)
+        })
+    };
+    (0..W * H).map(|i| if inside((i % W) as i32, (i / W) as i32) { peak } else { 0.02 }).collect()
+}
+
+#[test]
+#[ignore]
+fn an_in_between_is_no_brighter_than_its_sources() {
+    let Some(e) = engine() else { return };
+    let m = Model::from_dir(&model_dir()).unwrap();
+    for (format, encoding, headroom, peak) in [
+        (FrameFormat::Rgba16Float, Encoding::Linear, 0.0, 10.0),
+        (FrameFormat::Rgb10a2, Encoding::Pq, 0.0, 10.0),
+        (FrameFormat::Rgba16Float, Encoding::Srgb, 1.0, 1.0),
+        (FrameFormat::Rgba16Float, Encoding::Linear, 1.0, 1.0),
+    ] {
+        let frames = hdr(format, encoding, headroom);
+        let got = inbetween(&e, &m, frames, &boxes(0.0, peak), &boxes(1.0, peak));
+        let most = got.iter().cloned().fold(0.0, f32::max);
+        let over = got.iter().filter(|&&l| l > 1.02 * peak).count();
+        eprintln!("{frames:?}: brightest {most:.3} of boxes at {peak}, {over} pixels over");
+        assert!(over == 0, "{frames:?}: {over} pixels over the sources, the brightest {most}");
+        assert!(most > 0.98 * peak, "{frames:?}: the boxes fall to {most}");
     }
 }
 
