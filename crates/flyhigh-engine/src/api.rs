@@ -339,6 +339,12 @@ impl Generator {
         Ok(Some(v))
     }
 
+    /// The time of the next frame pushed, in the host's units: with frames unevenly apart, FH_Contrail compares the
+    /// motion of two pairs per unit of time. A push without one counts as evenly spaced.
+    pub fn set_time(&mut self, time: f64) {
+        self.gen.set_time(time);
+    }
+
     /// Push the next source frame; returns the frames to display, in order. `factor` = output frames per source
     /// frame (1 = none generated). Realtime: in-betweens of (prev, this) then this frame. Video: outputs of the
     /// interval that starts two frames back (one frame of lookahead), nothing until the warm-up is over.

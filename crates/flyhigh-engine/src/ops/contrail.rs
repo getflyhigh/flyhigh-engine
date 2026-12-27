@@ -27,6 +27,10 @@ pub const CONTRAIL_LEARNED_LINES: u32 = 800;
 /// `CONTRAIL_LEARNED_LINES` picture, full bend under the first, none over the second.
 pub const CONTRAIL_GATE_PX: (f32, f32) = (12.0, 24.0);
 
+/// This pair's time over the last pair's outside which the last pair does not lead into this one: a hitch between the
+/// two is no change of speed.
+const LEADS_IN: (f32, f32) = (0.6, 2.5);
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ContrailGateParams {
@@ -57,6 +61,16 @@ impl ContrailParams {
     pub fn at(self, t: f32) -> ContrailParams {
         ContrailParams { t, ..self }
     }
+}
+
+/// Sets the `contrail_save` step of a pair the last one leads into to a pair that takes `ratio` times its time.
+pub(crate) fn set_ratio(gpu: &Gpu, save: &Step, ratio: f32) {
+    let Step::Compute { meta, .. } = save else { return };
+    let Some(pb) = &meta.params_buffer else { return };
+    let p: ContrailParams = bytemuck::pod_read_unaligned(&meta.params);
+    let leads = (LEADS_IN.0..=LEADS_IN.1).contains(&ratio);
+    let p = ContrailParams { valid: if leads { 1 } else { 2 }, gain: ratio, ..p };
+    gpu.queue.write_buffer(pb.raw(), pb.offset(), bytemuck::bytes_of(&p));
 }
 
 impl Gpu {

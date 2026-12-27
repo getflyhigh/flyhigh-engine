@@ -1,16 +1,16 @@
 // The Core and the Stream over C; the tests that need a GPU are ignored by default.
 use flyhigh::{
     fh_engine_create, fh_engine_destroy, fh_engine_estimate_ladder, fh_engine_info, fh_engine_options_default,
-    fh_generator_create, fh_generator_destroy, fh_generator_pop, fh_generator_push, fh_model_destroy,
-    fh_model_from_bytes, fh_model_info, fh_model_load, fh_options_init, fh_pacer_create, fh_pacer_destroy,
-    fh_pacer_report_json, fh_pacer_source_frame, fh_session_add_input, fh_session_add_output, fh_session_create,
-    fh_session_destroy, fh_session_mid, fh_session_options_default, fh_session_pair, fh_session_read_rgba,
-    fh_session_report_json, fh_session_write_rgba, fh_stream_add_output, fh_stream_classified, fh_stream_classify,
-    fh_stream_classify_begin, fh_stream_create, fh_stream_create_ladder, fh_stream_destroy, fh_stream_generate,
-    fh_stream_next_input, fh_stream_options_default, fh_stream_push, fh_stream_push_idle, fh_stream_read_rgba,
-    fh_stream_remove_input, fh_stream_remove_output, fh_stream_report_json, fh_stream_set_held_test,
-    fh_stream_set_warp_options, fh_stream_write_rgba, fh_warp_options_init, FhClassification, FhCosts, FhOptions,
-    FhPush, FhSessionOptions, FhSourceFrame, FhStreamOptions, FhWarpOptions,
+    fh_generator_create, fh_generator_destroy, fh_generator_pop, fh_generator_push, fh_generator_set_time,
+    fh_model_destroy, fh_model_from_bytes, fh_model_info, fh_model_load, fh_options_init, fh_pacer_create,
+    fh_pacer_destroy, fh_pacer_report_json, fh_pacer_source_frame, fh_session_add_input, fh_session_add_output,
+    fh_session_create, fh_session_destroy, fh_session_mid, fh_session_options_default, fh_session_pair,
+    fh_session_read_rgba, fh_session_report_json, fh_session_write_rgba, fh_stream_add_output, fh_stream_classified,
+    fh_stream_classify, fh_stream_classify_begin, fh_stream_create, fh_stream_create_ladder, fh_stream_destroy,
+    fh_stream_generate, fh_stream_next_input, fh_stream_options_default, fh_stream_push, fh_stream_push_idle,
+    fh_stream_read_rgba, fh_stream_remove_input, fh_stream_remove_output, fh_stream_report_json,
+    fh_stream_set_held_test, fh_stream_set_warp_options, fh_stream_write_rgba, fh_warp_options_init, FhClassification,
+    FhCosts, FhOptions, FhPush, FhSessionOptions, FhSourceFrame, FhStreamOptions, FhWarpOptions,
 };
 use flyhigh_engine::stream::{HeldFrames, Mode, SceneCut, StreamOptions};
 use flyhigh_engine::{
@@ -324,6 +324,61 @@ fn capture_host(waiting: bool) {
     }
     unsafe {
         fh_stream_destroy(st);
+        fh_model_destroy(m);
+        fh_engine_destroy(e);
+    }
+}
+
+#[test]
+#[ignore]
+fn a_c_generator_takes_the_times_of_its_frames() {
+    assert_eq!(unsafe { fh_generator_set_time(std::ptr::null_mut(), 0.0) }, -1);
+    let e = unsafe { fh_engine_create(&fh_engine_options_default()) };
+    if e.is_null() {
+        eprintln!("skipped: {}", last_error());
+        return;
+    }
+    let dir = CString::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../models/flyhighfg2s")).unwrap();
+    let m = unsafe { fh_model_load(dir.as_ptr()) };
+    assert!(!m.is_null(), "{}", last_error());
+    let mut o = unsafe { std::mem::zeroed::<FhOptions>() };
+    assert_eq!(unsafe { fh_options_init(&mut o, std::mem::size_of::<FhOptions>(), W, H) }, 0);
+    (o.fast_render, o.linear_t, o.contrail) = (1, 1, 1);
+    let textured = |pan: f32| -> Vec<u8> {
+        let pixel = |i: u32| {
+            let (u, y) = ((i % W) as f32 + pan, (i / W) as f32);
+            let g =
+                128.0 + 60.0 * (u * 0.05).sin() + 30.0 * (y * 0.04).cos() + 40.0 * (u * 0.9).sin() * (y * 0.7).cos();
+            [g as u8, g as u8, 255 - g as u8, 255]
+        };
+        (0..W * H).flat_map(pixel).collect()
+    };
+    // the last in-between of a pan whose steps go 8, 8, 8 and 16 px
+    let last = |times: Option<[f64; 5]>| {
+        let g = unsafe { fh_generator_create(e, m, &o) };
+        assert!(!g.is_null(), "{}", last_error());
+        let mut got = vec![0u8; (W * H * 4) as usize];
+        let mut mid = Vec::new();
+        for (i, pan) in [0.0, 8.0, 16.0, 24.0, 40.0].into_iter().enumerate() {
+            if let Some(t) = times {
+                assert_eq!(unsafe { fh_generator_set_time(g, t[i]) }, 0, "{}", last_error());
+            }
+            let f = textured(pan);
+            assert!(unsafe { fh_generator_push(g, f.as_ptr(), f.len(), 2) } > 0, "{}", last_error());
+            let (mut phase, mut real) = (0f32, 0i32);
+            while unsafe { fh_generator_pop(g, got.as_mut_ptr(), got.len(), &mut phase, &mut real) } == 1 {
+                if real == 0 {
+                    mid.clone_from(&got);
+                }
+            }
+        }
+        unsafe { fh_generator_destroy(g) };
+        mid
+    };
+    let untold = last(None);
+    assert!(untold == last(Some([0.0, 16.0, 32.0, 48.0, 64.0])), "even times are no times");
+    assert!(untold != last(Some([0.0, 8.0, 16.0, 24.0, 40.0])), "the times of a steady pan change its path");
+    unsafe {
         fh_model_destroy(m);
         fh_engine_destroy(e);
     }

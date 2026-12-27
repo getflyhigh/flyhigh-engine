@@ -357,6 +357,8 @@ public:
         detail::check(fh_generator_push(h_.get(), rgba.data(), rgba.size(), factor), "fh_generator_push");
         return popAll();
     }
+    /// The time of the next frame pushed, for source frames unevenly apart (fh_generator_set_time).
+    void setTime(double time) { detail::check(fh_generator_set_time(h_.get(), time), "fh_generator_set_time"); }
     /// Realtime: one source frame and the in-betweens at the given phases in (0, 1), in that order.
     std::vector<Frame> pushAt(const std::vector<uint8_t>& rgba, const std::vector<float>& phases) {
         detail::check(fh_generator_push_at(h_.get(), rgba.data(), rgba.size(), phases.data(), phases.size()),

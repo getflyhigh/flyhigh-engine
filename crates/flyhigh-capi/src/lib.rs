@@ -113,7 +113,7 @@ pub(crate) unsafe fn write_json(s: &str, buf: *mut c_char, cap: usize) -> i32 {
 /// The C ABI (`FH_ABI_MAJOR` / `FH_ABI_MINOR` in flyhigh.h). The major changes when a struct's layout or a function's
 /// meaning changes, the minor when something is added: a host built for (M, m) runs on (M, m') with m' >= m.
 pub const ABI_MAJOR: u32 = 1;
-pub const ABI_MINOR: u32 = 15;
+pub const ABI_MINOR: u32 = 16;
 
 /// # Safety
 /// `major` and `minor` are null or point to writable `uint32_t`.
@@ -432,6 +432,21 @@ pub unsafe extern "C" fn fh_generator_push(g: *mut FhGenerator, rgba: *const u8,
                 -1
             }
         }
+    })
+}
+
+/// The time of the next frame pushed, in the host's units (`Generator::set_time`). Returns 0, or -1.
+/// # Safety
+/// `g` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn fh_generator_set_time(g: *mut FhGenerator, time: f64) -> i32 {
+    guard(-1, || {
+        if g.is_null() {
+            set_err("null argument");
+            return -1;
+        }
+        unsafe { &mut *g }.gen.set_time(time);
+        0
     })
 }
 

@@ -28,7 +28,7 @@ extern "C" {
 #endif
 
 #define FH_ABI_MAJOR 1
-#define FH_ABI_MINOR 15
+#define FH_ABI_MINOR 16
 void         fh_abi_version(uint32_t* major, uint32_t* minor);
 /* ABI 1.4: the GPU scheduling priority of the whole process, 0 normal, 1 realtime (ahead of a game's frames). 1 set,
  * 0 where the platform has no such control (only Windows has), -1 error */
@@ -418,6 +418,10 @@ int          fh_generator_push(FhGenerator* generator, const uint8_t* rgba, size
  * outside (0, 1) (ABI 1.11) */
 int          fh_generator_push_at(FhGenerator* generator, const uint8_t* rgba, size_t len, const float* phases,
                                   size_t n);
+/* the time of the next frame pushed, in any unit on a clock that runs evenly: with source frames unevenly apart,
+ * FH_Contrail compares the motion of two pairs per unit of time; a push without one counts as evenly spaced. 0 / -1
+ * (ABI 1.16) */
+int          fh_generator_set_time(FhGenerator* generator, double time);
 /* pop the next output frame into rgba (cap >= width*height*4); 1 = frame written (phase / real filled, either may be
  * NULL), 0 = queue empty, -1 = error */
 int          fh_generator_pop(FhGenerator* generator, uint8_t* rgba, size_t cap, float* phase, int* real);
