@@ -340,7 +340,7 @@ ABI 1.15. What a host of a capture, a player or a game stream asks around its fr
 ([integration.md](integration.md#the-gpu-and-what-it-costs)).
 
 ```c
-printf("engine %s\n", fh_version());                     /* the release, "0.26.0": key caches with it */
+printf("engine %s\n", fh_version());                     /* the release, "0.27.0": key caches with it */
 
 /* a settings screen's GPU list: the adapters fh_engine_create would try, in that order */
 char list[8192]; fh_adapters_json(NULL, list, sizeof list);   /* [{"selector":"luid:...","name":...,"backend":...}] */
