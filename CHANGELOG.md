@@ -5,6 +5,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-28
+
 ### Added
 
 - The session's and the stream's report have `dropped`: the options that were on and are left out because they need
