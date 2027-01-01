@@ -154,8 +154,10 @@ fn exact_grid_shows_a_source_frame_only_where_a_tick_lands_on_it() {
 fn entry(due: f64, id: u32) -> Entry {
     Entry {
         due,
+        picture: id as f64,
         frame: Some(Frame::Source(id)),
         fallback: Frame::Source(id),
+        fallback_picture: id as f64,
         request: None,
         mid: false,
         overdue: false,
@@ -174,7 +176,8 @@ fn queue_recovers_inside_the_lateness_contract_and_drops_beyond() {
     let s = q.select_due(165.0, 50.0, 30.0, 3.0);
     assert_eq!((s.index, s.drop_count), (Some(3), 3));
     assert_eq!(q.select_due(50.0, 50.0, 60.0, 3.0).index, None, "nothing due yet");
-    let shown = q.present(1);
+    let (shown, newer) = q.present(1);
+    assert!(newer);
     assert_eq!((shown.frame, q.len()), (Some(Frame::Source(1)), 2));
     q.enqueue(entry(110.0, 9));
     assert_eq!(q.remove_stale(), 1, "a deadline before the last presented one would step time backwards");
@@ -182,6 +185,31 @@ fn queue_recovers_inside_the_lateness_contract_and_drops_beyond() {
     small.enqueue(entry(1.0, 0));
     small.enqueue(entry(2.0, 1));
     assert_eq!(small.enqueue(entry(3.0, 2)).map(|e| e.due), Some(1.0), "over capacity the oldest gives way");
+}
+
+#[test]
+fn queue_passes_the_slot_of_a_picture_from_before_the_one_on_screen() {
+    let owed = |due, picture, anchor: u32, request| Entry {
+        picture,
+        frame: None,
+        request: Some(request),
+        mid: true,
+        ..entry(due, anchor)
+    };
+    let mut q = PresentationQueue::new(24);
+    q.enqueue(owed(10.0, 4.2, 4, 1));
+    q.enqueue(owed(20.0, 4.4, 4, 2));
+    q.enqueue(owed(30.0, 4.6, 5, 3));
+    q.enqueue(owed(40.0, 4.8, 5, 4));
+    q.enqueue(entry(50.0, 5));
+    assert!(q.fill(1, Frame::Output(1)) && q.fill(4, Frame::Output(4)));
+    let shown: Vec<bool> = (0..5).map(|_| q.present(0).1).collect();
+    // 4.2 is there; 4.4 is late and 4 is before it; 4.6 is late and 5 is not; 4.8 is there and 5 is up; 5 stays up
+    assert_eq!(shown, [true, false, true, false, true]);
+    assert_eq!(q.last_presented_due(), 50.0);
+    assert!(q.has_shown(5.0) && !q.has_shown(5.1));
+    q.enqueue(owed(60.0, 5.6, 6, 5));
+    assert!(q.resolve_fallback(5) && q.present(0).1 && q.has_shown(6.0), "the source frame was enough: 6, not 5.6");
 }
 
 #[test]
@@ -2210,6 +2238,261 @@ fn a_grid_the_gpu_limits_keeps_a_slot_on_each_source_frame() {
             assert!(mids >= 0.9 * (per - 1.0) * fps, "{case}: {mids:.1} of {:.0}", (per - 1.0) * fps);
         }
     }
+}
+
+/// The pictures a trace shows and the in-betweens it asks for, by source frame (1.5 is halfway from 1 to 2). The GPU takes
+/// no time, and the source frame is enough where a re-timing is asked for. The trace uses no id again.
+fn pictures(trace: &Trace) -> (Vec<f64>, Vec<f64>) {
+    let mut pacer = Pacer::new(trace.options.as_ref().unwrap()).unwrap();
+    let (mut shown, mut asked) = (Vec::new(), Vec::new());
+    let issue = |pacer: &mut Pacer, now: f64, reqs: Vec<Request>, asked: &mut Vec<f64>| {
+        for r in reqs {
+            if r.retime {
+                pacer.skipped(r.id);
+                continue;
+            }
+            asked.push(r.previous as f64 + r.t as f64);
+            pacer.generated(now, r.id, Frame::Output(asked.len() as u32 - 1));
+        }
+    };
+    for e in &trace.events {
+        match *e {
+            TraceEvent::Source { t, id, pts, kind, motion, skipped } => {
+                let flush = pacer.source_frame(t, SourceFrame { id, pts_ms: pts, kind, motion, skipped });
+                issue(&mut pacer, t, flush, &mut asked);
+            }
+            TraceEvent::Tick { t } => {
+                let tick = pacer.display_tick(t);
+                issue(&mut pacer, t, tick.generate, &mut asked);
+                if let Some(p) = tick.present {
+                    let picture = match p.frame {
+                        Frame::Source(id) => id as f64,
+                        Frame::Output(n) => asked[n as usize],
+                    };
+                    shown.push(picture);
+                }
+            }
+            _ => unreachable!("the trace has ticks and source frames only"),
+        }
+    }
+    (shown, asked)
+}
+
+#[test]
+fn a_gap_in_video_mode_leaves_out_what_is_past_and_nothing_else() {
+    let (shown, asked) = pictures(&recorded("video-gap-x2"));
+    assert_eq!(shown, [0.0, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0], "every source frame, and the in-betweens after the gap");
+    assert_eq!(asked, [1.5, 2.5], "nothing is generated between 0 and 1, which is up");
+}
+
+#[test]
+fn a_late_in_between_does_not_bring_back_the_frame_before_it() {
+    // some in-betweens of a pair are in time and the next is not: its anchor is the pair's first frame, already past
+    for (mode, low) in [(RateMode::Factor(5), true), (RateMode::DisplayHz, true), (RateMode::DisplayHz, false)] {
+        for hz in [144.0, 165.0, 240.0] {
+            for mid_ms in [5.0, 6.5, 7.8] {
+                let opts = PacerOptions { mode, low_latency: low, ..PacerOptions::default() };
+                let mut h = GpuHost::new(&opts, hz, 4.4, mid_ms, true);
+                h.play(24.0, 4.0);
+                let case = format!("{mode:?} on {hz} Hz, {mid_ms} ms, low latency {low}");
+                assert_eq!(steps_back(&h.shown, 0.0), 0, "{case}: pictures went back");
+                assert!(h.longest_stand(1000.0) <= 1000.0 / 24.0 + 2000.0 / hz, "{case}: the picture stood");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_late_re_timing_does_not_land_on_another_frame_in_its_slot() {
+    // eight slots by turns; the re-timing of the first frame in slot 0 comes when slot 0 holds the ninth
+    let opts = PacerOptions { mode: RateMode::Factor(2), lookahead: true, delay_floor_ms: 100.0, ..Default::default() };
+    let mut pacer = Pacer::new(&opts).unwrap();
+    let (mut tick, mut first, mut shown) = (0.0, None, Vec::new());
+    for n in 0..20u32 {
+        let now = n as f64 * 40.0;
+        while tick < now {
+            let t = pacer.display_tick(tick);
+            shown.extend(t.present.map(|p| p.frame));
+            for r in t.generate {
+                if r.retime && first.is_none() {
+                    first = Some(r);
+                } else {
+                    pacer.skipped(r.id);
+                }
+            }
+            tick += 1000.0 / 120.0;
+        }
+        let frame = SourceFrame { id: n % 8, pts_ms: now, kind: IntervalKind::Motion, motion: Some(8.0), skipped: 0 };
+        for r in pacer.source_frame(now, frame) {
+            pacer.skipped(r.id);
+        }
+        if n == 8 {
+            let late = first.expect("a re-timing was asked for");
+            assert_eq!((late.previous, pacer.deadline_ms(late.id)), (0, None), "its frame is long gone");
+            pacer.generated(now, late.id, Frame::Output(999));
+        }
+    }
+    assert!(!shown.contains(&Frame::Output(999)), "the first frame's re-timing took the ninth's place");
+}
+
+#[test]
+fn a_probe_is_spent_on_pairs_that_are_still_to_come() {
+    // no x2 fits these costs. A pair planned after a gap is up already: no probe starts with it, and a probe of three
+    // pairs goes past it
+    for gaps in [&[51][..], &[64, 65][..]] {
+        let opts = PacerOptions { mode: RateMode::Factor(2), lookahead: true, ..PacerOptions::default() };
+        let mut pacer = Pacer::new(&opts).unwrap();
+        pacer.cost_sample(0.0, Stage::Pair, 80.0);
+        pacer.cost_sample(0.0, Stage::Mid, 70.0);
+        let (mut tick, mut at, mut probes) = (0.0, 0.0, Vec::new());
+        let probe = |r: &Request| r.probe && !r.retime;
+        for id in 0..72 {
+            at += if gaps.contains(&id) { 600.0 } else { 0.0 };
+            while tick < at {
+                probes.extend(pacer.display_tick(tick).generate.into_iter().filter(probe).map(|r| r.previous));
+                tick += 1000.0 / 120.0;
+            }
+            let frame = SourceFrame { id, pts_ms: at, kind: IntervalKind::Motion, motion: Some(8.0), skipped: 0 };
+            probes.extend(pacer.source_frame(at, frame).into_iter().filter(probe).map(|r| r.previous));
+            if id == 51 && gaps == [51] {
+                assert_eq!(pacer.counters().probes, 0, "a probe of a pair that is up");
+            }
+            at += 40.0;
+        }
+        assert_eq!((pacer.counters().probes, probes.len()), (1, 3), "gaps before {gaps:?}: {probes:?}");
+    }
+}
+
+/// Source frames through a grid in video mode, `gap_ms` more before frame 36. The GPU takes no time but never makes the
+/// second half of the pair before it, whose slots pass once frame 36 is up in their place. What is shown, and when.
+fn grid_with_a_lost_half(fps: f64, hz: f64, gap_ms: f64) -> Vec<(f64, f64)> {
+    let opts = PacerOptions { mode: RateMode::DisplayHz, lookahead: true, ..PacerOptions::default() };
+    let mut pacer = Pacer::new(&opts).unwrap();
+    let (mut tick, mut at, mut outputs, mut shown) = (0.0, 3.0, Vec::new(), Vec::new());
+    let make = |pacer: &mut Pacer, now: f64, reqs: Vec<Request>, outputs: &mut Vec<f64>| {
+        for r in reqs {
+            if r.retime {
+                pacer.skipped(r.id);
+            } else if r.previous != 35 || r.t < 0.5 {
+                outputs.push(r.previous as f64 + r.t as f64);
+                pacer.generated(now, r.id, Frame::Output(outputs.len() as u32 - 1));
+            }
+        }
+    };
+    for id in 0..50 {
+        at += if id == 36 { gap_ms } else { 0.0 };
+        while tick < at {
+            let t = pacer.display_tick(tick);
+            if let Some(p) = t.present {
+                let picture = match p.frame {
+                    Frame::Source(id) => id as f64,
+                    Frame::Output(n) => outputs[n as usize],
+                };
+                shown.push((tick, picture));
+            }
+            make(&mut pacer, tick, t.generate, &mut outputs);
+            tick += 1000.0 / hz;
+        }
+        let frame = SourceFrame { id, pts_ms: at, kind: IntervalKind::Motion, motion: Some(8.0), skipped: 0 };
+        let flush = pacer.source_frame(at, frame);
+        make(&mut pacer, at, flush, &mut outputs);
+        at += 1000.0 / fps;
+    }
+    shown
+}
+
+#[test]
+fn a_slot_that_passes_leaves_the_schedule_as_it_was() {
+    // with the past entries thrown out early the lateness they stood for was lost, and with it frames 37 to 42
+    let shown = grid_with_a_lost_half(25.0, 144.0, 235.0);
+    assert!(shown.windows(2).all(|w| w[0].1 <= w[1].1), "{shown:?}");
+    for id in 36..=42 {
+        assert!(shown.iter().any(|s| s.1 == id as f64), "source frame {id} is missing: {shown:?}");
+    }
+    // and the tick lock took the next picture for a tick later than it was
+    let shown = grid_with_a_lost_half(24.0, 75.0, 95.0);
+    let up = shown.iter().find(|s| s.1 == 36.0).expect("frame 36").0;
+    let next = shown.iter().find(|s| s.1 > 36.0).expect("the next picture").0;
+    assert!(next - up < 5.5 * 1000.0 / 75.0, "frame 36 stood {:.1} ms", next - up);
+}
+
+#[test]
+fn a_poll_asks_for_nothing_it_has_just_left_behind() {
+    let mut pacer = Pacer::new(&PacerOptions { mode: RateMode::Factor(2), ..PacerOptions::default() }).unwrap();
+    for (id, at) in [(0, 0.0), (1, 40.0)] {
+        let frame = SourceFrame { id, pts_ms: at, kind: IntervalKind::Motion, motion: Some(8.0), skipped: 0 };
+        assert!(pacer.source_frame(at, frame).is_empty());
+    }
+    let tick = pacer.poll(180.0);
+    assert_eq!(tick.present.map(|p| p.frame), Some(Frame::Source(1)));
+    assert!(tick.generate.is_empty(), "{:?}", tick.generate);
+}
+
+#[test]
+fn video_mode_does_not_step_back_after_a_gap() {
+    // a gap longer than the delay puts a frame on screen before the next one brings the in-betweens that lead up to it
+    let (mut sessions, mut back) = (0, Vec::new());
+    for hz in [60.0, 120.0, 144.0, 240.0] {
+        for fps in [24.0, 30.0, 48.0, 60.0] {
+            // (frames the gap starts with, the interval there): one long interval, or a second of slow ones
+            for (n, ms) in [(1, 120.0), (1, 170.0), (1, 300.0), (1, 600.0), (5, 200.0), (3, 333.0), (2, 500.0)] {
+                let mut t = 20.0;
+                let frames: Vec<(f64, f64)> = (0..(8.0 * fps) as usize)
+                    .map(|i| {
+                        let from = (4.0 * fps) as usize;
+                        t += if (from..from + n).contains(&i) { ms } else { 1000.0 / fps };
+                        (t, t)
+                    })
+                    .collect();
+                for mode in [RateMode::Factor(2), RateMode::Factor(4), RateMode::Auto, RateMode::DisplayHz] {
+                    let opts = PacerOptions { mode, lookahead: true, mid_cost_seed_ms: 0.3, ..PacerOptions::default() };
+                    let s: Vec<(f64, f64)> =
+                        shown(&opts, 1000.0 / hz, &frames, 1.0).iter().map(|p| (p.0 as f64, p.1)).collect();
+                    sessions += 1;
+                    if steps_back(&s, 0.0) > 0 {
+                        back.push(format!("{mode:?}, {fps} fps on {hz} Hz, {n} x {ms} ms"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(back.is_empty(), "pictures went back in {} of {sessions} sessions: {back:#?}", back.len());
+}
+
+#[test]
+fn a_grid_that_starts_anew_does_not_step_back() {
+    // a change of the source's rate starts the grid again, its first slot before pictures of the pairs before
+    let (mut sessions, mut back) = (0, Vec::new());
+    for hz in [120.0, 144.0, 165.0, 240.0] {
+        for (from, to) in [(24.0, 50.0), (25.0, 30.0), (25.0, 60.0), (30.0, 25.0), (50.0, 60.0), (60.0, 24.0)] {
+            for (slow_fps, lookahead) in [(4.0, false), (7.0, false), (from, false), (4.0, true), (7.0, true)] {
+                for mode in [RateMode::Auto, RateMode::DisplayHz] {
+                    let mut t = 20.0;
+                    let mut frames = Vec::new();
+                    while t < 9000.0 {
+                        frames.push((t, t));
+                        let fps = match t {
+                            t if t < 4000.0 => from,
+                            t if t < 5000.0 => slow_fps,
+                            t if t < 6000.0 => from,
+                            _ => to,
+                        };
+                        t += 1000.0 / fps;
+                    }
+                    let opts = PacerOptions { mode, lookahead, mid_cost_seed_ms: 0.3, ..PacerOptions::default() };
+                    let s: Vec<(f64, f64)> =
+                        shown(&opts, 1000.0 / hz, &frames, 1.0).iter().map(|p| (p.0 as f64, p.1)).collect();
+                    sessions += 1;
+                    if steps_back(&s, 0.0) > 0 {
+                        back.push(format!(
+                            "{mode:?}, {from} to {to} fps over {slow_fps} on {hz} Hz, video {lookahead}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(back.is_empty(), "pictures went back in {} of {sessions} sessions: {back:#?}", back.len());
 }
 
 #[test]
