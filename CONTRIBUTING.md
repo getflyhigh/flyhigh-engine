@@ -32,6 +32,7 @@ them before opening a pull request.
 | Check | Command |
 |---|---|
 | CPU tests (logic, options, the Pacer on recorded traces, the C defaults) | `cargo test --release` |
+| more generated Pacer sessions than CI's 300, from another seed | `PROPTEST_CASES=5000 PROPTEST_RNG_SEED=2 cargo test --release --test pacer_sequences` |
 | GPU tests (Core, Stream, interop, the golden plans, the kernel self-tests) | `cargo test --release -- --ignored` |
 | formatting | `cargo fmt --all -- --check` |
 | lints, warnings are errors | `cargo clippy --release --all-targets -- -D warnings` |

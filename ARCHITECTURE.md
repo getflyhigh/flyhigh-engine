@@ -349,6 +349,9 @@ Inside, in the order a tick runs:
    exact modes plan as many frames per source frame as it holds. Ordered by due time; one presentation per tick; the
    oldest entry inside the lateness contract (3 output intervals) is presented when the display can service the target,
    else the newest due. Entries before it are dropped and counted; entries due before the last presented one are stale.
+   An entry also carries its place in the source, as time does not always follow it: after a gap the schedule clock
+   starts again, and a grid starts anew. When the turn comes of a picture from before the one on screen, its slot passes
+   and the screen stays (`stale`); what is past when it would be asked for is not requested.
    A requested mid that is not there in time is waited for while the entry after it is not due yet (`late_waits`): shown
    late it keeps the motion, where its anchor would drop it (at x2 the anchor is the next source frame, early); ready
    only on the tick that entry is due, it still goes first. Later than that it shows its anchor (`fallback`). On the

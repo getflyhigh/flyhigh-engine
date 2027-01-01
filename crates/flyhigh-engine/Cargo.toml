@@ -34,6 +34,8 @@ windows = { version = "0.62", features = [
 [dev-dependencies]
 # live resource counts, for the tests that check what a dropped stream leaves behind
 wgpu = { workspace = true, features = ["counters"] }
+# tests/pacer_sequences.rs: generated sessions, and a failing one shrunk to a small one
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
