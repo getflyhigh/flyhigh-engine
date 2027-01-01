@@ -74,6 +74,12 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Fixed
 
+- The Pacer no longer shows a picture from before the one on screen. It went by the time a picture was due, which could
+  be later for an earlier one: in video mode (`lookahead`) after a gap in the source longer than the delay (a dropped
+  frame, a video of variable frame rate), on the exact grid when it started or started again, and where an in-between
+  was late and a source frame was shown in its place. The screen now keeps its picture for that slot (`stale`), and the
+  schedule is as before. In-betweens that are past are no longer asked for, a probe of the GPU is not spent on them, and
+  a re-timed frame that comes late no longer replaces a newer source frame with the same id.
 - HDR: bright edges in a generated frame could come out two to three times brighter than anything in the source, as
   small sparks. A pixel above SDR white is now no brighter than the parts of the source it is made of. SDR frames do
   not change.

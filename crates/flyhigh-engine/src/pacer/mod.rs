@@ -516,7 +516,7 @@ pub struct Counters {
     /// Drops the source caused: frames closer together than the ticks, or in-betweens of a pair that came too late.
     #[serde(default)]
     pub drops_source_exempt: u64,
-    /// Frames due before the last presented one (a resynced grid).
+    /// Frames due before the last presented one (a resynced grid), or of a picture from before the one on screen.
     pub stale: u64,
     /// Frames the compositor could not show while generating above the refresh rate.
     pub superseded: u64,
@@ -525,7 +525,7 @@ pub struct Counters {
     /// Queued frames given up unshown: at a reset, at a new mode, or behind a newer frame after a source rate change.
     #[serde(default)]
     pub discarded: u64,
-    /// Generated frames that were not there in time (the anchor was shown).
+    /// Generated frames that were not there in time (the anchor was shown, or the screen kept a later picture).
     pub late_fallbacks: u64,
     /// Ticks a due generated frame still on its way was waited for instead of showing its anchor.
     #[serde(default)]
@@ -589,6 +589,8 @@ impl PacerReport {
 #[derive(Clone, Copy, Debug)]
 struct Prev {
     id: u32,
+    /// Its count among the source frames: hosts use their ids again.
+    picture: f64,
     /// These describe the interval ending at this frame.
     interpolate: bool,
     held: bool,
@@ -620,7 +622,11 @@ fn interpolates_back(p2: Prev, prev: Prev, cur: Prev) -> bool {
 #[derive(Debug, Clone)]
 struct Job {
     requests: Vec<Request>,
+    /// The pair's first frame (`Prev::picture`).
+    first: f64,
     next: usize,
+    /// One of the probe's pairs (`probe_pairs`), until a frame of it is asked for.
+    probe: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -632,7 +638,10 @@ enum Trigger {
 #[derive(Debug, Clone, Copy)]
 enum Pending {
     Mid,
-    Retime { source: u32 },
+    /// Of the source frame `Prev::picture`.
+    Retime {
+        source: f64,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1152,11 +1161,13 @@ impl Pacer {
         }
     }
 
-    fn enqueue_source(&mut self, id: u32, at: f64, quiet_skip: bool) {
+    fn enqueue_source(&mut self, source: Prev, at: f64, quiet_skip: bool) {
         self.enqueue(Entry {
             due: at,
-            frame: Some(Frame::Source(id)),
-            fallback: Frame::Source(id),
+            picture: source.picture,
+            frame: Some(Frame::Source(source.id)),
+            fallback: Frame::Source(source.id),
+            fallback_picture: source.picture,
             request: None,
             mid: false,
             overdue: false,
@@ -1266,10 +1277,7 @@ impl Pacer {
         let entries = self.queue.entries();
         match self.pending.get(&request)? {
             Pending::Mid => entries.iter().position(|e| e.request == Some(request)).map(|i| self.wait_limit(i)),
-            Pending::Retime { source } => {
-                let replaced = Some(Frame::Source(*source));
-                entries.iter().find(|e| !e.mid && e.frame == replaced).map(|e| e.due)
-            }
+            Pending::Retime { source } => entries.iter().find(|e| !e.mid && e.picture == *source).map(|e| e.due),
         }
     }
 
@@ -1354,8 +1362,10 @@ impl Pacer {
         self.seen = self.seen.max(now);
         self.polled_at = now;
         // an in-between not yet asked for is not in the queue, and the frame after it must not go out first
-        let generate = self.drive_job(now);
+        let mut generate = self.drive_job(now);
         let (present, dropped) = self.present_due(now, Trigger::Poll);
+        // what is shown now can have left some of it behind
+        generate.retain(|r| r.retime || self.queue.entries().iter().any(|e| e.request == Some(r.id)));
         Tick { present, generate, factor: self.factor(), dropped }
     }
 
@@ -1477,7 +1487,7 @@ impl Pacer {
             for _ in 0..missed {
                 self.note_mid(now, true);
             }
-            let entry = self.queue.present(index);
+            let (entry, newer) = self.queue.present(index);
             if entry.mid {
                 self.note_mid(now, entry.frame.is_none());
             }
@@ -1508,13 +1518,17 @@ impl Pacer {
             }
             self.last_present_wall = now;
             self.last_present_waited = std::mem::take(&mut self.waiting);
-            self.counters.presents += 1;
-            if mid {
-                self.counters.presented_mids += 1;
+            if newer {
+                self.counters.presents += 1;
+                if mid {
+                    self.counters.presented_mids += 1;
+                } else {
+                    self.counters.presented_sources += 1;
+                }
+                present = Some(Present { frame, due_ms: entry.due, late_ms: late, mid, fallback });
             } else {
-                self.counters.presented_sources += 1;
+                self.counters.stale += 1;
             }
-            present = Some(Present { frame, due_ms: entry.due, late_ms: late, mid, fallback });
         }
         (present, dropped)
     }
@@ -1585,46 +1599,57 @@ impl Pacer {
         if self.held_ticks.is_some() {
             return out;
         }
-        let Some(job) = &mut self.job else { return out };
+        let Some(mut job) = self.job.take() else { return out };
         while job.next < job.requests.len() && job.requests[job.next].due_ms - now <= lead {
             let r = job.requests[job.next];
             job.next += 1;
-            out.push(r);
+            if self.issue(r, &mut job) {
+                out.push(r);
+            }
         }
-        if job.next >= job.requests.len() {
-            self.job = None;
-        }
-        for r in &out {
-            self.issue(*r);
-        }
+        self.job = Some(job).filter(|j| j.next < j.requests.len());
         out
     }
 
-    fn issue(&mut self, r: Request) {
-        self.counters.requests += 1;
+    /// Queues the request's frame. False for one the host need not make: the screen shows it or a later picture already,
+    /// and its slot goes to the source frame.
+    fn issue(&mut self, r: Request, job: &mut Job) -> bool {
+        let picture = job.first + r.t as f64;
+        let past = self.queue.has_shown(picture);
         if r.retime {
-            self.pending.insert(r.id, Pending::Retime { source: r.previous });
-            return;
+            if !past {
+                self.counters.requests += 1;
+                self.pending.insert(r.id, Pending::Retime { source: job.first });
+            }
+            return !past;
         }
-        let anchor = if r.t < 0.5 { r.previous } else { r.current };
-        self.pending.insert(r.id, Pending::Mid);
+        let (anchor, fallback_picture) = if r.t < 0.5 { (r.previous, job.first) } else { (r.current, job.first + 1.0) };
+        if !past {
+            self.counters.requests += 1;
+            self.pending.insert(r.id, Pending::Mid);
+            if std::mem::take(&mut job.probe) {
+                self.probe_pairs = self.probe_pairs.saturating_sub(1);
+            }
+        }
+        let fallback = Frame::Source(anchor);
         self.enqueue(Entry {
             due: r.due_ms,
-            frame: None,
-            fallback: Frame::Source(anchor),
-            request: Some(r.id),
-            mid: true,
+            picture,
+            frame: past.then_some(fallback),
+            fallback,
+            fallback_picture,
+            request: (!past).then_some(r.id),
+            mid: !past,
             overdue: r.due_ms < self.source_at + self.ask_wait_ms(),
             quiet_skip: false,
         });
+        !past
     }
 
     fn flush_job(&mut self) -> Vec<Request> {
-        let Some(job) = self.job.take() else { return Vec::new() };
-        let rest: Vec<Request> = job.requests[job.next..].to_vec();
-        for r in &rest {
-            self.issue(*r);
-        }
+        let Some(mut job) = self.job.take() else { return Vec::new() };
+        let mut rest = job.requests.split_off(job.next);
+        rest.retain(|r| self.issue(*r, &mut job));
         rest
     }
 
@@ -2153,11 +2178,18 @@ impl Pacer {
         if frame.kind == IntervalKind::Cut {
             self.queue.mark_last_source_quiet();
         }
+        let cur = Prev {
+            id: frame.id,
+            picture: self.counters.sources as f64,
+            interpolate: frame.kind == IntervalKind::Motion,
+            held: frame.kind == IntervalKind::Hold,
+            span_ms: interval,
+        };
         // the timestamp clock's grid takes over at its own slots; a frame at its arrival slot among them would hold
         // every slot after it a tick late on a grid at the display's rate
         let queued = !cadence_mode || (self.bridge && !self.stamped());
         if queued {
-            self.enqueue_source(frame.id, src_at, frame.kind == IntervalKind::Hold);
+            self.enqueue_source(cur, src_at, frame.kind == IntervalKind::Hold);
         }
         self.bridge = false;
 
@@ -2170,15 +2202,9 @@ impl Pacer {
             IntervalKind::Hold => self.counters.holds += 1,
             IntervalKind::Motion => self.source.note_unique(now),
         }
-        let cur = Prev {
-            id: frame.id,
-            interpolate: frame.kind == IntervalKind::Motion,
-            held: frame.kind == IntervalKind::Hold,
-            span_ms: interval,
-        };
         let Some(prev) = self.prev else {
             if cadence_mode && !queued {
-                self.enqueue_source(frame.id, src_at, false);
+                self.enqueue_source(cur, src_at, false);
             }
             self.prev = Some(cur);
             return Vec::new();
@@ -2212,19 +2238,19 @@ impl Pacer {
     /// frames of that pair still queued take their new slots; with `sources` off the grid sets those itself.
     fn hand_over_queue(&mut self, start_at: f64, sources: bool) {
         let first = self.prev2.zip(self.prev).filter(|_| self.opts.lookahead);
-        let first = first.map(|(p2, prev)| (p2.id, start_at - prev.span_ms));
+        let first = first.map(|(p2, prev)| (p2, start_at - prev.span_ms));
         let from = first.map_or(start_at, |f| f.1);
         let mut moved = Vec::new();
-        for (id, at) in first.into_iter().chain(self.prev.map(|p| (p.id, start_at))) {
-            let queued = |e: &Entry| e.frame == Some(Frame::Source(id)) && (e.due > from || at > from);
+        for (source, at) in first.into_iter().chain(self.prev.map(|p| (p, start_at))) {
+            let queued = |e: &Entry| e.frame == Some(Frame::Source(source.id)) && (e.due > from || at > from);
             if self.queue.discard(queued) > 0 {
-                moved.push((id, at));
+                moved.push((source, at));
             }
         }
         self.counters.discarded += self.queue.discard_after(from) as u64;
         if sources {
-            for (id, at) in moved {
-                self.enqueue_source(id, at, false);
+            for (source, at) in moved {
+                self.enqueue_source(source, at, false);
             }
         }
     }
@@ -2407,9 +2433,9 @@ impl Pacer {
         // video mode: the Stream generates one interval back, (prev2, prev), so the grid plans that one
         let (first, second, start, span, wanted) = if self.opts.lookahead {
             let Some(p2) = self.prev2 else { return };
-            (p2.id, prev.id, self.lookahead_start(iv), prev.span_ms, interpolates_back(p2, prev, cur))
+            (p2, prev, self.lookahead_start(iv), prev.span_ms, interpolates_back(p2, prev, cur))
         } else {
-            (prev.id, cur.id, iv.start_at, iv.span_ms, cur.interpolate)
+            (prev, cur, iv.start_at, iv.span_ms, cur.interpolate)
         };
         let interpolate = wanted && target_needs_interpolation(1000.0 / iv.wall_pair, output_hz);
         if self.stamped() && self.grid_next_at > 0.0 {
@@ -2448,13 +2474,13 @@ impl Pacer {
         }
         self.schedule_anchors(&grid.slots, first, second);
         self.factor = grid.slots.len().max(1) as u32;
-        let end_anchor = self.grid_end_anchor.take().filter(|(id, _)| *id == first);
+        let end_anchor = self.grid_end_anchor.take().filter(|(id, _)| *id == first.id);
         if grid.overflowed {
             self.enqueue_source(second, start + span, false);
             return;
         }
         if self.opts.lookahead {
-            self.grid_end_anchor = grid.slots.last().filter(|s| s.kind == Kind::Current).map(|s| (second, s.at));
+            self.grid_end_anchor = grid.slots.last().filter(|s| s.kind == Kind::Current).map(|s| (second.id, s.at));
         }
         let mids: Vec<Slot> = grid.slots.iter().copied().filter(|s| s.kind == Kind::Interpolate).collect();
         if !interpolate || mids.is_empty() {
@@ -2476,22 +2502,19 @@ impl Pacer {
             self.schedule_anchors(&anchors, first, second);
             return;
         }
-        if probing {
-            self.probe_pairs -= 1;
-        }
         let mut requests = Vec::new();
         if self.opts.lookahead {
             let real = end_anchor
                 .map(|(_, at)| at)
                 .or_else(|| grid.slots.iter().find(|s| s.kind == Kind::Previous).map(|s| s.at));
             if let Some(at) = real {
-                requests.push(self.request(first, second, 0.0, at, true, plan.probe));
+                requests.push(self.request(first.id, second.id, 0.0, at, true, plan.probe));
             }
         }
         for s in &mids {
-            requests.push(self.request(first, second, s.t, s.at, false, plan.probe));
+            requests.push(self.request(first.id, second.id, s.t, s.at, false, plan.probe));
         }
-        self.job = Some(Job { requests, next: 0 });
+        self.job = Some(Job { requests, first: first.picture, next: 0, probe: probing });
     }
 
     /// A grid of whole steps per source interval whose slots slipped off the source frames (an uneven step of the
@@ -2543,6 +2566,9 @@ impl Pacer {
         let (prev, cur) = (iv.prev, iv.cur);
         let ((mid, pair), present) = (self.judged_costs(), self.present_cost.value());
         let source_hz = self.source.auto_source_hz();
+        // `lookahead` plans a pair a source interval after its second frame, which is up by then after a gap longer than
+        // the delay: nothing is generated of it (`issue`), so it is no probe
+        let past = self.opts.lookahead && self.queue.has_shown(prev.picture);
         let (n, run, probe) = match self.opts.mode {
             RateMode::Auto => {
                 let (mut n, runnable) = self.auto_settled_factor(now, source_hz);
@@ -2550,7 +2576,7 @@ impl Pacer {
                 let mut probe = false;
                 if run {
                     self.control.probe_reset(now, &self.control_opts);
-                } else if n > 1 && self.control.probe_due(now) {
+                } else if n > 1 && !past && self.control.probe_due(now) {
                     n = 2;
                     run = true;
                     probe = true;
@@ -2582,7 +2608,7 @@ impl Pacer {
                     (n, true, false)
                 } else {
                     // nothing generated means no cost sample either: the estimate that refuses it is checked as Auto's
-                    let probe_due = now >= self.seeds_until && self.control.probe_due(now);
+                    let probe_due = !past && now >= self.seeds_until && self.control.probe_due(now);
                     if self.probe_pairs == 0 && n > 1 && probe_due {
                         self.counters.probes += 1;
                         self.control.probe_fire(now, &self.control_opts);
@@ -2611,7 +2637,7 @@ impl Pacer {
                         for (t, due) in slots {
                             requests.push(self.request(p2.id, prev.id, t, due, false, probe));
                         }
-                        self.job = Some(Job { requests, next: 0 });
+                        self.job = Some(Job { requests, first: p2.picture, next: 0, probe });
                     }
                 }
             } else if let Some(slots) =
@@ -2619,7 +2645,7 @@ impl Pacer {
             {
                 let requests =
                     slots.into_iter().map(|(t, due)| self.request(prev.id, cur.id, t, due, false, probe)).collect();
-                self.job = Some(Job { requests, next: 0 });
+                self.job = Some(Job { requests, first: prev.picture, next: 0, probe });
             } else if cur.interpolate {
                 // a long interval after a skipped frame has room the steady rate does not: compressing its in-betweens
                 // crowds the short ones after it
@@ -2631,11 +2657,8 @@ impl Pacer {
                         self.request(prev.id, cur.id, t, iv.start_at + t * iv.span_ms, false, probe)
                     })
                     .collect();
-                self.job = Some(Job { requests, next: 0 });
+                self.job = Some(Job { requests, first: prev.picture, next: 0, probe });
             }
-        }
-        if probe && self.job.is_some() {
-            self.probe_pairs = self.probe_pairs.saturating_sub(1);
         }
     }
 
@@ -2680,7 +2703,7 @@ impl Pacer {
         self.prev = Some(cur);
     }
 
-    fn schedule_anchors(&mut self, slots: &[Slot], previous: u32, current: u32) {
+    fn schedule_anchors(&mut self, slots: &[Slot], previous: Prev, current: Prev) {
         for s in slots {
             match s.kind {
                 Kind::Previous => self.enqueue_source(previous, s.at, false),

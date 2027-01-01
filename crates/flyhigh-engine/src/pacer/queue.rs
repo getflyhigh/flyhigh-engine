@@ -13,10 +13,14 @@ pub enum Frame {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub due: f64,
+    /// Its place in the source: the count of its source frame, or for a generated frame that of its pair's first plus t.
+    pub picture: f64,
     /// None while the generated frame is still owed (see `request`).
     pub frame: Option<Frame>,
     /// Shown instead when the generated frame is not there in time.
     pub fallback: Frame,
+    /// Its place in the source.
+    pub fallback_picture: f64,
     pub request: Option<u64>,
     pub mid: bool,
     /// A generated frame whose time had passed when it was asked for.
@@ -37,11 +41,17 @@ pub struct PresentationQueue {
     entries: Vec<Entry>,
     capacity: usize,
     last_presented_due: f64,
+    last_picture: f64,
 }
 
 impl PresentationQueue {
     pub fn new(capacity: usize) -> Self {
-        PresentationQueue { entries: Vec::new(), capacity: capacity.max(2), last_presented_due: f64::NEG_INFINITY }
+        PresentationQueue {
+            entries: Vec::new(),
+            capacity: capacity.max(2),
+            last_presented_due: f64::NEG_INFINITY,
+            last_picture: f64::NEG_INFINITY,
+        }
     }
 
     pub fn set_capacity(&mut self, capacity: usize) {
@@ -117,12 +127,22 @@ impl PresentationQueue {
         self.last_presented_due
     }
 
-    /// Takes the entry at `index` as presented and discards everything before it.
-    pub fn present(&mut self, index: usize) -> Entry {
+    /// Whether the screen shows `picture` or a later one.
+    pub fn has_shown(&self, picture: f64) -> bool {
+        self.last_picture >= picture
+    }
+
+    /// Takes the entry at `index` as presented and discards everything before it. False with it where the screen has a
+    /// later picture, which stays: a clock that starts again after a gap, a grid that starts anew or a late frame can put
+    /// an earlier picture behind it. Its slot passes all the same, so the schedule and what it says of the GPU hold.
+    pub fn present(&mut self, index: usize) -> (Entry, bool) {
         let e = self.entries[index].clone();
         self.entries.drain(..=index);
         self.last_presented_due = e.due;
-        e
+        let picture = if e.frame.is_some() { e.picture } else { e.fallback_picture };
+        let newer = picture >= self.last_picture;
+        self.last_picture = self.last_picture.max(picture);
+        (e, newer)
     }
 
     /// The generated frame of a request arrived.
@@ -142,6 +162,7 @@ impl PresentationQueue {
         match self.entries.iter_mut().find(|e| e.request == Some(request)) {
             Some(e) => {
                 e.frame = Some(e.fallback);
+                e.picture = e.fallback_picture;
                 e.request = None;
                 e.mid = false;
                 true
@@ -150,9 +171,9 @@ impl PresentationQueue {
         }
     }
 
-    /// A re-timed real frame replaces the queued source presentation of `source`, if it is still queued.
-    pub fn replace_source(&mut self, source: u32, frame: Frame) -> bool {
-        match self.entries.iter_mut().find(|e| !e.mid && e.frame == Some(Frame::Source(source))) {
+    /// A re-timed real frame replaces the queued source frame `picture`, if it is still queued.
+    pub fn replace_source(&mut self, picture: f64, frame: Frame) -> bool {
+        match self.entries.iter_mut().find(|e| !e.mid && e.picture == picture) {
             Some(e) => {
                 e.frame = Some(frame);
                 e.mid = true;
@@ -189,5 +210,6 @@ impl PresentationQueue {
     pub fn reset(&mut self) {
         self.entries.clear();
         self.last_presented_due = f64::NEG_INFINITY;
+        self.last_picture = f64::NEG_INFINITY;
     }
 }
