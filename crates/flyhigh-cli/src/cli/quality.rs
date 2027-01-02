@@ -13,6 +13,9 @@ pub struct Args {
     /// write the per-set and per-triplet PSNR as JSON (a new baseline)
     #[arg(long)]
     pub save: Option<String>,
+    /// export each prediction as <set>/<name>.png in a new directory
+    #[arg(long)]
+    pub predictions: Option<PathBuf>,
     /// fine iterations of the network
     #[arg(long, default_value_t = 1)]
     pub k: u32,
@@ -28,6 +31,19 @@ pub struct Args {
     /// bilinear render instead of the model's sampler (experiment hook, FH_Q_BILINEAR)
     #[arg(long)]
     pub bilinear: bool,
+}
+
+fn component<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
+    let s = row[key].as_str().with_context(|| format!("missing {key}"))?;
+    anyhow::ensure!(!s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', ':']), "invalid {key}: {s}");
+    Ok(s)
+}
+
+fn phase(row: &Value) -> Result<f32> {
+    let Some(t) = row.get("phase") else { return Ok(0.5) };
+    let t = t.as_f64().context("phase must be numeric")? as f32;
+    anyhow::ensure!(t > 0.0 && t < 1.0, "phase must lie in (0, 1)");
+    Ok(t)
 }
 
 pub fn run(cmd: Args) -> Result<bool> {
@@ -48,6 +64,10 @@ pub fn run(cmd: Args) -> Result<bool> {
         None => None,
     };
     let man: Vec<Value> = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).context("manifest.json")?)?;
+    anyhow::ensure!(!man.is_empty(), "empty manifest");
+    if let Some(output) = &cmd.predictions {
+        std::fs::create_dir(output).with_context(|| format!("create new directory {}", output.display()))?;
+    }
     let engine = Engine::load_with(&model_dir(), &EngineOptions::from_env())?;
     println!(
         "quality: {} triplets, k={} keep_static={} fast_render={} | {:?}",
@@ -63,9 +83,14 @@ pub fn run(cmd: Args) -> Result<bool> {
     };
     let mut per: std::collections::BTreeMap<String, Vec<(String, f64)>> = Default::default();
     for e in &man {
-        let (set, name) = (e["set"].as_str().unwrap(), e["name"].as_str().unwrap());
+        let (set, name) = (component(e, "set")?, component(e, "name")?);
+        let t = phase(e)?;
         let (a, gt, b) = (load(set, name, 1)?, load(set, name, 2)?, load(set, name, 3)?);
         let (w, h) = a.dimensions();
+        anyhow::ensure!(
+            a.dimensions() == b.dimensions() && a.dimensions() == gt.dimensions(),
+            "size mismatch at {set}/{name}"
+        );
         // a fresh generator per triplet: no repair history carries over from the previous clip
         let mut o = Options::new(w, h);
         o.k = k;
@@ -88,9 +113,27 @@ pub fn run(cmd: Args) -> Result<bool> {
             o.internal = Some((iw.min(w), ih.min(h)));
         }
         let mut gen = Generator::new(&engine, o)?;
-        gen.push(&engine, a.as_raw(), 2)?;
-        let outs = gen.push(&engine, b.as_raw(), 2)?;
+        if let Some(history) = e.get("history") {
+            let count = history.as_u64().context("history must be an unsigned integer")?;
+            if count > 0 {
+                let scene = component(e, "scene")?;
+                for i in 0..count {
+                    let prior = image::open(dir.join(set).join(format!("{scene}_pre{i}.png")))?.to_rgba8();
+                    anyhow::ensure!(prior.dimensions() == (w, h), "size mismatch in {scene} history");
+                    gen.push_at(&engine, prior.as_raw(), &[])?;
+                }
+            }
+        }
+        gen.push_at(&engine, a.as_raw(), &[])?;
+        let outs = gen.push_at(&engine, b.as_raw(), &[t])?;
         let mid = outs.iter().find(|o| !o.real).context("no in-between")?;
+        if let Some(output) = &cmd.predictions {
+            let folder = output.join(set);
+            std::fs::create_dir_all(&folder)?;
+            let path = folder.join(format!("{name}.png"));
+            anyhow::ensure!(!path.exists(), "duplicate prediction: {set}/{name}");
+            image::save_buffer(path, &mid.rgba, w, h, image::ColorType::Rgba8)?;
+        }
         let (mut se, mut n) = (0f64, 0u64);
         for (p, q) in mid.rgba.as_chunks::<4>().0.iter().zip(gt.as_raw().as_chunks::<4>().0) {
             for c in 0..3 {
@@ -139,4 +182,22 @@ pub fn run(cmd: Args) -> Result<bool> {
         println!("  ==> {}", if ok { "no regression" } else { "REGRESSION" });
     }
     Ok(ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn triplet_metadata() {
+        assert_eq!(phase(&json!({})).unwrap(), 0.5);
+        assert_eq!(phase(&json!({"phase": 0.75})).unwrap(), 0.75);
+        for t in [json!(0), json!(1), json!("0.5"), Value::Null] {
+            assert!(phase(&json!({"phase":t})).is_err());
+        }
+        for name in ["", "..", "../other", "/absolute", "C:\\temp"] {
+            assert!(component(&json!({"name":name}), "name").is_err());
+        }
+    }
 }

@@ -24,7 +24,7 @@ the options.
 | `frames A.png B.png out.png [--t 0.5] [--k 2] [--internal WxH]` | one generated frame between two images of any size |
 | `play <input> <output> [--factor 2] [--mode realtime\|video] [--cadence] [--repair 1] [--k 1] [--internal WxH] [--fps N] [--max N] [--stats] [--skip-cuts]` | the `api::Generator` end to end through ffmpeg pipes (any ffmpeg input / output) |
 | `bench W H [--k K] [--internal WxH]` | GPU time per generated frame on procedural frames (`--k 0`, the default, sweeps 1, 2, 3) |
-| `quality <sets_dir> [--baseline file.json] [--save out.json] [--k 1] [--static] [--fast]` | quality regression on ground-truth triplets through `api::Generator`; exits 1 on a regression |
+| `quality <sets_dir> [--baseline file.json] [--save out.json] [--predictions dir] [--k 1] [--static] [--fast]` | quality regression on ground-truth triplets through `api::Generator`; exits 1 on a regression |
 | `texbench W H [--internal WxH] [--fast] [--linear] [--static] [--hold] [--json]` | GPU time of the pair stage and of one generated frame on the texture path (`--hold`: with FH_Anchor's hold, which fixed settings leave out) |
 | `phases <video> [--factor 4] [--max 240] [--fast] [--linear]` | PSNR per generated phase against the dropped frames of a high-frame-rate video |
 | `replay <trace.json>` | a recorded host trace through the Pacer: what it would present and generate, per second |
@@ -95,8 +95,12 @@ bilinear) and the parity test renders with that sampler.
 
 ## Quality regression
 
-`quality` scores the generated middle frame of every triplet in a set directory (`manifest.json` with `{set, name}`
-entries, files `<set>/<name>_1.png`, `_2.png`, `_3.png`) against the real middle frame. The compare sets of
+`quality` scores each triplet in `manifest.json` (`{set, name}`; files `<set>/<name>_1.png`, `_2.png`, `_3.png`
+for A, reference and B). Optional `phase` is the reference time between endpoints (0 < t < 1, default 0.5).
+For temporal state such as `--static`, set `scene` and integer `history: N` to replay N earlier frames
+from `<set>/<scene>_pre0.png` through `_pre<N-1>.png` before A. Each triplet starts fresh.
+`--predictions dir` exports `dir/<set>/<name>.png` for offline analysis. Use a new directory with an
+existing parent and unique names per set. The compare sets of
 `web/compare/sets/` are not in git; `bench/quality_baseline.json` is FlyHighFG (`models/`) on them, k = 1, default
 internal size.
 
