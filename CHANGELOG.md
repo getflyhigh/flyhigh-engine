@@ -7,6 +7,8 @@ follow semantic versioning as described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Added
 
+- `flyhigh-dev quality` can score a specified phase, replay earlier frames from the same scene and export
+  the generated PNGs with `--predictions`. Existing midpoint manifests still work.
 - The session's and the stream's report have `dropped`: the options that were on and are left out because they need
   something else, each with what it needs (`vernier` needs `linear_t`, `nearest_source` needs `fast_render` off).
   Until now the report said that such an option does not run and not why. Nothing that was accepted is refused.
